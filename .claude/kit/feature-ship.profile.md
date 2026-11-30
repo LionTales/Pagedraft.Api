@@ -25,3 +25,9 @@ This repo is the PageDraft server side. Its contract partner is `../pagedraft-cl
 
 - Before the PR, check that a DTO change is mirrored by the client interfaces (camelCase on the wire), and that a new persisted setting went through entity, save-copy line, controller and tests.
 - After the PR is green, run `review-retro` as the kit's feature-ship closes the cycle; one-off lessons go to memory, durable ones to the kit.
+
+## CR bots
+
+| Bot | Login | Completion signal |
+|---|---|---|
+| CodeRabbit | `coderabbitai[bot]` | check run `CodeRabbit` on the head SHA, `.output.title` `Finished` (`Review in progress` while running); quote its review's first line, or "no review comments" |
