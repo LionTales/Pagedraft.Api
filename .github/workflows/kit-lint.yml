@@ -36,6 +36,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the run it replaces: kit-lint only reports, so a
+# cancelled run loses nothing, and a private repo pays for every runner minute (kit-lint's
+# actions-cost check). Only first attempts share the ref's group: a re-run of an older commit keeps
+# the original SHA and ref, so in that group it would cancel the current head's check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   kit-lint:
     runs-on: ubuntu-latest
