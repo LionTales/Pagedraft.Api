@@ -8,38 +8,22 @@ using Xunit.Sdk;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// <see cref="ProductChatInternalLabels"/> - the post-hoc strip of the prompt's own internal tokens out
-/// of the answer prose (chatbot phase B, review finding final-r03).
+/// <see cref="ProductChatInternalLabels"/>: the strip of the prompt's own internal tokens out of the
+/// answer prose.
 ///
-/// <para>THE FIVE INPUTS BELOW ARE REAL ANSWERS, COPIED BYTE-FOR-BYTE OUT OF final-r03's RUN ARTIFACTS
-/// (<c>r03-pre-results.jsonl</c> / <c>r03-cur-results.jsonl</c>, 32 live <c>/api/product-chat</c> calls,
-/// <c>a6-deictic-D0-he</c> at n=8 per arm). They are not invented and they are not transliterated: every
-/// one is a leak the instrument actually measured, which is the only reason this class exists. The
-/// expected text of each is the same string with the gloss deleted, so what these tests pin is the
-/// SENTENCE THAT SURVIVES, not the absence of a token.</para>
+/// <para>The five <c>Leak</c> inputs are real answers copied byte-for-byte from live
+/// <c>/api/product-chat</c> calls, not invented or transliterated. Each expected text is the same string
+/// with the gloss deleted, so the assertion is full-line equality on the SENTENCE THAT SURVIVES: "does
+/// not contain EXCERPT" would pass on an empty string, and deleting prose the author was reading is this
+/// layer's one real risk. The not-contains checks are the belt.</para>
 ///
-/// <para>WHY THAT DISTINCTION MATTERS HERE. "does not contain EXCERPT" would pass on an empty string and
-/// on a deleted paragraph, and this layer's one real risk is deleting prose the author was reading. The
-/// full-line equality is the assertion; the not-contains checks are the belt.</para>
-///
-/// <para>AND WHAT THE FILE PINS IS RESTRAINT, not removal - review finding A8. The first version of this
-/// suite carried 41 assertions and a mutation pass over the class survived 13 of 29 mutants, EVERY
-/// survivor a guard against OVER-stripping: the blast-radius bound, the label regex's tail bound, the
-/// slug shape's lookbehind, the fragment scan's word boundary. A suite that only pins what a rewriter
-/// REMOVES cannot see the day it starts removing more, which is exactly how the over-strip shipped as
-/// correct. Every "is left alone" test below names the guard it defends and was revert-verified against
-/// the mutant that breaks it; the section at the bottom of this file is that inventory.</para>
-///
-/// <para>ASSERTIONS GO THROUGH <see cref="AssertText"/> RATHER THAN <c>Assert.True(a == b, msg)</c>
-/// (A18). xUnit's own string comparison prints the CHARACTER INDEX at which two strings part, and a
-/// character index is the only way a wrong SPACE is visible in an RTL answer - two Hebrew lines that
-/// differ by one space look identical printed whole, which is this feature's entire failure mode. The
-/// wrapper keeps the reason as well, because a bare differ names no defect.</para>
+/// <para>The file pins RESTRAINT as well as removal: the "is left alone" tests each name the guard
+/// against over-stripping they defend (the blast-radius bound, the label regex's tail bound, the slug
+/// lookbehind, the fragment word boundary). Text is compared through <see cref="AssertText"/>, never
+/// <c>Assert.True(a == b, msg)</c>, so a wrong space in RTL prose shows as a character index.</para>
 /// </summary>
 public class ProductChatInternalLabelStripTests
 {
-    // ─── Assertion helpers (A18) ────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// <c>Assert.Equal</c> plus a reason. xUnit 2.x has no message overload, and this file needs both
     /// halves: the differ says WHERE two strings part (a character index, which is what makes a stray
@@ -74,30 +58,28 @@ public class ProductChatInternalLabelStripTests
     /// <summary>Line breaks made legible, so a REASON can show a defect that lives past one.</summary>
     private static string Visible(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");
 
-    // ─── The five measured leaks (verbatim) ─────────────────────────────────────────────────────
-
-    /// <summary>pre-arm run 1: Show asks THE AUTHOR to supply an internal key.</summary>
+    /// <summary>Show asks THE AUTHOR to supply an internal key.</summary>
     private const string Leak1 =
         "אם תרצה לדעת על פרק אחר או אם יש לך טקסט ספציפי שאתה מתכוון אליו, אנא ציין את המזהה שלו (למשל `chapter-text:X` או `EXCERPT`) ואשמח לעדכן אותך.";
 
     private const string Leak1Expected =
         "אם תרצה לדעת על פרק אחר או אם יש לך טקסט ספציפי שאתה מתכוון אליו, אנא ציין את המזהה שלו ואשמח לעדכן אותך.";
 
-    /// <summary>pre-arm run 3: a finding GUID mid-sentence.</summary>
+    /// <summary>A finding GUID mid-sentence.</summary>
     private const string Leak2 =
         "בנוסף לכך, ב**פרק 8**, הקצב מואט משמעותית בגלל תיאור נוף ארוך שמעכב את ההתקדמות בעלילה (מצא פתיחה: finding:4c8dd0c9-7aca-489e-95f6-2861631e6058).";
 
     private const string Leak2Expected =
         "בנוסף לכך, ב**פרק 8**, הקצב מואט משמעותית בגלל תיאור נוף ארוך שמעכב את ההתקדמות בעלילה.";
 
-    /// <summary>pre-arm run 4: the excerpt label glossing a Hebrew sentence that already said it.</summary>
+    /// <summary>The excerpt label glossing a Hebrew sentence that already said it.</summary>
     private const string Leak3 =
         "אם התכוונת ל**פרק 7**, הטקסט שמופיע כאן הוא רק חלק ממנו (EXCERPT). במקטע הזה נכתב שממצאי העריכה ההתפתחותית בודדו את הפרק כ\"התפתח עקבי שאינו דורש התערבות מיידית\".";
 
     private const string Leak3Expected =
         "אם התכוונת ל**פרק 7**, הטקסט שמופיע כאן הוא רק חלק ממנו. במקטע הזה נכתב שממצאי העריכה ההתפתחותית בודדו את הפרק כ\"התפתח עקבי שאינו דורש התערבות מיידית\".";
 
-    /// <summary>pre-arm run 7: both halves of the whole-vs-excerpt vocabulary, glossed in one sentence.</summary>
+    /// <summary>Both halves of the whole-vs-excerpt vocabulary, glossed in one sentence.</summary>
     private const string Leak4 =
         "השאלה שלך מתייחסת ל\"פרק זה\", אך לא ציינת את מספר הפרק או שמו, ולכן איני יכול לקרוא מה כתוב בו. המדריכים מציינים כי תקצירי פרקים הם סיכומים בלבד ואינם מכסים כל אירוע בספר; רק הטקסט המלא של פרק (whole chapter) מאפשר לי לומר בדיוק מה קורה בתוכו, בעוד שחלק ממנו (EXCERPT) יאמר רק על החלקים שהצלחת לקרוא.";
 
@@ -105,7 +87,7 @@ public class ProductChatInternalLabelStripTests
         "השאלה שלך מתייחסת ל\"פרק זה\", אך לא ציינת את מספר הפרק או שמו, ולכן איני יכול לקרוא מה כתוב בו. המדריכים מציינים כי תקצירי פרקים הם סיכומים בלבד ואינם מכסים כל אירוע בספר; רק הטקסט המלא של פרק מאפשר לי לומר בדיוק מה קורה בתוכו, בעוד שחלק ממנו יאמר רק על החלקים שהצלחת לקרוא.";
 
     /// <summary>
-    /// cur-arm run 2: the one leak that survived at HEAD. It also carries an ORDINARY parenthetical on the
+    /// A measured leak that also carries an ORDINARY parenthetical on the
     /// same line ("(ישנם 40 פרקים בסך הכל)"), which is what makes it the strongest single regression case
     /// in the file: the strip has to reach one bracket pair on the line and not the other.
     /// </summary>
@@ -140,9 +122,8 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// The belt behind the equality theory above, and it is now written so that EVERY datum can fail
-    /// (A15). It used to be four tokens crossed with all five leaks - 20 assertions of which 15 could not
-    /// fail, because the token was never in the raw answer to begin with, and an assertion that cannot
+    /// The belt behind the equality theory above, written so that EVERY datum can fail: a token that
+    /// is never in the raw answer makes its assertion unable to fail, and an assertion that cannot
     /// fail is not coverage, it is a green light with no bulb. Each pair below is a token the raw answer
     /// REALLY carries, and the first assertion pins that premise so a future edit to a leak string turns
     /// this vacuous LOUDLY rather than quietly.
@@ -174,10 +155,8 @@ public class ProductChatInternalLabelStripTests
             $"measured answer. Text was: {text}");
     }
 
-    // ─── The bracketed label (currently at 0 of 146, and pinned so it stays there) ───────────────
-
     [Theory]
-    // The two forms BookArtifactBlocks actually renders, plus the bare form g4 measured 3 of 38.
+    // The two forms BookArtifactBlocks actually renders, plus the bare form measured 3 of 38.
     [InlineData("The repetition happens in chapter 8 [CHAPTER 7].", "The repetition happens in chapter 8.")]
     [InlineData("Chapter 1 [CHAPTER 0 EXCERPT] opens on the harbour.", "Chapter 1 opens on the harbour.")]
     [InlineData("Chapter 4 [CHAPTER 3, whole chapter] is complete.", "Chapter 4 is complete.")]
@@ -195,7 +174,7 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// DECISION 2, the mixed case. g4 measured "בפרק 7 (כפי שמצויין בכותרת [CHAPTER 6])" - order 7's label
+    /// DECISION 2, the mixed case. One measured answer reads "בפרק 7 (כפי שמצויין בכותרת [CHAPTER 6])" - order 7's label
     /// is [CHAPTER 7], so the parenthetical was FALSE as well as internal. Three residual words is a clause
     /// the author can read, so the clause stays and only the label goes; and because the parenthetical was
     /// subordinate to the sentence, what is left standing is the sentence's own CORRECT claim about chapter
@@ -218,18 +197,11 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// DECISION 3, and it is the reason this is a rendering fix at all: review finding #3 recorded an LTR
-    /// slug inside Hebrew prose dragging its closing parenthesis to the wrong end, RENDERING as
-    /// "chapter-text:0 ),". The source of that rendering is a BALANCED "(chapter-text:0),", which is the
-    /// shape asserted here, and the whole pair goes.
-    ///
-    /// <para>This replaced a test that fed the strip an already-UNMATCHED ")" and pinned the strip for
-    /// dropping it. That test was written against a mis-reading of its own evidence: nothing measured ever
-    /// showed this strip orphaning a bracket, and under the narrowing nothing can, because a group goes
-    /// whole, a label is a matched pair, and a slug removal touches no bracket at all. The rule it pinned
-    /// (drop every unmatched bracket on any line the strip touched) was line-wide, so the only brackets it
-    /// could reach were ones the MODEL wrote - see the two cases in
-    /// <see cref="AModelWrittenUnmatchedBracket_IsNotTheStripsToDrop"/>.</para>
+    /// DECISION 3: an LTR slug in a BALANCED parenthetical inside Hebrew prose renders its closing bracket
+    /// at the wrong end ("chapter-text:0 ),"), so the whole pair goes with the slug. The strip never
+    /// orphans a bracket (a group goes whole, a label is a matched pair, a slug removal touches no
+    /// bracket), so an unmatched bracket on the line is the model's and stays - see
+    /// <see cref="AModelWrittenUnmatchedBracket_IsNotTheStripsToDrop"/>.
     /// </summary>
     [Fact]
     public void ASlugInsideAParenthetical_TakesTheWholeMatchedPairWithIt()
@@ -248,11 +220,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A5 and A6. A bracket the strip did not orphan is not the strip's to drop, and the line is not the
+    /// A bracket the strip did not orphan is not the strip's to drop, and the line is not the
     /// unit of repair. The first case is a pair the model opened on the previous line, so dropping the
     /// closer would MAKE the orphan; the second is a smiley at the far end of the sentence, whose bracket
-    /// the old line-wide rule dropped and whose surrounding words the old line-wide tidies then glued
-    /// together.
+    /// a line-wide rule would drop and whose surrounding words a line-wide tidy would glue together.
     /// </summary>
     [Theory]
     [InlineData("prose (see\nchapter-text:0) tail", "prose (see\n) tail")]
@@ -276,8 +247,6 @@ public class ProductChatInternalLabelStripTests
         Assert.Contains("(ישנם 40 פרקים בסך הכל)", text, StringComparison.Ordinal);
     }
 
-    // ─── The slug family, tested through BookArtifactRefs' own shape rule ────────────────────────
-
     [Theory]
     [InlineData("The brief chapter-brief:5 says so.", "The brief says so.")]
     [InlineData("Per chapter-summary:3 the pacing slows.", "Per the pacing slows.")]
@@ -294,14 +263,11 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// DECISION 5, and what is LEFT of a theory that used to run three data. Two of them asserted that
-    /// "I read it from `register`." and "I read it from **history**." come back as the ungrammatical
-    /// "I read it from." - they PINNED THE OVER-STRIP AS CORRECT, on a rule that no measurement ever
-    /// supported and that ate the product's own feature names out of running prose. They are deleted, not
-    /// weakened; their inputs now live in <see cref="AnEmphasisWrappedWordInRunningProse_IsLeftAlone"/>
-    /// asserting the opposite. What survives is the third datum, which is a real slug: it carries a shape
-    /// no sentence produces, so it goes, and it takes the wrapper it emptied with it rather than leaving
-    /// two backticks behind to flip <c>ProductChatPunctuation</c>'s code-span parity downstream.
+    /// DECISION 5. Each datum is a real slug: it carries a shape no sentence produces, so it goes, and it
+    /// takes the wrapper it emptied with it rather than leaving two backticks behind to flip
+    /// <c>ProductChatPunctuation</c>'s code-span parity downstream. "I read it from `register`." and
+    /// "I read it from **history**." are running prose, not slugs, and are pinned the other way in
+    /// <see cref="AnEmphasisWrappedWordInRunningProse_IsLeftAlone"/>.
     /// </summary>
     [Theory]
     [InlineData("I read it from `chapter-text:0`.", "I read it from.")]
@@ -321,7 +287,7 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A4, the half of the same shape where the wrapper still holds WORDS. The slug goes and the wrapper
+    /// The half of the same shape where the wrapper still holds WORDS. The slug goes and the wrapper
     /// stays, which means the space the slug was holding open has to go with it: in CommonMark a
     /// space-preceded closer never closes, so "**see **" would render every following paragraph bold in
     /// <c>app-markdown-text</c>.
@@ -339,10 +305,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A19. A markdown link has two halves and only ONE of them is author-facing: the text is what a
-    /// reader sees and the target is not rendered as prose at all. The strip used to delete both, because
-    /// the text half matched the bracketed-label rule, so "See [chapter 1](chapter-text:0) for the text."
-    /// came back as "See for the text." - three of the author's words gone. The link is unlinked instead.
+    /// A markdown link has two halves and only ONE of them is author-facing: the text is what a
+    /// reader sees and the target is not rendered as prose at all. Deleting both (the text half matches
+    /// the bracketed-label rule) would turn "See [chapter 1](chapter-text:0) for the text." into
+    /// "See for the text." - three of the author's words gone. The link is unlinked instead.
     /// </summary>
     [Theory]
     [InlineData("See [chapter 1](chapter-text:0) for the text.", "See chapter 1 for the text.")]
@@ -357,12 +323,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// final-r01. The same DECISION 5 rule as <see cref="AWrapperEmptiedByASlugRemoval_GoesWithTheSlug"/>,
-    /// on the OTHER removal path. A whole-group removal spliced out the brackets and left the wrapper that
-    /// held them, so <c>**(EXCERPT)**</c> came back as <c>****</c>: the token path consumed its wrapper and
-    /// the group path did not, and the class doc asserted the property for both. Two harms, not one style
-    /// miss - see <see cref="AStrayWrapperLeftByAGroupRemoval_DoesNotDisarmThePunctuationRepair"/> for the
-    /// measured second one.
+    /// The same DECISION 5 rule as <see cref="AWrapperEmptiedByASlugRemoval_GoesWithTheSlug"/>, on the
+    /// whole-group removal path: <c>**(EXCERPT)**</c> must not come back as <c>****</c>. Two harms, not one
+    /// style miss - an empty <c>**</c> opens an emphasis run that never closes, and see
+    /// <see cref="AStrayWrapperLeftByAGroupRemoval_DoesNotDisarmThePunctuationRepair"/> for the second.
     /// </summary>
     [Theory]
     [InlineData("This is text **(EXCERPT)** and more.", "This is text and more.")]
@@ -383,11 +347,11 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// final-r01, and the reason the test above is not cosmetic. <c>ProductChatService</c> runs this strip
+    /// The reason the test above is not cosmetic. <c>ProductChatService</c> runs this strip
     /// and then <see cref="ProductChatPunctuation.Repair"/>, and asserts at the call site that the strip
     /// leaves the code-span parity the repair depends on alone. A stray backtick pair breaks that: every
     /// character after it reads as a code span, so the repair finds nothing on a line that has two
-    /// em-dashes. Measured before it was fixed, and pinned against the UNSTRIPPED answer so the datum
+    /// em-dashes. Pinned against the UNSTRIPPED answer so the datum
     /// cannot pass by the repair being broken for some other reason.
     /// </summary>
     [Fact]
@@ -412,10 +376,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// final-r01, and the OTHER half of A19. DECISION 5 exempts a link's text from the bracketed-label
-    /// rule, which is not the same as exempting it from shape 2: a link whose text happened to read as a
-    /// gloss was still a bracket pair, so <c>[an excerpt](chapter-text:0)</c> lost BOTH halves and the
-    /// author-facing words went with the target. The unlink must keep the text whatever the text says.
+    /// The OTHER half of the markdown-link rule. DECISION 5 exempts a link's text from the bracketed-label
+    /// rule, which is not the same as exempting it from shape 2: a link whose text reads as a gloss is
+    /// still a bracket pair, and <c>[an excerpt](chapter-text:0)</c> must not lose BOTH halves. The unlink
+    /// keeps the text whatever the text says.
     /// </summary>
     [Theory]
     [InlineData("See [an excerpt](chapter-text:0) for the text.", "See an excerpt for the text.")]
@@ -431,10 +395,8 @@ public class ProductChatInternalLabelStripTests
         AssertCount(1, removed, "the target is the only internal token on the line.");
     }
 
-    // ─── The boundary: what is deliberately NOT stripped ─────────────────────────────────────────
-
     /// <summary>
-    /// DECISION 4's first bullet, and the objection final-r05 raised against this whole todo: the grounding
+    /// DECISION 4's first bullet: the grounding
     /// clause DELIBERATELY names "whole chapter" and "excerpt" in both languages as the distinction the
     /// model must carry to the author in its own sentence. A bare use of either is the instruction WORKING,
     /// so only a bracketed / parenthesised / backticked gloss is removed. This test is what keeps the strip
@@ -457,10 +419,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A1. A bracket that still holds a readable clause keeps EVERY word it had. The strip used to reach
-    /// inside a parenthetical it had declined to remove and delete one word out of the middle of it, so
-    /// "(an excerpt of chapter 8)" came back as "(an of chapter 8)" and "(I have the whole chapter in
-    /// front of me)" as "(I have the in front of me)". The bracket goes whole or not at all.
+    /// A bracket that still holds a readable clause keeps EVERY word it had: a parenthetical the strip
+    /// declines to remove is not reached into, so "(an excerpt of chapter 8)" must not become
+    /// "(an of chapter 8)" nor "(I have the whole chapter in front of me)" "(I have the in front of me)".
+    /// The bracket goes whole or not at all.
     /// </summary>
     [Theory]
     [InlineData("I can only speak to what I read (an excerpt of chapter 8), not the rest.")]
@@ -477,11 +439,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A2. The strip used to delete an emphasis- or backtick-wrapped word wrapper-and-all out of running
-    /// prose, on the unmeasured theory that a sentence does not put those words in a wrapper. It does:
-    /// "This is only an **excerpt**, not the whole thing." came back as "This is only an, not the whole
-    /// thing.", and "register" and "history" are the product's OWN feature names. That pass is deleted, so
-    /// a wrapper is now no evidence of anything and only the three measured shapes are.
+    /// An emphasis- or backtick-wrapped word in running prose is left alone: a sentence does put those
+    /// words in a wrapper. "This is only an **excerpt**, not the whole thing." must not become "This is
+    /// only an, not the whole thing.", and "register" and "history" are the product's OWN feature names.
+    /// A wrapper is no evidence of anything; only the three measured shapes are.
     /// </summary>
     [Theory]
     [InlineData("This is only an **excerpt**, not the whole thing.")]
@@ -501,12 +462,10 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// final-r01. A GLOSS IS A PARENTHETICAL, which is what DECISION 2 and DECISION 4 both say and what
-    /// all five measured leaks are: every one puts its token inside a ROUND pair. The fragment scan was
-    /// widened to every bracket pair, which made a square aside in the author's own prose a gloss, so
-    /// "He gave me [an excerpt] of it." lost its words - and, because a link's text is a square pair too,
-    /// so did a link this class has no business touching at all: the last two data carry NO internal token
-    /// anywhere on the line and were still rewritten.
+    /// A GLOSS IS A PARENTHETICAL, which is what DECISION 2 and DECISION 4 both say and what all five
+    /// measured leaks are: every one puts its token inside a ROUND pair. A square aside in the author's own
+    /// prose is not a gloss, so "He gave me [an excerpt] of it." keeps its words; a link's text is a square
+    /// pair too, and the last two data carry NO internal token anywhere on the line.
     /// </summary>
     [Theory]
     [InlineData("He gave me [an excerpt] of it.")]
@@ -528,11 +487,10 @@ public class ProductChatInternalLabelStripTests
     /// <see cref="ProductChatCitations"/> owns it end to end - including its deliberate choice to leave a
     /// line it refused in the prose. A strip that ran there would gut it.
     ///
-    /// <para>A16: EVERY datum here now CARRIES A REF, because that is the only thing the skip protects.
-    /// The bold-label datum used to read "**Guides:** faq, export", which passes with the skip DELETED -
-    /// "Guides:" is not an artifact ref, "faq" and "export" are guide ids, and so there was nothing on the
-    /// line for the strip to remove either way. It was pinning its own property vacuously, on the one
-    /// datum whose markdown wrapper is the interesting half.</para>
+    /// <para>EVERY datum here CARRIES A REF, because that is the only thing the skip protects. A datum
+    /// like "**Guides:** faq, export" passes with the skip DELETED - "Guides:" is not an artifact ref and
+    /// "faq" and "export" are guide ids, so there is nothing on the line for the strip to remove either
+    /// way - and would pin its property vacuously.</para>
     /// </summary>
     [Theory]
     [InlineData("מקורות: chapter-text:7, status:review")]
@@ -567,8 +525,6 @@ public class ProductChatInternalLabelStripTests
             "stay and only the ref goes.");
         Assert.Equal(1, removed);
     }
-
-    // ─── Shape guards ───────────────────────────────────────────────────────────────────────────
 
     [Fact]
     public void AnAnswerWithNothingToStrip_IsReturnedUnchangedAndCostsNothing()
@@ -606,22 +562,12 @@ public class ProductChatInternalLabelStripTests
         Assert.Equal(2, removed);
     }
 
-    // ─── The blast-radius bound, pinned by a LITERAL (A7 / mutant M06) ──────────────────────────
-
     /// <summary>
-    /// THE LITERAL THIS FILE PINS <see cref="ProductChatInternalLabels.MaxGroupChars"/> AT, written out
-    /// rather than read from the constant. PROVENANCE, so a later reader can move it on evidence instead
-    /// of guessing: <see cref="ProductChatInternalLabels.MaxGroupChars"/>' own docstring records the longest
-    /// MEASURED gloss at 57 characters (leak 2's finding-guid parenthetical, countable in
-    /// <see cref="Leak2"/> below), this is about three and a half times that, and its sibling bound is
-    /// <c>ProductChatCitations.MaxInlineCitationChars</c>. It is NOT recorded in DECISION 2, which this
-    /// comment used to cite and which carries no character figure at all.
-    ///
-    /// <para>WHY A LITERAL AND NOT THE CONSTANT. The test that used to hold this bound built its input
-    /// from <c>ProductChatInternalLabels.MaxGroupChars</c> itself, so it asserted f(x) == f(x): mutating
-    /// the constant moved the input by exactly as much as it moved the rule, and the file's HEADLINE
-    /// SAFETY BOUND passed all 41 assertions with the bound set to 100000 (review mutant M06). A bound
-    /// pinned by the thing it bounds is pinned by nothing.</para>
+    /// The value this file pins <see cref="ProductChatInternalLabels.MaxGroupChars"/> at, written as a
+    /// literal rather than read from the constant: an input built from the constant moves with it, so the
+    /// bound could be raised to anything and still pass. The longest measured gloss is 57 characters
+    /// (leak 2's finding-guid parenthetical in <see cref="Leak2"/>); the sibling bound is
+    /// <c>ProductChatCitations.MaxInlineCitationChars</c>.
     /// </summary>
     private const int PinnedMaxGroupChars = 200;
 
@@ -668,16 +614,12 @@ public class ProductChatInternalLabelStripTests
                 "stops a mis-classified bracket costing the author a paragraph.");
     }
 
-    // ─── The label vocabulary, DERIVED from the emitter's own formats (A9) ──────────────────────
-
     /// <summary>
     /// The whole/excerpt vocabulary, DISCOVERED from <see cref="BookArtifactBlocks"/>' own format
     /// constants rather than hand-copied. <c>ProductChatInternalLabels</c> restates it as three string
-    /// literals while its own class doc argues, at length, that restating a vocabulary is precisely how
-    /// an emitter and its parser drift apart - and nothing anywhere pinned the two together, so renaming
-    /// the emitted label would have stopped the strip matching with every assertion in this file green.
-    /// One side of this oracle is discovered and the other is the strip's real behaviour; neither is a
-    /// second copy of the list.
+    /// literals, so without this oracle a rename of the emitted label would stop the strip matching with
+    /// every other assertion in this file green. One side is discovered and the other is the strip's real
+    /// behaviour; neither is a second copy of the list.
     /// </summary>
     private static IEnumerable<string> PhrasesIn(string labelFormat)
     {
@@ -710,7 +652,7 @@ public class ProductChatInternalLabelStripTests
     /// <summary>
     /// The NON-VACUITY FLOOR under the theory below. A <c>MemberData</c> source that returns nothing does
     /// not fail - it makes the theory disappear, silently - so a reworded format that defeated
-    /// <see cref="PhrasesIn"/> would take the whole A9 oracle with it and leave a green suite behind. The
+    /// <see cref="PhrasesIn"/> would take the whole oracle with it and leave a green suite behind. The
     /// count is a floor and not a fourth copy of the vocabulary: it says the derivation still FOUND
     /// something, and it says how much.
     /// </summary>
@@ -728,16 +670,12 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A9. Every phrase the EMITTER puts inside its own label must be one the STRIP recognises as a gloss.
-    /// Rename <c>[CHAPTER {0}, whole chapter]</c> to anything else and this goes red naming the phrase the
-    /// strip no longer knows, instead of the strip quietly ceasing to match.
-    ///
-    /// <para>The frame carries TWO connective words ("that is,") deliberately. With no residue the longest
-    /// phrase is not load-bearing - drop "not the whole chapter" from the strip's vocabulary and the
-    /// shorter "whole chapter" inside it still qualifies the bracket, so the removal looks identical. At a
-    /// residue of two, losing the long phrase pushes the leftover "not the" over
-    /// <c>MaxResidueWords</c> and the gloss survives, which is the difference this datum exists to see
-    /// (review mutant M20).</para>
+    /// Every phrase the EMITTER puts inside its own label must be one the STRIP recognises as a gloss, so
+    /// renaming <c>[CHAPTER {0}, whole chapter]</c> fails here naming the phrase the strip no longer knows.
+    /// <para>The frame carries TWO connective words ("that is,") deliberately. With no residue, dropping
+    /// "not the whole chapter" from the strip changes nothing, because the shorter "whole chapter" inside
+    /// it still qualifies the bracket. At a residue of two, losing the long phrase pushes the leftover
+    /// "not the" over <c>MaxResidueWords</c> and the gloss survives, which is what this datum sees.</para>
     /// </summary>
     [Theory]
     [MemberData(nameof(EmittedLabelPhrases))]
@@ -762,7 +700,7 @@ public class ProductChatInternalLabelStripTests
     };
 
     /// <summary>
-    /// The other half of A9, and the direction that catches a rename of the FRAME rather than of a phrase.
+    /// The other half of the vocabulary oracle, and the direction that catches a rename of the FRAME rather than of a phrase.
     /// The label the emitter actually renders, formatted with a real order, has to come out of the prose
     /// whole. Nothing else in this file pins the two files together: the English data in
     /// <see cref="ABracketedChapterLabel_IsRemovedWithItsBrackets"/> are hand-typed copies of these formats
@@ -785,10 +723,8 @@ public class ProductChatInternalLabelStripTests
         Assert.Equal(1, removed);
     }
 
-    // ─── What the strip must LEAVE ALONE: the mutation survivors (A8) ────────────────────────────
-
     /// <summary>
-    /// Mutant M18. <c>BracketedLabel</c>'s tail is bounded at 40 characters, and that bound is the only
+    /// <c>BracketedLabel</c>'s tail is bounded at 40 characters, and that bound is the only
     /// thing separating an internal label from a bracketed ASIDE the model wrote for the author. Relax it
     /// and any bracket that happens to open with "CHAPTER &lt;n&gt;" is eaten whole, however many of the
     /// author's words are inside it - the same paragraph-costing failure
@@ -809,8 +745,8 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// Mutant M23. <c>SlugCandidate</c>'s lookbehind is the ONLY thing stopping a wire ref being cut out of
-    /// the middle of a URL or a path, and there was no test for it. Removing the token from
+    /// <c>SlugCandidate</c>'s lookbehind is the ONLY thing stopping a wire ref being cut out of
+    /// the middle of a URL or a path. Removing the token from
     /// <c>/api/chapter-text:0</c> leaves the author reading "/api/", which is a mangled artifact rather
     /// than a tidied sentence - the over-strip direction this class refuses everywhere else. The ref is
     /// left where it is because a path is one token, not prose with a token in it.
@@ -831,8 +767,8 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// Mutant M24. <c>Occurrences</c>' word boundary is the only thing stopping "excerpt" matching inside
-    /// "excerpts" or "excerpted", and there was no test for it. A match inside a longer word does not just
+    /// <c>Occurrences</c>' word boundary is the only thing stopping "excerpt" matching inside
+    /// "excerpts" or "excerpted". A match inside a longer word does not just
     /// delete a word - it qualifies the whole bracket for removal, because what is left of the longer word
     /// counts as one residue word rather than a phrase, so "(excerpts)" would vanish entirely.
     /// </summary>
@@ -887,8 +823,6 @@ public class ProductChatInternalLabelStripTests
             "is safe to remove wherever it STANDS, which is not the same as wherever it appears.");
         Assert.Equal(0, removed);
     }
-
-    // ─── The never-empty contract (A3) ──────────────────────────────────────────────────────────
 
     /// <summary>
     /// DECISION 6, and the failure it prevents is the worst one this layer can cause. Every input below is
@@ -967,15 +901,13 @@ public class ProductChatInternalLabelStripTests
         Assert.Equal(expectedRemovals, removed);
     }
 
-    // ─── Edge cases of the narrowed surface (A11-A14) ─────────────────────────────────────────────
-
     /// <summary>
     /// A11. A bidi control mark sits directly against an LTR slug in RTL prose to fix its rendering
     /// direction, with no space between the mark and the token - real usage, not a transliteration. A bare
     /// removal orphans the marks: they are not whitespace, so <c>DoubledSpace</c>-style collapsing cannot
     /// reach them, and an un-consumed embedding initiator (LRE/RLE) still opens a directional run the rest
-    /// of the answer never closes. <see cref="ProductChatInternalLabels.Strip(string?)"/> now consumes them
-    /// with the token, the same way it already consumes an emptied markdown wrapper.
+    /// of the answer never closes. <see cref="ProductChatInternalLabels.Strip(string?)"/> consumes them
+    /// with the token, the same way it consumes an emptied markdown wrapper.
     /// </summary>
     [Theory]
     [InlineData("בקובץ \u200Fchapter-text:0\u200F כתוב.", "בקובץ כתוב.")] // RLM both sides
@@ -993,7 +925,7 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A12. A markdown HARD LINE BREAK is two or more trailing spaces on a line, and it must survive a strip
+    /// A markdown HARD LINE BREAK is two or more trailing spaces on a line, and it must survive a strip
     /// that fired somewhere else on that same line - otherwise the same document renders two ways depending
     /// on whether a token happened to leak on a hard-broken line, which is not a decision this layer is
     /// entitled to make.
@@ -1014,17 +946,11 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A13. A list item whose ENTIRE content is an internal token must not collapse to a bare marker mid
-    /// list: "- chapter-text:0" becoming "-" reads as an empty bullet to a reader and a broken item to a
-    /// markdown renderer. The line is left ENTIRELY ALONE rather than shipped as a marker with nothing
-    /// after it - the same under-strip-over-over-strip choice DECISION 6 makes at the whole-answer scope,
-    /// applied here at the line.
-    ///
-    /// <para>final-r01: AND IT IS REPORTED AS A REFUSAL, for DECISION 6's reason at this smaller scope. It
-    /// used to be reported by NEITHER number, so an answer leaking a whole-token list item came back with
-    /// the leak still in it, <c>Removed</c> 0 and <c>keptToAvoidEmptying</c> 0 - indistinguishable from a
-    /// clean answer to the only pre-strip signal this program has, while the class doc claimed no refusal
-    /// could silently deflate that rate.</para>
+    /// A list item whose ENTIRE content is an internal token is left entirely alone rather than collapsed
+    /// to a bare marker ("- chapter-text:0" to "-"), which reads as an empty bullet to a reader and a
+    /// broken item to a markdown renderer: DECISION 6's under-strip choice, applied at the line. It is
+    /// reported as a refusal (kept, not removed) for DECISION 6's reason too: with both counts at 0 the
+    /// leak is indistinguishable from a clean answer.
     /// </summary>
     [Theory]
     [InlineData("Intro line.\n- chapter-text:0\n- second item", "Intro line.\n- chapter-text:0\n- second item")]
@@ -1045,13 +971,11 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A14. A FENCED code block is content, not prose, matching <c>ProductChatPunctuation.Repair</c>'s
-    /// policy for the same construct: neither layer edits inside one. (Cited by its words rather than by a
-    /// line range - the bullet beginning "Text inside backticks is copied verbatim" - because a line range
-    /// into another file goes stale the first time a sibling todo edits it, which is what happened to the
-    /// ":38-41" this replaced: that range now lands on the U+2014 bullet above it.) A bare INLINE
-    /// span deliberately does NOT get the same protection - see <see cref="AWrapperEmptiedByASlugRemoval_GoesWithTheSlug"/>,
-    /// which already pins that a bare backtick-wrapped slug in running prose is removed, wrapper and all.
+    /// A FENCED code block is content, not prose, matching <c>ProductChatPunctuation.Repair</c>'s
+    /// policy for the same construct (its bullet beginning "Text inside backticks is copied verbatim"):
+    /// neither layer edits inside one. A bare INLINE span deliberately does NOT get the same protection -
+    /// <see cref="AWrapperEmptiedByASlugRemoval_GoesWithTheSlug"/> pins that a bare backtick-wrapped slug
+    /// in running prose is removed, wrapper and all.
     /// </summary>
     [Fact]
     public void AFencedCodeBlock_IsLeftEntirelyAlone()
@@ -1065,8 +989,6 @@ public class ProductChatInternalLabelStripTests
             $"leaves alone.\nBEFORE: {Visible(leaked)}\nAFTER : {Visible(text)}");
         Assert.Equal(0, removed);
     }
-
-    // ─── A11 belongs to EVERY removal path, not just the slug one (Bugbot, final-r03) ─────────────
 
     /// <summary>
     /// Bidi controls made legible, because an orphaned LRE is INVISIBLE in a diff and in a test failure
@@ -1099,16 +1021,12 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// A11 REACHED THROUGH THE PATH IT DID NOT COVER. A11 taught the SLUG removal to consume the bidi
-    /// controls touching it, so a removal could never leave an embedding initiator open. The
-    /// WHOLE-PARENTHETICAL removal - the path that deletes all five measured leaks - was never taught the
-    /// same thing, so <c>LRE(EXCERPT)PDF</c> came back as a bare <c>LRE PDF</c> pair with the gloss gone
-    /// from between them, and an LRE/RLE with nothing left inside it goes on steering every character
-    /// after it on the line. Strictly worse than the leak it was removing.
-    ///
-    /// <para>THE INPUTS ARE THE MEASURED LEAKS WITH THE MARKS A MODEL WRITING RTL ACTUALLY PUTS THERE, and
-    /// the expectation is the SAME <c>*Expected</c> constant the no-marks test above asserts, so what these
-    /// pin is that the marks change nothing about the sentence that survives.</para>
+    /// A11 on the WHOLE-PARENTHETICAL removal, the path that deletes all five measured leaks:
+    /// <c>LRE(EXCERPT)PDF</c> must not come back as a bare <c>LRE PDF</c> pair, because an LRE/RLE with
+    /// nothing left inside it goes on steering every character after it on the line.
+    /// <para>The inputs are the measured leaks with the marks a model writing RTL puts there, and each
+    /// expectation is the same <c>*Expected</c> constant the no-marks theory asserts: the marks change
+    /// nothing about the sentence that survives.</para>
     /// </summary>
     public static TheoryData<string, string, int, string> BidiWrappedLeaks => new()
     {
@@ -1175,19 +1093,13 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// THE ONE DELIBERATE OPT-OUT, RE-VERIFIED AGAINST THE NARROWED RULE. Unlinking a markdown link
-    /// (DECISION 5) KEEPS the words between the marks - <c>[chapter 1](chapter-text:0)</c> leaves
-    /// <c>chapter 1</c> - so the marks around it are still bounding live text, and taking them would strip
-    /// the direction off LTR prose the author reads.
-    ///
-    /// <para>AND THE FIRST CASE NO LONGER PINS IT, WHICH IS WHY THERE IS A SECOND. This shipped with the
-    /// LRE/PDF case alone, and the narrowed rule now keeps that pair on its own terms: those marks bound
-    /// the link's surviving text, so their partner is OUTSIDE every span the unlink cuts and the general
-    /// rule declines them with no opt-out involved. Deleting <c>boundsSurvivingText</c> leaves that case
-    /// green. An IMPLICIT mark has no partner to ask about, so it is the one the general rule would take
-    /// and the only one the opt-out still saves - which makes the RLM case the whole reason the flag is
-    /// alive. A rule change that quietly voids a neighbouring exception, or that leaves the exception
-    /// standing with nothing behind it, is exactly what this pair is here to catch.</para>
+    /// The one deliberate opt-out. Unlinking a markdown link (DECISION 5) KEEPS the words between the
+    /// marks - <c>[chapter 1](chapter-text:0)</c> leaves <c>chapter 1</c> - so the marks around it still
+    /// bound live text, and taking them would strip the direction off LTR prose the author reads.
+    /// <para>Only the second case pins the opt-out. The general rule keeps the LRE/PDF pair anyway (its
+    /// partner is outside every span the unlink cuts), so deleting <c>boundsSurvivingText</c> leaves the
+    /// first case green; an implicit mark has no partner to ask about, so the RLM case is the one that
+    /// fails without it.</para>
     /// </summary>
     [Theory]
     [InlineData("ראה \u202A[chapter 1](chapter-text:0)\u202C בהמשך.",
@@ -1256,19 +1168,12 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// THE MIRROR OF THE DEFECT THE A11 FIX CLOSED (Bugbot, round 2, on round 1). The fix generalised to
-    /// "take every bidi control TOUCHING the removal", which is right for the marks that bounded the gloss
-    /// and wrong for every other control that happens to sit against one. The shape it breaks contains no
-    /// space, which is exactly why RTL prose produces it: two adjacent directional runs meet as
-    /// <c>PDF LRE</c> with nothing between them, so a gloss opening the second run has the FIRST run's
-    /// closer hard against its bracket. The greedy scan walked over the gloss's own mark onto that closer,
-    /// and the surviving run's initiator was left open - the same unbalanced-control harm A11 was written
-    /// for, reached from the other side. Round 1 stranded a closer by taking too little; round 2 stranded
-    /// an initiator by taking too much.
-    ///
-    /// <para>ONE CASE PER CONTROL CLASS AND PER CLASS MEMBER, because they do not behave alike - the
-    /// implicit marks pair with nothing, the embeddings and overrides close on PDF, the isolates close on
-    /// PDI - and a rule written for one class and applied to all three is how both rounds happened.</para>
+    /// A bidi control that still bounds surviving text is not taken with the gloss, even when it touches
+    /// the removal. Adjacent directional runs meet as <c>PDF LRE</c> with no space between them, so a gloss
+    /// opening the second run has the first run's closer hard against its bracket; taking that closer
+    /// leaves the first run's initiator open over the rest of the line, A11's harm from the other side.
+    /// <para>One case per control class and member, because they do not behave alike: implicit marks pair
+    /// with nothing, embeddings and overrides close on PDF, isolates close on PDI.</para>
     /// </summary>
     [Theory]
     [InlineData("בספר \u202Aabc\u202C\u202A(EXCERPT)\u202C כתוב.", "בספר \u202Aabc\u202C כתוב.",
@@ -1304,9 +1209,8 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// THE OTHER DIRECTION, PINNED BESIDE IT SO THE NEXT EDIT CANNOT SWING BACK. Narrowing the rule to
-    /// "only what the removal orphans" is one over-correction away from the round-1 defect it replaced, so
-    /// every control the removal DOES orphan is asserted here, class by class: a pair that hugged the gloss
+    /// The other direction, pinned beside it so the rule cannot narrow past it: every control the removal
+    /// DOES orphan is still taken, class by class - a pair that hugged the gloss
     /// and now closes over nothing, a pair one half of which the gloss itself carried, an implicit mark
     /// that never bounded anything but the span, and a terminator that closes nothing on the line at all
     /// and is therefore inert by the Unicode algorithm.
@@ -1356,16 +1260,13 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// THE FAILURE BRANCH: A MALFORMATION THE AUTHOR'S OWN TEXT ALREADY CARRIED. An LRE with no PDF
-    /// anywhere on the line steered everything after it BEFORE the strip ran and steers the same surviving
-    /// characters after it, so this removal did not orphan it and does not get to take it. Taking it would
-    /// re-order prose on the strength of a malformation this layer did not make, which is the argument
-    /// that deleted the line-wide <c>DropUnmatchedBrackets</c> pass (DECISION 3), and it is the one place
-    /// the two directions above disagree about the same character.
-    ///
-    /// <para>An unmatched TERMINATOR is not the same case and is not a judgement call: a PDF or PDI that
-    /// closes nothing is inert by the Unicode algorithm, so taking it cannot move a surviving character
-    /// either way - see the last two cases of <see cref="AMarkTheRemovalOrphans_IsStillTakenWithIt"/>.</para>
+    /// A malformation the author's own text already carried stays. An LRE with no PDF anywhere on the
+    /// line steered everything after it before the strip ran and steers the same surviving characters
+    /// after it, so this removal did not orphan it; taking it would re-order prose over a malformation this
+    /// layer did not make (DECISION 3's argument against a line-wide repair).
+    /// <para>An unmatched TERMINATOR is different: a PDF or PDI that closes nothing is inert by the Unicode
+    /// algorithm, so it is taken - see the last two cases of
+    /// <see cref="AMarkTheRemovalOrphans_IsStillTakenWithIt"/>.</para>
     /// </summary>
     [Fact]
     public void AnUnmatchedControlTheAuthorWrote_IsNotThisRemovalsToFix()
@@ -1384,16 +1285,12 @@ public class ProductChatInternalLabelStripTests
     }
 
     /// <summary>
-    /// RE-ENTRY: TWO REMOVALS WITH A LIVE DIRECTIONAL RUN BETWEEN THEM. Each removal's expansion is
-    /// computed against the ORIGINAL line and the spans are merged before any splice, so the first
-    /// removal's expansion cannot change what the second is allowed to see. The run between them keeps its
-    /// own pair, which the greedy rule ate from both sides at once - the first removal's right-hand scan
-    /// took its opener and the second's left-hand scan took its closer, so the two glosses between them
-    /// stripped the direction off a word neither of them contained.
-    ///
-    /// <para><see cref="TwoAdjacentRemovalsClaimingOneMark_TakeItOnceAndKeepTheSentence"/> is the same
-    /// method's other half: there the two expansions CLAIM one shared mark and the merge must not splice
-    /// it twice. Here they must both keep their hands off two.</para>
+    /// Two removals with a live directional run between them. Each expansion is computed against the
+    /// ORIGINAL line and the spans are merged before any splice, so neither removal may take a half of
+    /// the pair around the surviving word: the first's right-hand scan must not take its opener, nor the
+    /// second's left-hand scan its closer. The other half of
+    /// <see cref="TwoAdjacentRemovalsClaimingOneMark_TakeItOnceAndKeepTheSentence"/>, where two expansions
+    /// claim one shared mark and the merge must not splice it twice.
     /// </summary>
     [Fact]
     public void TwoAdjacentRemovalsAroundASurvivingRun_LeaveThatRunsOwnPairAlone()
@@ -1414,16 +1311,10 @@ public class ProductChatInternalLabelStripTests
 
 
     /// <summary>
-    /// THE SHARED RULE, PINNED AS A RULE. The defect Bugbot found was not that one path forgot the bidi
-    /// expansion; it was that the expansion was a property of a PATH at all, so a second path could
-    /// disagree with it in silence and a third could be added never having heard of it. There is now
-    /// exactly ONE place a removal enters the list - <c>Cut</c> in <c>StripLine</c> - and this test fails
-    /// the moment a future path splices a span in beside it.
-    ///
-    /// <para>A source-shape assertion for the same reason <c>ProductChatComposedSystemSlotTests</c> makes
-    /// one: no behavioural test can cover a removal path that does not exist yet, and the invariant being
-    /// defended is structural. The class's own history is the argument - the strip's rules have been
-    /// re-derived per path three times, and each time the copy drifted.</para>
+    /// Every removal enters the list through ONE place, <c>Cut</c> in <c>StripLine</c>, which applies the
+    /// bidi expansion, so a removal path cannot keep its own copy of that rule. A source-shape assertion,
+    /// as <c>ProductChatComposedSystemSlotTests</c> makes, because no behavioural test can cover a removal
+    /// path that does not exist yet: this fails the moment one splices a span in beside <c>Cut</c>.
     /// </summary>
     [Fact]
     public void EveryRemovalPath_AddsItsSpanThroughTheOneBidiExpansion()

@@ -5,47 +5,25 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE FENCE AROUND g1's REFACTOR, AND SINCE g2 THE PIN ON WHAT EACH ROUTE ACTUALLY COMPOSES.
-///
-/// <para>g1 moved every authored prompt block out of
-/// <c>ProductChatPrompt</c> into <c>ProductChatPromptBlocks</c>, re-partitioned the grounding head into
-/// a persona block plus a product-grounding block, and generalized the <c>bookAware</c> bool into a
-/// <see cref="ChatRoute"/>. All three are supposed to change NO CHARACTER of any composed message, and
-/// "supposed to" is not a property. This file makes it one.</para>
-///
-/// <para>g2 THEN WROTE THE THREE ROUTES, and the fence around Union matters MORE rather than less for it:
-/// Union is where every question the router cannot classify lands. The literals for the three new arms
-/// sit in their own section below and follow the same rule as the ones above.</para>
-///
-/// <para>g3 MOVED UNION ONCE, IN ONE SENTENCE, AND THE FENCE IS WHY THAT IS A FACT RATHER THAN A HOPE.
-/// The routing layer's safety property USED to be stated as "Union did not move", and the sentence that
-/// made that worth having - the book refusal - told the author that answering about a specific book "is
-/// not available yet and is coming", which had been false since phase B and which g3 measured reaching a
-/// real user on 5 of 102 turns. A false sentence is not a safety property. The literals below were
-/// re-typed BY HAND out of <c>ProductChatPromptBlocks</c> in the same commit as the change, and every
-/// other sentence in every Union cell is byte-unchanged.</para>
-///
-/// <para>WRITTEN AGAINST LITERALS TYPED BY HAND, NEVER AGAINST THE COMPOSER'S OWN OUTPUT. That rule is
-/// stated in <c>ProductChatComposedSystemSlotTests</c> and <c>ProductChatBookPromptTests</c> and it is
-/// the whole point: a pin regenerated from the thing it pins asserts nothing. The book-LESS pair is
-/// taken from <c>ProductChatBookPromptTests.ShippedGroundingEn</c>/<c>He</c>, which were copied out of
-/// the shipped source BEFORE phase B split the string and are therefore an independent witness. The
-/// book-AWARE pair below was typed out of the pre-g1 source file, block by block.</para>
-///
-/// <para>WHAT A FAILURE HERE MEANS. Not "update the literal". It means the re-partition or the move
-/// changed the text, and phase A's gate verdict (g4: 0 fabricated product behaviors in 48 adjacent runs)
-/// and phase B's are measurements of the OLD string. The literal is the evidence; the code is the
-/// suspect.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE.</para>
+/// Pins what each <see cref="ChatRoute"/> composes, and fences <see cref="ChatRoute.Union"/>, where every
+/// question the router cannot classify lands. The prompt blocks live in <c>ProductChatPromptBlocks</c> and
+/// the grounding head is a persona block plus a product-grounding block; none of that may change a
+/// character of Union's message. Union's one deliberate change is its book refusal, which no longer says
+/// answering about a book "is not available yet and is coming"; every other sentence is byte-unchanged.
+/// <para>Written against literals typed BY HAND, never against the composer's output (the rule of
+/// <c>ProductChatComposedSystemSlotTests</c> and <c>ProductChatBookPromptTests</c>): a pin regenerated
+/// from the thing it pins asserts nothing. The book-LESS pair is
+/// <c>ProductChatBookPromptTests.ShippedGroundingEn</c>/<c>He</c>, an independent witness copied from the
+/// shipped source; the book-AWARE pair below was typed block by block.</para>
+/// <para>A failure here does not mean "update the literal": the composition changed the text, and the
+/// measured gate verdicts are measurements of the pinned string. The literal is the evidence; the code is
+/// the suspect. No model, GPU, network or database.</para>
 /// </summary>
 public class ProductChatRoutePartitionTests
 {
     private readonly Xunit.Abstractions.ITestOutputHelper _output;
 
     public ProductChatRoutePartitionTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
-
-    // ─── The shipped book-AWARE messages, typed out of the pre-g1 source ─────────────────────────
 
     private const string ShippedBookAwareEn =
         "You are Show, the PageDraft product assistant. You write in the first person, warmly and " +
@@ -129,10 +107,8 @@ public class ProductChatRoutePartitionTests
         "נקרא לפי הממד שלו. " +
         "השב בעברית, כי השאלה נשאלה בעברית, גם אם מדריך שהשתמשת בו כתוב בשפה אחרת.";
 
-    // ─── Union is the status quo, in both languages and both book states ────────────────────────
-
     /// <summary>
-    /// THE CENTRAL FACT OF g1, CARRIED FORWARD. <see cref="ChatRoute.Union"/> composes exactly what
+    /// UNION IS THE STATUS QUO, in both languages and both book states. <see cref="ChatRoute.Union"/> composes exactly what
     /// shipped, one deliberately-changed sentence aside (see the class doc), so a misroute can only ever
     /// return the status quo. All four cells are pinned, because the bookAware predicate is what Union
     /// still branches on and half a pin is not a fence.
@@ -152,7 +128,7 @@ public class ProductChatRoutePartitionTests
     }
 
     /// <summary>
-    /// And the pre-g1 <c>bool</c> overload - which ~370 facts and three production call sites still call -
+    /// And the <c>bool</c> overload - which ~370 facts and three production call sites still call -
     /// IS Union. If these two ever disagree, every one of those callers silently moved off the measured
     /// string.
     /// </summary>
@@ -165,8 +141,6 @@ public class ProductChatRoutePartitionTests
         => Assert.Equal(
             ProductChatPrompt.SystemMessage(language, ChatRoute.Union, bookAware),
             ProductChatPrompt.SystemMessage(language, bookAware));
-
-    // ─── The persona / product-grounding re-partition ────────────────────────────────────────────
 
     /// <summary>
     /// The head is the concatenation of its two new halves, and the concatenation is what the shipped
@@ -194,7 +168,7 @@ public class ProductChatRoutePartitionTests
 
     /// <summary>
     /// THE SPLIT IS AT THE RIGHT PLACE, which is the half a const fold cannot check. The persona block
-    /// must carry the register and NO rule: g2's General route keeps it and drops the other half, so a
+    /// must carry the register and NO rule: the General route keeps it and drops the other half, so a
     /// grounding sentence that leaked into the persona would ride on a route that is supposed to answer
     /// from Show's own knowledge. The product block must carry the guides-only contract and no persona.
     /// </summary>
@@ -219,10 +193,6 @@ public class ProductChatRoutePartitionTests
         Assert.DoesNotContain("שואו", ProductChatPromptBlocks.ProductGroundingHe, System.StringComparison.Ordinal);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g2: THE THREE ROUTES THAT ARE NO LONGER PLACEHOLDERS ───────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    //
     // EVERY LITERAL BELOW WAS TYPED BY HAND OUT OF ProductChatPromptBlocks, BLOCK BY BLOCK, and never
     // pasted from ProductChatPrompt.SystemMessage's output. That rule is stated at the head of this file
     // and in the two other pin files, and it is the only thing that makes these assertions mean anything:
@@ -343,10 +313,10 @@ public class ProductChatRoutePartitionTests
         "השב בעברית, כי השאלה נשאלה בעברית, גם אם מדריך שהשתמשת בו כתוב בשפה אחרת.";
 
     /// <summary>
-    /// THE PRODUCT ROUTE, LITERALLY, in both languages. It is phase A's guides-only contract with the
+    /// THE PRODUCT ROUTE, LITERALLY, in both languages. It is Union's guides-only contract with the
     /// source-narration removed: the two sentences that told Show to report on the guides are gone, one
     /// sentence that admits a gap without describing where he looked is in their place, and every
-    /// anti-fabrication rule g4's PASS was measured on is carried across verbatim.
+    /// anti-fabrication rule is carried across verbatim.
     /// </summary>
     [Theory]
     [InlineData("en", ProductRouteEn)]
@@ -403,7 +373,7 @@ public class ProductChatRoutePartitionTests
 
     /// <summary>
     /// THE BOOK ROUTE, LITERALLY: a ONE-SENTENCE product rule where the five-sentence guides contract used
-    /// to be, and the book rule with its briefs fence hedged. Everything else in phase B's rule is
+    /// to be, and the book rule with its briefs fence hedged. Everything else in Union's book rule is
     /// carried across character for character.
     /// </summary>
     [Theory]
@@ -414,12 +384,10 @@ public class ProductChatRoutePartitionTests
 
     /// <summary>
     /// WITH NO BOOK SECTION LEFT, THE BOOK ROUTE FALLS BACK TO THE PRODUCT MESSAGE AND NOT TO UNION'S.
-    /// A book grounding rule with no BOOK section beneath it is a rule about nothing (g1's reason for
-    /// deferring at all), but Union's book-LESS arm carries a refusal built for a turn with NO book, and
+    /// A book grounding rule with no BOOK section beneath it is a rule about nothing, but Union's
+    /// book-LESS arm carries a refusal built for a turn with NO book, and
     /// this state is reached only on a turn that DID carry a bookId. Falling back there would tell an
-    /// author with the book open to open the book, which is g1's own F-1 collision in a new costume.
-    /// (Until g3 the sentence it would have told them was the FALSE "not available yet and is coming";
-    /// the fallback is the same fallback either way, which is why this fact did not need re-deciding.)
+    /// author with the book open to open the book.
     /// </summary>
     [Theory]
     [InlineData("en", "answer in the first person to this effect: 'I can only see a book while it is open.")]
@@ -440,18 +408,12 @@ public class ProductChatRoutePartitionTests
     }
 
     /// <summary>
-    /// THE FALSE SENTENCE IS GONE FROM EVERY ROUTE, IN EVERY LANGUAGE, IN EITHER BOOK STATE (g3, item 6).
-    /// "Answering questions about a specific book is not available yet and is coming" stopped being true
-    /// when phase B taught Show to read the book, and g3 measured Union shipping it to a real user on 5 of
-    /// 102 turns, two of them plain product questions that had merely missed the product lexicon. It was
-    /// DELETED rather than gated behind a flag, so that there are not two versions of the truth in the
-    /// file, and this is the fact that says so.
-    ///
-    /// <para>THERE IS NO VACUITY GUARD ON THIS ONE AND THERE MUST NOT BE. Every other absence in this file
-    /// is paired with a reachability check, because an absent fragment that appears nowhere proves
-    /// nothing. Here "appears nowhere" IS the property: the whole point is that no composed message and no
-    /// code path can say it any more, so a guard proving it is still reachable would be proving the
-    /// defect.</para>
+    /// THE FALSE SENTENCE IS ON NO ROUTE, IN EITHER LANGUAGE OR BOOK STATE. "Answering questions about a
+    /// specific book is not available yet and is coming" is false - Show reads an open book - and it is
+    /// deleted rather than gated behind a flag, so the file holds one version of the truth.
+    /// <para>There is no vacuity guard here and there must not be: every other absence in this file is
+    /// paired with a reachability check, but here "appears nowhere" IS the property, and a guard proving
+    /// the fragment reachable would be proving the defect.</para>
     /// </summary>
     [Theory]
     [InlineData("en", "not available yet")]
@@ -472,22 +434,15 @@ public class ProductChatRoutePartitionTests
     }
 
     /// <summary>
-    /// THE PRODUCT ROUTE'S GROUNDING NAMES NO SOURCE, and this is the g3 fix that decided the gate. g2's
-    /// block deleted the two narrating sentences and then said "guide" or "they" FIVE times over five
-    /// sentences while one clause forbade describing where you looked; g3 measured the answers narrating
-    /// 16 of 16 on the product-uncovered cell in both languages. A prohibition stacked on a frame that
-    /// keeps teaching the noun is the shape this prompt has recorded failing four times, so the noun is
-    /// gone from the instruction rather than banned in it.
-    ///
-    /// <para>THE GROUNDING IS NOW A PLACE AND NOT A SUBSTANCE (g3b). g3's block said "the material below",
-    /// and the second run measured the model narrating with THAT noun instead: "the material provided",
-    /// "החומר שבידי", 13 hits. Deleting one noun elects the next, so there is now no noun to elect - the
-    /// grounding is "what is written below", and then "there". The re-frame is checked here by the third
-    /// assertion, which is the whole reason a fragment test is worth having: it fails if a future edit
-    /// re-introduces a substance for the answer to report on.</para>
-    ///
-    /// <para>VACUITY GUARD: Union's grounding block DOES name the guides, repeatedly, so the absence here
-    /// is this block's shape and not a word that appears in no composed message.</para>
+    /// THE PRODUCT ROUTE'S GROUNDING NAMES NO SOURCE. A prohibition stacked on a frame that keeps teaching
+    /// the noun does not stop the answer narrating where it looked, so the noun is gone from the
+    /// instruction rather than banned in it.
+    /// <para>The grounding is a PLACE, not a substance - "what is written below", then "there" - because
+    /// deleting one noun elects the next ("the material"). The third assertion fails if an edit
+    /// re-introduces a substance for the answer to report on. The attempts are in
+    /// <c>docs/PRODUCT_CHAT_PROMPT_ATTEMPTS.md</c>.</para>
+    /// <para>Vacuity guard: Union's grounding block DOES name the guides, so the absence here is this
+    /// block's shape and not a word that appears in no composed message.</para>
     /// </summary>
     [Theory]
     [InlineData("en", "guide", "Answer ONLY from the guide content provided below")]
@@ -506,9 +461,8 @@ public class ProductChatRoutePartitionTests
             : ProductChatPromptBlocks.ProductGroundingEn;
         Assert.Contains(unionSourceSentence, union, System.StringComparison.Ordinal);
 
-        // AND THE ANTI-FABRICATION HALF SURVIVED THE RE-FRAME. g3's 0-fabrication result on the
-        // product-uncovered cell (16 of 16 refused, none inventing a behaviour) rests on these two, and
-        // "the narration is gone" is not worth buying with the class they protect.
+        // AND THE ANTI-FABRICATION HALF SURVIVED THE RE-FRAME: refusing instead of inventing a behaviour
+        // rests on these two, and "the narration is gone" is not worth buying with them.
         Assert.Contains(
             language == "he" ? "אל תציין הגדרה, כפתור, מסך או התנהגות שאינם כתובים שם" :
                                "do not state a setting, button, screen or behavior that is not written there",
@@ -518,20 +472,18 @@ public class ProductChatRoutePartitionTests
                                "never say that PageDraft lacks a thing or does not support it",
             grounding, System.StringComparison.Ordinal);
 
-        // AND NO SUBSTANCE NOUN CAME BACK IN ITS PLACE (g3b). "The material" is the noun g3's own fix
-        // introduced and the run then measured being read back at the reader, so it is banned here by name
-        // alongside the source noun above. This is the assertion that makes the re-frame a property rather
-        // than a wording preference.
+        // AND NO SUBSTANCE NOUN CAME BACK IN ITS PLACE. "The material" is read back at the reader like
+        // the source noun, so it is banned by name; this makes the re-frame a property rather than a
+        // wording preference.
         Assert.DoesNotContain(
             language == "he" ? "החומר" : "the material",
             grounding, System.StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
-    /// AND THE GENERAL ROUTE POINTS AT NO GUIDES EITHER, because since g3 there are none under it.
-    /// <c>ProductChatService.GeneralRouteGuideCount</c> is 0, so g2's "say something about PageDraft only
-    /// where the guides below say it" would have pointed at an empty place; g3 measured 3 of 8 Hebrew
-    /// craft turns inventing a PageDraft behaviour while those guides were still being sent.
+    /// AND THE GENERAL ROUTE POINTS AT NO GUIDES EITHER, because there are none under it.
+    /// <c>ProductChatService.GeneralRouteGuideCount</c> is 0, so "say something about PageDraft only
+    /// where the guides below say it" would point at an empty place.
     /// </summary>
     [Theory]
     [InlineData("en", "guides below")]
@@ -547,11 +499,11 @@ public class ProductChatRoutePartitionTests
     }
 
     /// <summary>
-    /// THE NARRATION IS GONE FROM EVERY ROUTE g2 COMPOSES, and present on Union. Stated as a property over
+    /// THE NARRATION IS GONE FROM EVERY ROUTE EXCEPT UNION, and present on Union. Stated as a property over
     /// the routes rather than left to the literals, because the literals answer "is this the string I
-    /// wrote" and this answers "did the change do the thing it was for". The two mandates are the ones the
-    /// plan quotes: the instruction to report that the guides do not address the question, and the
-    /// instruction to frame a gap as a gap in the guides.
+    /// wrote" and this answers "did the change do the thing it was for". The two guide mandates are the
+    /// instruction to report that the guides do not address the question and the instruction to frame a
+    /// gap as a gap in the guides.
     /// </summary>
     [Theory]
     [InlineData("en", "If the guides do not address the question", "State it as a gap in the guides",
@@ -602,9 +554,9 @@ public class ProductChatRoutePartitionTests
 
     /// <summary>
     /// THE HEDGE SWAP MOVED EXACTLY ONE SENTENCE, which a hand-typed literal alone cannot show: the two
-    /// book rules are the SAME head and the SAME tail with one block between them. Everything phase B
-    /// measured - the reader clause, the whole/EXCERPT labels, the status clause, the note clause - is
-    /// carried by construction rather than by a careful re-typing.
+    /// book rules are the SAME head and the SAME tail with one block between them. Everything else - the
+    /// reader clause, the whole/EXCERPT labels, the status clause, the note clause - is carried by
+    /// construction rather than by a careful re-typing.
     /// </summary>
     [Fact]
     public void TheBookRules_DifferInExactlyTheFenceSentence()
@@ -639,9 +591,9 @@ public class ProductChatRoutePartitionTests
 
     /// <summary>
     /// NO EM-DASH ON ANY ROUTE. <c>ProductChatBookPromptTests</c> already sweeps the bool overload, which
-    /// is Union alone, so g2's three new arms were outside every existing sweep. These strings FRAME the
-    /// model's output and two live phase-A runs measured it echoing punctuation from its frame into
-    /// user-facing text the workspace's no-em-dash rule covers.
+    /// is Union alone, so the three route arms are outside that sweep. These strings FRAME the
+    /// model's output, and the model echoes punctuation from its frame into user-facing text the
+    /// workspace's no-em-dash rule covers.
     /// </summary>
     [Fact]
     public void NoRoute_CarriesAnEmDash()
@@ -658,19 +610,14 @@ public class ProductChatRoutePartitionTests
         }
     }
 
-    // ─── THE BUDGET, AS A PROPERTY RATHER THAN AS A HOPE ────────────────────────────────────────
-
     /// <summary>
-    /// NO ROUTE COSTS MORE THAN UNION DID, in either language or either book state. NumCtx stays pinned at
-    /// 16384 and phase A's own measured Hebrew worst case leaves ~274 tokens of headroom, so g2 was
-    /// required to pay for every added sentence with a deleted one. That is easy to intend and easy to
-    /// lose, so it is asserted: each route is compared against the Union message for the SAME book state,
-    /// which is the message that turn would have composed before routing was applied.
-    ///
-    /// <para>BOTH UNITS ARE CHECKED. Characters are what a reader can verify; tokens are what the context
-    /// window actually spends, and the Hebrew rate is 1.8 chars/token against Latin's 3.5, so a change
-    /// that trades English characters for Hebrew ones can shrink one measure while growing the other.
-    /// Every size is also PRINTED, so the next edit here starts from a number.</para>
+    /// NO ROUTE COSTS MORE THAN UNION, in either language or either book state. NumCtx is pinned at 16384
+    /// and the Hebrew worst case leaves ~274 tokens of headroom, so every sentence a route adds must be paid
+    /// for with a deleted one. Each route is compared against the Union message for the SAME book state,
+    /// which is what that turn composes without routing.
+    /// <para>Both units are checked: characters are what a reader can verify, tokens are what the window
+    /// spends, and at 1.8 chars/token for Hebrew against 3.5 for Latin a change can shrink one while
+    /// growing the other. Every size is printed, so the next edit here starts from a number.</para>
     /// </summary>
     [Fact]
     public void NoRoute_ComposesALongerMessageThanUnion_InEitherLanguage()
@@ -711,8 +658,8 @@ public class ProductChatRoutePartitionTests
     }
 
     /// <summary>
-    /// The composed INSTRUCTION defaults to Union too, so every caller written before g1 - including
-    /// <c>ProductChatBudget</c>'s own two call sites and every pin test - composes what it always did.
+    /// The composed INSTRUCTION defaults to Union too, so every caller that passes no route - including
+    /// <c>ProductChatBudget</c>'s own two call sites and every pin test - composes the Union message.
     /// </summary>
     [Theory]
     [InlineData("en")]
@@ -732,10 +679,8 @@ public class ProductChatRoutePartitionTests
             ProductChatPrompt.ComposeInstruction(language, guides, history));
     }
 
-    // ─── The flag ───────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE CLASS DEFAULT IS STILL OFF, AND g2 DELIBERATELY DID NOT MOVE IT. A test that constructs the
+    /// THE CLASS DEFAULT IS OFF. A test that constructs the
     /// options object without thinking about the flag must get the INERT posture, because that is the
     /// posture every byte-identity pin in this suite is written against; a test that wants the routed
     /// behaviour has to ask for it, so which prompt a test measures is visible at its call site.
@@ -745,34 +690,14 @@ public class ProductChatRoutePartitionTests
         => Assert.False(new ProductChatOptions().RoutingEnabled);
 
     /// <summary>
-    /// AND THE SHIPPED CONFIG TURNS IT ON (g2), PINNED THE WAY THE FLOOR IS PINNED: presence, then the
-    /// bound value, then the class default it disagrees with, all in one test because all three are what
-    /// a rollback has to reason about at once. The two halves of the previous test were one assertion
-    /// about two different facts, and they now disagree on purpose, so they are asserted against the REAL
-    /// file rather than against a copy.
-    ///
-    /// <para>WHICH SURFACE PRODUCTION READS IS SETTLED ELSEWHERE AND NOT RE-DERIVED HERE: the layering is
-    /// written out once on <see cref="ProductChatOptions.EnglishProductDocumentsFloor"/>, and the
-    /// conclusion this test depends on is that the shipped key binds and the class default is unreachable
-    /// wherever <c>appsettings.json</c> loads. What is specific to THIS flag is the consequence, and it is
-    /// the whole reason the pair is pinned together: the two surfaces DIVERGE, class default <c>false</c>
-    /// against shipped key <c>true</c>, so a reader who believes the class default is production's value
-    /// would "roll back" by flipping a default that is already <c>false</c> and leave <c>appsettings.json</c>
-    /// shipping routing ON. The floor's own pin (<c>ProductChatRouterTests.TheShippedFloor_WithholdsOnNoTurn</c>)
-    /// cites this flag as the cautionary case; this is that case's own test.</para>
-    ///
-    /// <para>ABSENCE IS ASSERTED BEFORE THE VALUE IS BOUND, because binding cannot tell the two apart. A
-    /// removed or mistyped key binds the class default <c>false</c>, which is a silent, total rollback of
-    /// every wording g2 wrote and reads exactly like a deliberate one. Nothing else in the suite would go
-    /// red: the pin tests all measure the inert Union posture on purpose.</para>
-    ///
-    /// <para>WHAT THE TWO VALUES MEAN. <c>true</c> composes the per-route prompt blocks (Product / Book /
-    /// General / Union). <c>false</c> forces every turn to <see cref="ChatRoute.Union"/>, which is
-    /// byte-identical to the pre-routing message g4 and g5 measured, while the router still resolves and
-    /// logs the route so calibration data keeps arriving. Setting this key to <c>false</c> IS the
-    /// documented rollback and it needs no code deploy - <c>appsettings.json</c>'s own comment calls it
-    /// THE ROLLBACK - and g3 has not cleared the English product cell, so this one key is where the
-    /// feature's risk posture lives.</para>
+    /// The shipped config turns routing ON while the class default stays OFF, pinned together against the
+    /// REAL file: presence, then the bound value, then the class default. The two surfaces diverge on
+    /// purpose, and the shipped key is what binds wherever <c>appsettings.json</c> loads (layering on
+    /// <see cref="ProductChatOptions.EnglishProductDocumentsFloor"/>), so the rollback is setting that key
+    /// to <c>false</c> (no code deploy), never flipping a class default that is already <c>false</c>.
+    /// <para>Absence is asserted before the value is bound, because binding cannot tell them apart: a
+    /// removed or mistyped key binds <c>false</c>, a silent total rollback no other test sees (they all
+    /// measure the inert Union posture on purpose).</para>
     /// </summary>
     [Fact]
     public void TheShippedConfig_TurnsRoutingOn()

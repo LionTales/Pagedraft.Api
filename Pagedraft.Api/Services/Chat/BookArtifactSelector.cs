@@ -4,54 +4,24 @@ using Pagedraft.Api.Services.Analysis;
 namespace Pagedraft.Api.Services.Chat;
 
 /// <summary>
-/// The retrieval half of chatbot phase B (c1), implementing d1 section (2)'s question-driven keyed
-/// selection over BOOK artifacts.
+/// Which chapters, characters and review dimensions a chat question names over the BOOK's artifacts, and
+/// which chapters' raw text it earns. The same keys that pick briefs pick the raw text, and a question
+/// that names no location never escalates.
 ///
-/// <para>PURE AND DETERMINISTIC, for the same reason <see cref="GuideSelector"/> is: the same
-/// (question, book shape) pair always produces the same keys, so the one part of phase B that can
-/// regress silently - which chapter the answer was built from - is the part pinned cheapest. No model
-/// call, no clock, no database, no randomness. Everything that touches the database lives in
-/// <see cref="BookChatContextReader"/>, on the other side of this class.</para>
+/// <para>PURE AND DETERMINISTIC (no model, clock, database or randomness), so the chapter an answer was
+/// built from is pinned by cheap tests; the database side is <see cref="BookChatContextReader"/>. It
+/// reuses only <see cref="GuideSelector.Tokenize"/> and <see cref="GuideSelector.InflectionKeys"/> (one
+/// implementation of the author's Hebrew morphology); the guide scorer reads headings book artifacts do
+/// not have. The tokenizer drops single-character tokens ("chapter 7" becomes <c>{chapter}</c>), so
+/// chapter numbers are read off the RAW question.</para>
 ///
-/// <para>A SEPARATE MECHANISM FROM <see cref="GuideSelector"/>, REUSING ITS HEBREW UTILITIES ONLY
-/// (d1 section (2)). <c>GuideSelector.Score</c> scores question tokens against H1/H2 HEADINGS and the
-/// frontmatter <c>id</c>/<c>stage</c>; book artifacts have neither, so that scorer has nothing to
-/// score against. What IS reused is <see cref="GuideSelector.Tokenize"/> and
-/// <see cref="GuideSelector.InflectionKeys"/>, because the author who writes
-/// "מריצים עריכה ספרותית" about the product writes the same morphology about their own book, and a
-/// second inflection implementation is a second place for the be-c02 fix to go stale.</para>
-///
-/// <para>WHY CHAPTER NUMBERS ARE READ OFF THE RAW QUESTION AND NOT OFF THE TOKENS.
-/// <see cref="GuideSelector.Tokenize"/> drops single-character tokens, so "chapter 7" tokenizes to
-/// <c>{chapter}</c> and the 7 is gone. Number detection therefore scans the raw text. This is stated
-/// rather than discovered, because a reviewer reading "reuse the tokenizer" would reasonably assume
-/// the numbers came through it.</para>
-///
-/// <para>ESCALATION IS SELECTION, NOT GENERATION (d1 section (1)). The same keys that pick briefs pick
-/// which chapter's RAW text rides along, and a question that names no location never escalates - the
-/// briefs stay the default so the budget is spent only where the question earns it.</para>
-///
-/// <para>THE AMBIENT OPEN CHAPTER (d2). An author asking about the chapter in front of them says "this
-/// chapter", not "chapter 12", and none of d1's key types matched that: the owner's first real question
-/// against the live API selected no chapter, escalated nothing, and was answered out of a guide while
-/// the chapter's own brief sat in the prompt. The client now sends which chapter is open, and a deictic
-/// or bare reference resolves against it - subject to three rules that are enforced by the SHAPE of the
-/// code rather than by care: explicit beats ambient (the ambient branch is unreachable once an explicit
-/// reference resolved), only a chapter-shaped question consults it at all, and the tier that resolves it
-/// decides whether raw text may be spent. See <see cref="Select"/>.</para>
-///
-/// <para>FILE-SIZE CEILING, WAIVED DELIBERATELY (a1, re-waived by x2): this file is ~16% over the ~700-line
-/// soft ceiling and is not split, because the overage is rationale rather than logic - the executable
-/// body is under 200 lines - and the two candidate splits both make the code worse. Moving the
-/// vocabularies out separates each word list from the paragraph explaining why that word is in it, and
-/// moving the ambient rules out puts "explicit beats ambient" in a different file from the explicit
-/// resolution it has to be read against, which is precisely the relationship a reviewer needs to see in
-/// one place.</para>
+/// <para>The chapter open on screen answers "this chapter" under three rules held by the code's shape:
+/// explicit beats ambient, only a chapter-shaped question consults it, and the resolving tier decides
+/// whether raw text is spent (see <see cref="Select"/>). Over the ~700-line ceiling on purpose: each word
+/// list sits beside its reason. Measured failures: <c>docs/PRODUCT_CHAT_PROMPT_ATTEMPTS.md</c>.</para>
 /// </summary>
 public static class BookArtifactSelector
 {
-    // ─── Vocabulary ─────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// The words that introduce a chapter number, in both languages, including the Hebrew single-letter
     /// clitics that attach to the front of <c>פרק</c> (be/ke/le/me/she/vav + the definite article). A
@@ -69,7 +39,7 @@ public static class BookArtifactSelector
     private static readonly string[] SceneWords = { "scene", "סצנה", "בסצנה", "הסצנה", "תמונה" };
 
     /// <summary>
-    /// PLURAL location words, excluded from every ambient rule (d2 section (2)). "כמה פרקים יש בספר" is a
+    /// PLURAL location words, excluded from every ambient rule. "כמה פרקים יש בספר" is a
     /// question about the whole book, so narrowing it to the one chapter that happens to be open would
     /// both answer the wrong question and spend an escalation on it. English needs no twin: "chapters" is
     /// not in <see cref="ChapterWords"/> at all, and <see cref="MatchesWordAt"/>'s trailing-letter check
@@ -89,25 +59,14 @@ public static class BookArtifactSelector
         .ToArray();
 
     /// <summary>
-    /// DEICTIC MARKER WORDS (d2 section (2)): the closed grammatical vocabulary that turns a location word
-    /// into a reference to the chapter the author is looking at right now.
+    /// DEICTIC MARKER WORDS: the closed vocabulary that turns a location word into a reference to the
+    /// chapter the author is looking at right now.
     ///
-    /// <para>MATCHED BY THE RAW-TEXT WHOLE-WORD SCAN, NEVER THROUGH <see cref="GuideSelector.Tokenize"/>,
-    /// and that is not a style preference. <c>GuideSelector</c>'s stop list drops English "this" and
-    /// Hebrew "זה"/"זו" outright, so <c>Tokenize("this chapter")</c> and <c>Tokenize("the chapter")</c>
-    /// produce the SAME set, <c>{chapter}</c>, and "זה פרק" collapses to <c>{פרק}</c>. A token-set match
-    /// therefore cannot tell a deictic reference from a bare mention - the same information loss this
-    /// class already documents for chapter numbers, one layer up.</para>
-    ///
-    /// <para>NO INFLECTION TOLERANCE IS APPLIED TO THESE, deliberately: a marker is a closed grammatical
-    /// vocabulary, not a content word that needs stemming, so the surface forms are enumerated instead.
-    /// Inflection tolerance continues to apply to the LOCATION words and to titles/names, through the one
-    /// shared <see cref="GuideSelector.InflectionKeys"/>.</para>
-    ///
-    /// <para>TWO FORMS BEYOND d2's TABLE, both stated rather than smuggled in: bare "זה" (d2's own prose
-    /// requires it - the owner's driving question is "זה פרק שעבר עריכה...", and the table listing only
-    /// "הזה" would have left exactly that question unresolved) and "הזו" (the feminine twin of "הזה";
-    /// without it "הסצנה הזו" carries no marker at all, since the scene words are feminine).</para>
+    /// <para>Matched by the raw-text whole-word scan, never through <see cref="GuideSelector.Tokenize"/>:
+    /// its stop list drops "this", "זה" and "זו", so "this chapter" and "the chapter" both tokenize to
+    /// <c>{chapter}</c> and a token match cannot tell a deictic reference from a bare mention. No
+    /// inflection tolerance: the surface forms are enumerated. Bare "זה" covers questions like "זה פרק
+    /// שעבר עריכה...", and "הזו" is the feminine twin the scene words need ("הסצנה הזו").</para>
     /// </summary>
     private static readonly string[] DeicticMarkers =
     {
@@ -118,7 +77,7 @@ public static class BookArtifactSelector
     /// <summary>
     /// Positional words that name a place in the book without naming a chapter ("the first chapter",
     /// "how does it end"). They are a LOCATION CUE only: paired with a register-resolved character name
-    /// they license escalation (d1 section (1)), and alone they do not.
+    /// they license escalation, and alone they do not.
     /// </summary>
     private static readonly (string Word, bool IsStart)[] PositionalWords =
     {
@@ -133,21 +92,14 @@ public static class BookArtifactSelector
     /// <summary>
     /// The subset of <see cref="PositionalWords"/> that names WHICH CHAPTER rather than a place inside
     /// one. "the first chapter" / "בפרק האחרון" identifies a chapter as surely as a number does, so it
-    /// BLOCKS the ambient substitution exactly as an out-of-range explicit number does (d2 section (3.3)):
-    /// naming a chapter by position is naming a chapter, and the open one must not answer in its place.
+    /// BLOCKS the ambient substitution exactly as an out-of-range explicit number does.
     ///
-    /// <para>DELIBERATELY THE NARROW HALF OF THE VOCABULARY. Only words that cannot mean a position INSIDE
-    /// a unit are here. "opening"/"beginning"/"start"/"end" and "פתיחה"/"התחלה"/"סוף"/"סיום" plus the verb
-    /// forms are left OUT, because each reads as "the end OF the chapter" at least as often as "the last
-    /// chapter", and the two mistakes are not symmetric: leaving one out costs tier 3 (the open chapter's
-    /// brief is preferred for ranking, no raw text is spent, nothing is asked), while putting one in
-    /// wrongly costs the owner's own named failure - Show asking "which chapter?" about the chapter open on
-    /// screen.</para>
-    ///
-    /// <para>READ ONLY BY THE AMBIENT TIERS. <see cref="PositionalCue"/> is unchanged and still reads the
-    /// WHOLE vocabulary, so the character-name-plus-position escalation d1 shipped and g1/g2 measured
-    /// identical 6/6 (bucket (f), which licenses Wave 3's w7) resolves exactly as before: "how does
-    /// Miriam's story end" still pairs to the last chapter.</para>
+    /// <para>The narrow half on purpose: "opening"/"beginning"/"start"/"end", "פתיחה"/"התחלה"/"סוף"/"סיום"
+    /// and the verb forms read as "the end OF the chapter" as often as "the last chapter". Leaving one out
+    /// costs tier 3 (ranking only, no raw text, nothing asked); putting one in wrongly makes Show ask
+    /// "which chapter?" about the chapter open on screen. Read only by the ambient tiers:
+    /// <see cref="PositionalCue"/> reads the WHOLE vocabulary, so "how does Miriam's story end" still pairs
+    /// to the last chapter.</para>
     /// </summary>
     private static readonly string[] ChapterOrdinalWords =
     {
@@ -157,7 +109,7 @@ public static class BookArtifactSelector
 
     /// <summary>
     /// The Hebrew surface forms of the six review dimensions, keyed to the SAME canonical slugs
-    /// <see cref="BookReviewService.Dimensions"/> declares (d1 section (2) item 3). Reused rather than
+    /// <see cref="BookReviewService.Dimensions"/> declares. Reused rather than
     /// re-invented: a dimension question must never be able to name a seventh dimension that exists
     /// nowhere else in the product. English forms are the slugs themselves plus the inflections the
     /// tokenizer produces.
@@ -176,7 +128,7 @@ public static class BookArtifactSelector
     /// Title tokens too generic to identify a chapter on their own. A book whose chapter titles are
     /// literally "פרק 3" tokenizes to <c>{פרק}</c>, and without this guard ANY question containing the
     /// word "chapter" would title-match EVERY chapter in the book - selecting the whole manuscript as
-    /// the answer's grounding, which is exactly the arithmetic d1 ruled out.
+    /// the answer's grounding.
     /// </summary>
     private static readonly HashSet<string> GenericTitleTokens = new(StringComparer.Ordinal)
     {
@@ -185,25 +137,14 @@ public static class BookArtifactSelector
     };
 
     /// <summary>
-    /// THE MANUSCRIPT-LOCATION HALF of <see cref="BookContentWords"/>, exposed separately for g2. It names
-    /// a PLACE inside a book - a chapter, a scene - and nothing else, so a question carrying one of these
-    /// is asking about the contents of some particular manuscript rather than about a craft topic.
+    /// The manuscript-LOCATION half of <see cref="BookContentWords"/> (chapter and scene words), exposed on
+    /// its own for the router's deterministic "open the book first so I can see it", which answers WITHOUT
+    /// a model call. Keep that answer keyed on locations only: the dimension half is craft vocabulary too,
+    /// so keyed on the full lexicon "how do I improve the pacing?" with no book open would get "open the
+    /// book" instead of an answer, while "what happens in chapter 3?" is rightly caught.
     ///
-    /// <para>WHY THE HALVES ARE SEPARATE, WHICH IS A g2 FINDING AND NOT TIDINESS.
-    /// <see cref="BookContentWords"/> also unions the six review DIMENSIONS ("pacing", "plot", "קצב"),
-    /// and those are craft words as much as book words: "how do I improve the pacing?" carries a
-    /// book-content token while being a general question about writing. That is harmless for ROUTING,
-    /// where a dimension question with a book open is exactly the Book route and a dimension question
-    /// without one falls to Union. It is NOT harmless for g2's deterministic "open the book first so I
-    /// can see it", which answers WITHOUT a model call: keyed on the full lexicon it would meet a craft
-    /// question with an instruction to open a book, and the author would have no way to get the answer
-    /// they asked for. Keyed on the locations alone, "what happens in chapter 3?" with no book open is
-    /// caught and "how do I improve the pacing?" is not.</para>
-    ///
-    /// <para>The PLURAL exclusion that <see cref="AmbientLocationWords"/> applies is deliberately NOT
-    /// applied here. It exists because narrowing "כמה פרקים יש בספר" to the one OPEN chapter answers the
-    /// wrong question; this list is read only when NO book is open, where "כמה פרקים יש בספר שלי" is a
-    /// question about a manuscript nothing can see and the honest answer is the same one.</para>
+    /// <para>Unlike <see cref="AmbientLocationWords"/> it keeps the plural: with no book open, "כמה פרקים
+    /// יש בספר שלי" is about a manuscript nothing can see, and the honest answer is the same.</para>
     /// </summary>
     internal static readonly IReadOnlyList<string> BookLocationWords = ChapterWords
         .Concat(SceneWords)
@@ -211,64 +152,38 @@ public static class BookArtifactSelector
         .ToArray();
 
     /// <summary>
-    /// THE BOOK-CONTENT LEXICON, AS ONE LIST, FOR <see cref="ProductChatRouter"/> (g1). DERIVED from the
-    /// vocabularies above rather than re-typed, for the same reason
-    /// <see cref="AmbientLocationWords"/> is derived: a word added to the location or dimension
-    /// vocabulary has to reach the router automatically, or the router will route Book for a question the
-    /// selector retrieves nothing for, and the reverse. Two copies of a question vocabulary WILL drift,
-    /// and this drift is invisible from either side.
+    /// The book-content lexicon <see cref="ProductChatRouter"/> routes on: <see cref="BookLocationWords"/>
+    /// plus the <see cref="DimensionVocabulary"/> surfaces. DERIVED, never re-typed: a word added to the
+    /// selector's vocabulary must reach the router, or the router routes Book for a question the selector
+    /// retrieves nothing for, or the reverse, and neither side can see that drift.
     ///
-    /// <para>THE THREE FAMILIES IT UNIONS, and why each one belongs: <see cref="ChapterWords"/> and
-    /// <see cref="SceneWords"/> are LOCATIONS in the manuscript (taken through
-    /// <see cref="BookLocationWords"/>, which is that half named, so g2 can read it alone), and
-    /// <see cref="DimensionVocabulary"/>'s
-    /// surfaces are what the author calls the things a review found in it. Deliberately NOT included:
-    /// <see cref="PositionalWords"/>, because "first"/"end"/"סוף" read as a place inside anything at all
-    /// and would route half the product questions in the corpus to Book; and
-    /// <see cref="DeicticMarkers"/>, which are exposed SEPARATELY as
-    /// <see cref="BookDeicticWords"/> because they only point at a book when one is open.</para>
-    ///
-    /// <para>Note the ceiling on what a WORD LIST can decide: a question that names only the
-    /// manuscript's characters carries none of these tokens, because the cast is in the register and the
-    /// register needs a database. The router documents that blind spot and pins it.</para>
+    /// <para>Not included: <see cref="PositionalWords"/>, because "first"/"end"/"סוף" place anything at all
+    /// and would route product questions to Book; and <see cref="DeicticMarkers"/>, exposed separately as
+    /// <see cref="BookDeicticWords"/> because they point at a book only when one is open. A question naming
+    /// only the manuscript's characters carries none of these words (the cast is in the register, behind a
+    /// database read); the router documents that blind spot and pins it.</para>
     /// </summary>
     internal static readonly IReadOnlyList<string> BookContentWords = BookLocationWords
         .Concat(DimensionVocabulary.SelectMany(d => d.Surfaces))
         .Distinct(StringComparer.Ordinal)
         .ToArray();
 
-    /// <summary>The deictic markers, exposed for <see cref="ProductChatRouter"/> (g1). The SAME array
+    /// <summary>The deictic markers, exposed for <see cref="ProductChatRouter"/>. The SAME array
     /// the ambient rules read, so a marker added for retrieval reaches routing too.</summary>
     internal static IReadOnlyList<string> BookDeicticWords => DeicticMarkers;
 
-    // ─── Result ─────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// One reference the question made that names more than one chapter of THIS book. Two shapes reach it,
-    /// and they are the same defect through two doors:
-    /// <list type="bullet">
-    ///   <item>A NUMBER: two chapters both titled "פרק 8", which is what a manuscript that restarts its
-    ///     numbering inside a part produces.</item>
-    ///   <item>A TITLE: a book whose chapters are named for their POV character has 32 chapters titled
-    ///     "רוני", and this corpus really contains one. Before w9 that question selected 19 chapters and
-    ///     spent the raw-text budget on the first two of them, silently - an answer about chapters the
-    ///     author did not ask about, with no hedge and no question, which is the exact failure the number
-    ///     half of w9 exists to remove.</item>
-    /// </list>
+    /// One reference the question made that names more than one chapter of THIS book: a NUMBER (two
+    /// chapters both titled "פרק 8", from a manuscript that restarts its numbering inside a part) or a
+    /// TITLE (a book whose chapters are named for their POV character, many of them titled "רוני").
     /// </summary>
-    /// <param name="Reference">What the author called it, ALREADY author-facing and ready to quote:
-    /// "chapter 8", or a quoted title. Rendered rather than reconstructed downstream so the note cannot
-    /// describe the reference differently from the way it was resolved.</param>
-    /// <param name="CandidateOrders">Every chapter that claims it, ascending. Always two or more: one
-    /// candidate is not an ambiguity, it is an answer.</param>
-    /// <param name="ChapterNumber">The number the author WROTE, when the reference was a number; null when
-    /// it was a title. It rides beside <paramref name="Reference"/> rather than replacing it because the
-    /// two answer different questions and only one of them is language-free (be-c04): this selector has no
-    /// language and never will - it is retrieval, keyed on the BOOK's language - so its "chapter 8" is an
-    /// English literal whatever language the turn is in, and a Hebrew note quoting it raw would drop a
-    /// Latin fragment into Hebrew prose. Handing the renderer the NUMBER lets it say "פרק 8" in a Hebrew
-    /// answer and "chapter 8" in an English one off the same selection. A TITLE needs nothing of the kind:
-    /// it is the book's own data and re-rendering it would be inventing.</param>
+    /// <param name="Reference">What the author called it, ready to quote: "chapter 8", or a quoted title.
+    /// Rendered here so the note cannot describe the reference differently from how it was resolved.</param>
+    /// <param name="CandidateOrders">Every chapter that claims it, ascending. Always two or more.</param>
+    /// <param name="ChapterNumber">The number the author WROTE, or null for a title. This selector has no
+    /// language (it is retrieval, keyed on the BOOK's), so <paramref name="Reference"/> holds the English
+    /// literal "chapter 8" on every turn; the number lets the renderer say "פרק 8" in a Hebrew answer. A
+    /// title is the book's own data and is never re-rendered.</param>
     public sealed record ChapterReferenceAmbiguity(
         string Reference, IReadOnlyList<int> CandidateOrders, int? ChapterNumber = null);
 
@@ -284,7 +199,7 @@ public static class BookArtifactSelector
     /// the question resolved to.</param>
     /// <param name="Dimensions">Canonical review-dimension slugs the question named.</param>
     /// <param name="HasLocationCue">True when the question carries ANY location shape: a named chapter,
-    /// a scene reference, or a positional word. This is the flag the escalation rule reads.</param>
+    /// a scene reference, or a positional word.</param>
     /// <param name="EscalationChapterOrders">The chapters whose RAW TEXT the question earned, ascending.
     /// Empty for every question that names no location - the default, by design.</param>
     public sealed record BookQuestionKeys(
@@ -298,23 +213,13 @@ public static class BookArtifactSelector
             Array.Empty<int>(), Array.Empty<string>(), Array.Empty<string>(), false, Array.Empty<int>());
 
         /// <summary>
-        /// The numbers the QUESTION wrote that named MORE THAN ONE real chapter, with the candidates.
-        /// Empty for every question whose number resolved to exactly one chapter, which after w9 is the
-        /// overwhelmingly common case - see <see cref="Select"/> for why.
+        /// References the question made that name MORE THAN ONE chapter of this book, with the candidates:
+        /// one number on two chapters (a manuscript that restarts its numbering inside a part) or one title
+        /// on many. Only ambiguity the BOOK has: <see cref="Select"/> resolves the 0-based/1-based reading
+        /// of a number deterministically, so it never lands here. Empty in the common case.
         ///
-        /// <para>WHAT IT USED TO MEAN, AND WHY THE MEANING CHANGED (w9). It used to hold every number that
-        /// resolved to two candidates under the OFFSET reading: a bare "chapter 5" grounded orders 4 AND 5,
-        /// because <c>Chapter.Order</c> is 0-based here and authors count from 1, and the selector kept both
-        /// rather than guessing. That ambiguity was manufactured by the selector, not by the author: the
-        /// author reads a 1-based number on every surface in the product (<c>chapterDisplayNumber</c>) and a
-        /// chapter TITLE that usually names its own number, so "chapter 5" was never two chapters to them.
-        /// <see cref="Select"/> now resolves the number deterministically and this field records only
-        /// ambiguity the BOOK really has - the same number naming two chapters, which happens when a
-        /// manuscript restarts its numbering inside a part.</para>
-        ///
-        /// <para>THE CANDIDATES RIDE WITH THE REFERENCE because the note built from this has to ASK, and
-        /// "did you mean chapter 8 or chapter 8" is not a question. The orders let the note name them by
-        /// the one thing that separates them - where they sit in the book.</para>
+        /// <para>The candidate orders ride with the reference because two chapters both called "chapter 8"
+        /// can only be told apart by where they sit in the book.</para>
         /// </summary>
         public IReadOnlyList<ChapterReferenceAmbiguity> AmbiguousChapterNumbers { get; init; }
             = Array.Empty<ChapterReferenceAmbiguity>();
@@ -328,19 +233,14 @@ public static class BookArtifactSelector
         /// Chapter numbers the question NAMED that the book does not have ("chapter 40" on a 10-chapter
         /// book), ascending. Empty in the ordinary case.
         ///
-        /// <para>WHY THIS IS RECORDED RATHER THAN DISCARDED (d2 section (5)'s flagged recommendation,
-        /// TAKEN). Before ambient resolution existed this state was a silent no-op: nothing entered
-        /// <see cref="ChapterOrders"/> and no signal survived anywhere. With an ambient chapter in play
-        /// that silence becomes dangerous, because "orders is empty" is exactly the guard the ambient
-        /// branch runs under - so an author who explicitly named chapter 40 would have been answered,
-        /// confidently, about whichever chapter happened to be open. It is recorded so it can do two
-        /// things: BLOCK the ambient substitution (an explicit reference that failed to resolve is still
-        /// an explicit reference, and explicit beats ambient), and make the question chapter-shaped for
+        /// <para>Recorded rather than dropped, because an explicit reference that failed is still explicit:
+        /// it BLOCKS the ambient substitution (with <see cref="ChapterOrders"/> empty, the open chapter would
+        /// otherwise answer for chapter 40) and makes the question chapter-shaped for
         /// <see cref="NeedsChapterClarification"/>.</para>
         /// </summary>
         public IReadOnlyList<int> UnresolvedChapterNumbers { get; init; } = Array.Empty<int>();
 
-        /// <summary>Which of d2 section (2)'s three tiers resolved the AMBIENT chapter, if any.
+        /// <summary>Which of the three tiers resolved the AMBIENT chapter, if any.
         /// <see cref="AmbientChapterMatch.None"/> whenever no ambient chapter was supplied, the question
         /// was not chapter-shaped, or an explicit reference already answered the question.</summary>
         public AmbientChapterMatch AmbientMatch { get; init; } = AmbientChapterMatch.None;
@@ -351,16 +251,12 @@ public static class BookArtifactSelector
         public int? AmbientChapterOrder { get; init; }
 
         /// <summary>
-        /// True when Show should ASK which chapter the question is about (d2 section (5)). Computed purely
-        /// from this selection, with NO model call anywhere in its derivation.
+        /// True when Show should ASK which chapter the question is about, derived from this selection with
+        /// no model call (<see cref="NeedsClarification"/>).
         ///
-        /// <para>THE ANTI-RULE IS THIS FIELD'S OWN SHAPE, not a second rule beside it. Its condition
-        /// requires BOTH <c>ChapterOrders.Count == 0</c> and <c>EscalationChapterOrders.Count == 0</c> -
-        /// the two sets that carry everything a turn can be grounded in - so "a chapter resolved or its
-        /// prose was carried" and "Show asks which chapter" are mutually exclusive states of ONE boolean
-        /// rather than rules that can drift apart. The owner's rule - Show asking "which chapter?" while
-        /// the chapter is open on screen is a failure and not a safe default - is therefore false BY
-        /// CONSTRUCTION.</para>
+        /// <para>It requires <c>ChapterOrders</c> AND <c>EscalationChapterOrders</c> to be empty, so "a
+        /// chapter resolved or its prose was carried" and "Show asks which chapter" cannot both hold: asking
+        /// "which chapter?" about a chapter the turn is grounded in is a failure, not a safe default.</para>
         /// </summary>
         public bool NeedsChapterClarification { get; init; }
 
@@ -372,9 +268,9 @@ public static class BookArtifactSelector
     }
 
     /// <summary>
-    /// Which of d2 section (2)'s three tiers resolved the ambient open chapter. The tier decides the
-    /// SPEND: tiers 1 and 2 are escalation-eligible on the same terms as an explicit reference (d2 section
-    /// (4)), tier 3 grounds and ranks only.
+    /// Which of the three tiers resolved the ambient open chapter. The tier decides the
+    /// SPEND: tiers 1 and 2 are escalation-eligible on the same terms as an explicit reference,
+    /// tier 3 grounds and ranks only.
     /// </summary>
     public enum AmbientChapterMatch
     {
@@ -389,9 +285,8 @@ public static class BookArtifactSelector
         /// review dimension. The co-occurring signal is itself the evidence that this is a book-content
         /// question. Escalation-eligible.
         ///
-        /// <para>d2 section (2) also listed a POSITIONAL word as a qualifying signal; section (3.3)
-        /// forbids it, and g3 measured section (2)'s reading escalating the OPEN chapter for a question
-        /// about the first/last one, 18 runs of 18. Section (3.3) wins - see <see cref="Select"/>.</para>
+        /// <para>A positional word is not a qualifying signal, and a chapter ordinal ("the last chapter")
+        /// keeps the question out of this tier and tier 3: see <see cref="Select"/>.</para>
         /// </summary>
         BareNounWithSignal = 2,
 
@@ -414,32 +309,21 @@ public static class BookArtifactSelector
         public ChapterRef(int order, string? title) : this(order, title, Array.Empty<string>()) { }
     }
 
-    // ─── Selection ──────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Extracts d1's three key types from <paramref name="question"/> and decides escalation.
+    /// Extracts the chapter, character and dimension keys from <paramref name="question"/> and decides
+    /// escalation.
     /// </summary>
     /// <param name="chapters">Every chapter of the book, in any order. Only Order/Title/scene titles are
     /// read.</param>
     /// <param name="register">The book's character register, ALREADY suppression-filtered by
-    /// <c>CharacterRegisterMerge.ForAnalysis</c>. Passing an unfiltered register would let a name the
-    /// author explicitly marked "not a character" ground an answer, which d1 forbids; this method
-    /// re-checks <see cref="CharacterRegisterEntry.IsCharacter"/> anyway rather than trusting the caller,
-    /// because the cost of the check is nothing and the cost of the mistake is a fabricated character.
+    /// <c>CharacterRegisterMerge.ForAnalysis</c>, so a name the author marked "not a character" never
+    /// grounds an answer. This method re-checks <see cref="CharacterRegisterEntry.IsCharacter"/> anyway.
     /// </param>
-    /// <param name="ambientChapterOrder">
-    /// The order of the chapter the author has OPEN on screen, or null when none is (d2 section (1)).
-    ///
-    /// <para>AN ORDER, NOT AN ID, BECAUSE THIS CLASS IS ORDER-KEYED THROUGHOUT: <see cref="ChapterRef"/>
-    /// carries no id, the escalation set is a list of orders, and every citation ref the client parses is
-    /// order-keyed. The client sends BOTH, and reconciling the id it sent against freshly-read chapter
-    /// rows - so the CURRENT order is what arrives here, never the client's possibly-stale number - is
-    /// <c>BookChatContextReader</c>'s job, on the impure side of this seam.</para>
-    ///
-    /// <para>NULL IS A FIRST-CLASS ANSWER, not an omission: "no chapter is open" is a state the client
-    /// states explicitly, and it is the state that makes <see cref="BookQuestionKeys.NeedsChapterClarification"/>
-    /// reachable at all.</para>
-    /// </param>
+    /// <param name="ambientChapterOrder">The order of the chapter the author has OPEN on screen, or null
+    /// when none is ("no chapter is open" is a state the client states explicitly). An order, not an id,
+    /// because this class, the escalation set and every citation ref are order-keyed.
+    /// <c>BookChatContextReader</c> reconciles the client's id against fresh chapter rows, so the CURRENT
+    /// order arrives here, never the client's possibly stale one.</param>
     public static BookQuestionKeys Select(
         string? question,
         IReadOnlyList<ChapterRef> chapters,
@@ -465,41 +349,17 @@ public static class BookArtifactSelector
             identified.Add(order);
         }
 
-        // (1) Explicit chapter numbers, read off the RAW question (see the class doc).
-        //
-        // ─── THE NUMBER RESOLVES TO ONE CHAPTER, DETERMINISTICALLY (w9) ─────────────────────────
-        //
-        // THE DEFECT THIS REPLACES. A bare "פרק 8" used to ground BOTH order 7 and order 8, because
-        // Chapter.Order is 0-based here and authors count from 1, and the selector kept both rather than
-        // guessing. On the owner's real 32-chapter book that produced: two chapters retrieved for one
-        // question, the ONE 3,500-token raw-text slice split between them, both of their briefs withheld
-        // (raw text replaces the brief), and a hedged answer that named a chapter the author had not asked
-        // about and then asked them which chapter they meant - about a chapter whose title is literally
-        // "פרק 8". Retrieval was honest, but the ambiguity was MANUFACTURED HERE and the author never had
-        // it: every surface in the product shows them a 1-based number (the client's single
-        // chapterDisplayNumber), and their chapters carry titles that name their own number.
-        //
-        // SO THE TITLE THE AUTHOR READS DECIDES, AND ONLY THEN DOES COUNTING. Both rules are total and
-        // neither consults the other's result, so the same (question, book) pair always resolves the same
-        // way - no scoring, no tie-break, nothing a ranking change can move.
-        //
-        //   (a) A CHAPTER WHOSE TITLE NAMES THAT NUMBER IS THAT CHAPTER. "פרק 8" at order 7 is the
-        //       author's chapter 8 no matter where it sits, which is also the only rule that survives a
-        //       book whose numbering does not start at its first chapter - the prologue this corpus really
-        //       has (order 31 in the owner's book), and the single-chapter imports whose one chapter is
-        //       titled "פרק 24" at order 0. The old rule could not resolve that import AT ALL: neither
-        //       order 23 nor order 24 exists, so it asked the author which chapter they meant about a book
-        //       with exactly one.
-        //   (b) OTHERWISE THE AUTHOR IS COUNTING, AND THEY COUNT FROM 1. A book whose titles are prose
-        //       ("האי הנעלם") gives the number nothing to match, so it means the Nth chapter - order N-1,
-        //       the client's chapterDisplayNumber read backwards. The 0-based reading is NOT kept as a
-        //       second candidate, because no surface in the product ever shows an author a 0-based number;
-        //       it is only reachable as a fallback when N-1 is out of range and N is not, which is the
-        //       "chapter 0" edge the tests pin.
-        //
-        // WHAT REMAINS AMBIGUOUS IS AMBIGUOUS IN THE BOOK, NOT IN THE READING: two chapters really titled
-        // "פרק 8". Then both ride and the ambiguity is recorded, so the answer ASKS which one - the one
-        // case where asking is the honest move rather than a substitute for resolving.
+        // (1) Explicit chapter numbers, read off the RAW question (see the class doc). A number resolves to
+        // ONE chapter, deterministically. Chapter.Order is 0-based; the author reads 1-based numbers.
+        //   (a) A chapter whose TITLE names that number is that chapter, wherever it sits: "פרק 8" at
+        //       order 7, a book whose numbering does not start at its first chapter, a single-chapter
+        //       import titled "פרק 24" at order 0.
+        //   (b) Otherwise the author is counting from 1: N means order N-1, the client's
+        //       chapterDisplayNumber read backwards. Order N is only a fallback when N-1 is out of range
+        //       (the "chapter 0" edge the tests pin). Do not keep it as a second candidate: no surface
+        //       shows an author a 0-based number, so that ambiguity would be manufactured here.
+        // Neither rule consults the other's result, so a (question, book) pair always resolves the same
+        // way. Two chapters really titled "פרק 8" both ride, and the ambiguity is recorded for the note.
         var ambiguous = new List<ChapterReferenceAmbiguity>();
         var unresolvedNumbers = new SortedSet<int>();
         foreach (var number in ChapterNumbersIn(question).Distinct())
@@ -530,13 +390,12 @@ public static class BookArtifactSelector
 
         // (2) Distinctive title matches, and scene titles resolved to the PARENT chapter.
         //
-        // A TITLE THAT NAMES MANY CHAPTERS NAMES NONE OF THEM (w9). Grouping by the title STRING is what
+        // A TITLE THAT NAMES MANY CHAPTERS NAMES NONE OF THEM. Grouping by the title STRING is what
         // separates the two cases, and they must not be confused: two DIFFERENT titles matching one
         // question ("compare The Arrival and Low Tide") is a two-chapter question and resolves to two
         // chapters, while ONE title borne by many chapters identifies nothing. A book whose chapters are
-        // named for their POV character is the real instance - 32 chapters titled "רוני" - and it used to
-        // select 19 of them and spend the raw-text slice on whichever two sorted first, with no hedge and
-        // no question. This is the number rule's twin, keyed on a title instead of a number.
+        // named for their POV character is the real instance - 32 chapters titled "רוני". This is the
+        // number rule's twin, keyed on a title instead of a number.
         var byTitle = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var chapter in chapters)
         {
@@ -586,29 +445,19 @@ public static class BookArtifactSelector
         var positional = PositionalCue(tokens);
         var namesChapterByPosition = NamesAChapterByPosition(tokens);
 
-        // ─── AMBIENT RESOLUTION (d2 sections (2) and (3)) ───────────────────────────────────────
-        //
-        // EXPLICIT BEATS AMBIENT STRUCTURALLY, NOT BY SCORE. The guard below is the whole of that rule:
-        // the ambient branch is UNREACHABLE once an explicit reference resolved, so "naming chapter 5
-        // while chapter 3 is open must answer about 5" needs no tie-break and cannot be lost to a ranking
-        // change. The two cases never co-occur, which is also why d2 could answer "where does an ambient
-        // chapter sit in the escalation drop order relative to an explicit one" with "they are mutually
-        // exclusive" rather than by inventing a priority tier.
-        //
-        // AND AN EXPLICIT REFERENCE THAT FAILED TO RESOLVE STILL BEATS AMBIENT (see
-        // UnresolvedChapterNumbers): "what happens in chapter 40" on a 10-chapter book must not be
-        // answered about whichever chapter is open. That is the same rule, applied to the one state where
-        // an explicit reference leaves ChapterOrders empty.
+        // Ambient resolution. EXPLICIT BEATS AMBIENT STRUCTURALLY, NOT BY SCORE: the ambient branch below is
+        // unreachable once an explicit reference resolved, so "chapter 5" asked while chapter 3 is open
+        // answers about 5 with no tie-break a ranking change could lose: the two never co-occur.
+        // An explicit number that failed to resolve (UnresolvedChapterNumbers) blocks it
+        // too: "chapter 40" on a 10-chapter book must not be answered about the open chapter.
         var hasAmbientLocationWord = ContainsAnyWord(question, AmbientLocationWords);
         var hasDeicticMarker = ContainsAnyWord(question, DeicticMarkers);
 
-        // THE POSITIONAL PAIRING IS RESOLVED BEFORE THE AMBIENT KEY IS CONSULTED, AND OUTRANKS IT
-        // (d2 section (3.3)). "Does Miriam appear in the FIRST chapter?" names a chapter as surely as a
+        // THE POSITIONAL PAIRING IS RESOLVED BEFORE THE AMBIENT KEY IS CONSULTED, AND OUTRANKS IT.
+        // "Does Miriam appear in the FIRST chapter?" names a chapter as surely as a
         // number does - it just names it by position - so letting the open chapter answer instead would be
-        // the same wrong-chapter answer explicit-beats-ambient exists to prevent, and it would silently
-        // change the one escalation shape g1 and g2 both measured identical 6/6 (bucket (f), which
-        // licenses Wave 3's w7). A positional word ALONE still resolves nothing, here as before: it is a
-        // location cue, not a location.
+        // the same wrong-chapter answer explicit-beats-ambient exists to prevent. A positional word ALONE
+        // still resolves nothing: it is a location cue, not a location.
         int? positionalPairTarget = null;
         if (orders.Count == 0 && characters.Count > 0 && positional.HasValue && chapters.Count > 0)
         {
@@ -626,26 +475,13 @@ public static class BookArtifactSelector
             && ambientChapterOrder is int ambient
             && validOrders.Contains(ambient))
         {
-            // The three tiers, in order. Tier 1 and tier 2 escalate; tier 3 grounds only (d2 section (2)).
+            // The three tiers, in order. Tier 1 and tier 2 escalate; tier 3 grounds only.
             //
-            // A CHAPTER ORDINAL TAKES THE QUESTION OUT OF TIERS 2 AND 3 ENTIRELY, and this is the one place
-            // d2 contradicts itself, resolved in section (3.3)'s favour. Section (2)'s tier-2 list offered
-            // "or a positional word" as a qualifying signal; section (3.3) - stated later, more
-            // specifically, and as part of the PRECEDENCE order - says positional words are not wired to
-            // the ambient key at all, "must not silently pull whichever chapter is open". g3 measured
-            // section (2)'s reading live: "מה קורה בפרק האחרון?" with chapter 3 open logged
-            // `sel[3] BareNounWithSignal whole[3]`, 18 runs of 18, and only the model declining kept a
-            // wrong-chapter answer off the screen. Naming a chapter by position IS naming a chapter, so it
-            // blocks the substitution exactly as an out-of-range explicit number does - and leaves the
-            // clarifying question free to fire, which is the second half of what the author lost.
-            //
-            // DROPPING IT FROM TIER 2 ALONE WOULD NOT HAVE BEEN ENOUGH: the question still carries a
-            // location word, so it would have fallen through to tier 3 and grounded on the open chapter
-            // anyway, silently and without asking. The escalation slice stops being wasted; the wrong
-            // chapter stops being preferred; the clarify fires.
-            //
-            // A DEICTIC MARKER STILL WINS, because tier 1 is above this: "is this the last chapter?" is a
-            // question about the chapter on screen, and the marker is what says so.
+            // A chapter ORDINAL ("מה קורה בפרק האחרון?") keeps the question out of tiers 2 AND 3: naming a
+            // chapter by position is naming a chapter, so it blocks the substitution exactly as an
+            // out-of-range number does and leaves the clarify free to fire. Blocking tier 2 alone is not
+            // enough: the location word would fall through to tier 3 and still ground on the open chapter.
+            // A deictic marker still wins ("is this the last chapter?"), because tier 1 is checked first.
             if (hasAmbientLocationWord && hasDeicticMarker)
             {
                 ambientMatch = AmbientChapterMatch.Deictic;
@@ -666,25 +502,20 @@ public static class BookArtifactSelector
 
         // A question that names no location and carries no deictic marker never reaches any tier above,
         // so a chapter merely BEING open changes nothing about what is selected or what is spent. That is
-        // d1's "the budget is spent only where the question earns it", surviving as a structural gate.
+        // the rule "the budget is spent only where the question earns it", held as a structural gate.
         var hasLocationCue = orders.Count > 0 || hasChapterWord || hasSceneWord || positional.HasValue;
 
-        // ─── ESCALATION (d1 section (1)) ────────────────────────────────────────────────────────
+        // Escalation: a NAMED chapter (number, title, or a scene resolved to its parent) earns its raw
+        // text. A character name escalates only when paired with a location cue, and only to the chapter
+        // that cue resolves to; "who is Sarah?" answers from the register and the briefs. The set starts as
+        // ALL of `orders` (the tier 1-2 ambient chapter included): an order added there escalates unless removed below.
         //
-        // A NAMED chapter (number, title, or a scene resolved to its parent) escalates that chapter.
-        // A register-resolved character name escalates ONLY when paired with a location cue, and then
-        // only to the chapter that cue resolves to. A bare character question - "who is Sarah?" - does
-        // NOT escalate: it answers from the register and the briefs that mention her, exactly as the
-        // todo specifies.
-        //
-        // A SCENE REFERENCE CANNOT ESCALATE TO THE SCENE'S OWN TEXT, and d1 assumed it could. Scene
-        // carries ContentSfdt and no plain-text column at all (Models/Scene.cs), so reading a scene as
-        // text would mean a SECOND SFDT-to-text path, which this todo explicitly forbids. Resolving the
-        // scene to its parent chapter keeps d1's intent (a scene reference is a location) at the cost of
-        // a wider excerpt window, which the excerpt selector then narrows lexically anyway.
+        // A scene reference escalates its PARENT chapter, never the scene's own text: Scene carries
+        // ContentSfdt and no plain-text column (Models/Scene.cs), so reading it would need a second
+        // SFDT-to-text path. The excerpt selector narrows the wider window lexically.
         var escalation = new SortedSet<int>(orders);
 
-        // A SHARED TITLE GROUNDS BUT DOES NOT SPEND (w9), on the same terms as tier 3 below. "רוני" names
+        // A SHARED TITLE GROUNDS BUT DOES NOT SPEND, on the same terms as tier 3 below. "רוני" names
         // 32 chapters, so raw text for two of them is not an answer to the question - it is an answer
         // about two chapters chosen by sort order. Their briefs still ride and still rank, and the note
         // asks which one was meant. A chapter the question ALSO identified (by number, by a scene, or by a
@@ -714,7 +545,7 @@ public static class BookArtifactSelector
             AmbientChapterOrder = ambientUsed,
             // The escalation set is FINAL by this line (it is built, trimmed for tier 3, and topped up
             // with the positional pair above), so the clarify predicate can read it without moving
-            // anything: no ordering changes, and f1's "escalation runs before ranking" is untouched.
+            // anything: no ordering changes, and escalation still runs before ranking.
             NeedsChapterClarification = NeedsClarification(
                 orders.Count, escalation.Count, hasAmbientLocationWord, unresolvedNumbers.Count,
                 chapters.Count)
@@ -722,40 +553,18 @@ public static class BookArtifactSelector
     }
 
     /// <summary>
-    /// d2 section (5)'s clarify condition, as a named predicate so its ONE definition is testable on its
-    /// own and cannot be restated differently at a second call site.
-    ///
-    /// <para>TWO NARROWINGS AND ONE WIDENING against d2 section (5)'s literal wording, all deliberate and
-    /// all in the direction the plan's first rule points (asking is a fallback, never a substitute for
-    /// answering):</para>
-    /// <list type="number">
-    /// <item>A MARKER WORD ALONE DOES NOT MAKE A QUESTION CHAPTER-SHAPED. d2 offered "a location word
-    /// fired OR a marker word fired"; "this" and "current" are among the commonest English words, so
-    /// "how do I export this?" would have produced "which chapter do you mean?" on a question that names
-    /// no location at all. A marker with no location word resolves nothing, and a question that resolves
-    /// nothing because it asked about nothing is not a question to interrogate.</item>
-    /// <item>THE LOCATION VOCABULARY IS THE SINGULAR ONE (<see cref="AmbientLocationWords"/>), the same
-    /// set the ambient tiers use, so "כמה פרקים יש בספר" cannot ask the author which chapter they mean
-    /// about a question that is about all of them.</item>
-    /// <item>AN OUT-OF-RANGE EXPLICIT NUMBER IS CHAPTER-SHAPED (d2's own flagged recommendation, TAKEN):
-    /// "chapter 40" on a 10-chapter book is a state that used to be absorbed in silence, and asking is
-    /// strictly more honest than answering as though no chapter had been named.</item>
+    /// The one definition of the clarify condition. Show asks which chapter is meant only when nothing
+    /// resolved and nothing escalated, the book has more than one chapter, and the question is
+    /// chapter-shaped. Asking is a fallback, never a substitute for answering.
+    /// <list type="bullet">
+    /// <item>Chapter-shaped means a SINGULAR location word (<see cref="AmbientLocationWords"/>, so "כמה
+    /// פרקים יש בספר" does not count) or an out-of-range explicit number ("chapter 40" on a 10-chapter
+    /// book). A marker word alone does not count: "how do I export this?" names no location.</item>
+    /// <item>The escalation count silences it too: the positional pair ("does Miriam appear in the first
+    /// chapter?") carries a chapter's prose without entering <c>ChapterOrders</c>, and an answer built from
+    /// that prose must not carry "which chapter?" chips.</item>
+    /// <item>A book with at most one chapter never asks. Enforced here, not left to the client.</item>
     /// </list>
-    ///
-    /// <para>AND A BOOK WITH AT MOST ONE CHAPTER NEVER ASKS. There is nothing to disambiguate, the
-    /// book-order fallback already grounds in the only chapter there is, and a clarifying question on a
-    /// one-chapter book - the owner's real book is exactly that shape - would be absurd. Enforced here
-    /// rather than left to the client, so it is impossible on both halves rather than hidden on one.</para>
-    ///
-    /// <para>AND RAW TEXT THAT WAS CARRIED SILENCES IT TOO (g3's finding (g-2)). The predicate used to
-    /// read the RESOLVED set alone, and there is exactly one state where the two disagree: the positional
-    /// pair ("does Miriam appear in the first chapter?") escalates a chapter without ever entering it into
-    /// <c>ChapterOrders</c>. g3 measured the consequence - a complete, correct answer built from that
-    /// chapter's own prose, with "which chapter did you mean?" chips rendered underneath it, 3 runs of 3.
-    /// A question answered from a chapter's own prose is not a question that needs asking, so the
-    /// escalation set silences the flag on the same terms the resolved set does. This ADDS a condition
-    /// that makes the flag false; it relaxes none, so the anti-rule ("never ask when anything resolved")
-    /// stays true by construction and gets strictly harder to violate.</para>
     /// </summary>
     /// <param name="escalatedChapterCount">Chapters whose RAW TEXT this question earned - the INTENT to
     /// escalate, which is the same thing <c>BookChatContextReader</c> keys its own budget on.</param>
@@ -766,8 +575,6 @@ public static class BookArtifactSelector
            && escalatedChapterCount == 0
            && chapterCount > 1
            && (hasAmbientLocationWord || unresolvedNumberCount > 0);
-
-    // ─── Key extraction helpers ─────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Every number that follows (or immediately precedes) a chapter word in the raw question. Scanning
@@ -804,18 +611,11 @@ public static class BookArtifactSelector
     /// True when <paramref name="title"/> CLAIMS chapter number <paramref name="number"/> - "פרק 8",
     /// "Chapter 8", "פרק 1 - חזרה לנווה־חול", or a title that is nothing but the number.
     ///
-    /// <para>IT READS THE TITLE WITH <see cref="ChapterNumbersIn"/>, THE SAME SCANNER THAT READS THE
-    /// QUESTION, and that symmetry is the point: the author types the name they see, so whatever counts as
-    /// "names chapter 8" on one side has to count on the other, and one scanner cannot drift from itself.
-    /// It is also why this cannot be done through <see cref="MatchesTitle"/>, which is the reason the
-    /// defect survived: <c>GuideSelector.Tokenize</c> drops single-character tokens, so "פרק 8" tokenizes
-    /// to <c>{פרק}</c> with the 8 gone, and <c>פרק</c> is in <see cref="GenericTitleTokens"/> - the title
-    /// was not merely unmatched, it was correctly refused as generic. The number is the distinctive part
-    /// of a title like this, and it is the part the tokenizer cannot carry.</para>
-    ///
-    /// <para>A BARE NUMERIC TITLE ("8") COUNTS TOO. It is what a manuscript whose headings are just digits
-    /// imports as, and it can only be read as a chapter number. A year used as a title ("1948") is
-    /// technically reachable by the same line, and harmlessly: it can only match a question that asked
+    /// <para>It reads the title with <see cref="ChapterNumbersIn"/>, the scanner that reads the question,
+    /// so "names chapter 8" means the same on both sides. It cannot go through <see cref="MatchesTitle"/>:
+    /// <c>GuideSelector.Tokenize</c> drops single-character tokens, so "פרק 8" tokenizes to <c>{פרק}</c>,
+    /// which <see cref="GenericTitleTokens"/> refuses as generic. A bare numeric title ("8") is what a
+    /// manuscript with digit headings imports as; a year used as a title ("1948") can only match a question
     /// about chapter 1948.</para>
     /// </summary>
     internal static bool TitleNamesChapterNumber(string? title, int number)
@@ -829,29 +629,17 @@ public static class BookArtifactSelector
     }
 
     /// <summary>
-    /// True when <paramref name="title"/> names a chapter number AT ALL - the same reading as
-    /// <see cref="TitleNamesChapterNumber"/> with the specific number taken out of the question.
+    /// True when <paramref name="title"/> names a chapter number AT ALL: a title that is nothing but
+    /// digits, or a chapter word with a number near it. It answers "has the author already numbered this
+    /// chapter", which a renderer asks before appending a chapter's position to its title. Do not answer
+    /// that with <see cref="TitleNamesChapterNumber"/> and the chapter's own position: a bare-digit title
+    /// that differs from its position ("24" on a single-chapter re-import) then gets the position appended,
+    /// <c>המחבר קורא לפרק הזה: 24 (פרק 1)</c>, on the chapter retrieved because the author called it 24.
     ///
-    /// <para>IT EXISTS BECAUSE TWO DIFFERENT QUESTIONS WERE BEING ASKED WITH ONE PREDICATE. The selector
-    /// asks "does this title claim chapter N", which needs the number. A RENDERER deciding whether to
-    /// append a chapter's position to its title asks "has the author already numbered this chapter", which
-    /// does not, and answering it with the numbered form silently keys the decision on the position: a
-    /// bare-digit title whose value happened to differ from its own position ("8" at order 8, or the "24"
-    /// of a single-chapter re-import) failed the numbered check and got the position appended -
-    /// <c>המחבר קורא לפרק הזה: 24 (פרק 1)</c>, on the chapter the selector had retrieved BECAUSE the author
-    /// called it 24. Both halves are covered here: a title that is nothing but digits, and a title carrying
-    /// a chapter word with a number near it.</para>
-    ///
-    /// <para>THE BARE BRANCH CARRIES <see cref="TryReadNumberNear"/>'s PLAUSIBILITY CLAMP, WHICH IS WHAT
-    /// MAKES THE SENTENCE ABOVE TRUE (final-r01). Without it the two predicates were not the same reading:
-    /// the numbered form can only ever be handed a value <see cref="ChapterNumbersIn"/> produced, and that
-    /// scanner refuses anything outside 0..9999 as "a number a book could not plausibly have", while a bare
-    /// <c>int.TryParse</c> accepts <c>-5</c>, <c>99999</c> and a date used as a heading (<c>20260815</c>).
-    /// A caller keyed on this predicate must not treat those as "the author numbered this chapter" when the
-    /// selector would never resolve them by title - that asymmetry silently costs the chapter its
-    /// author-facing position in the one line the model is told to copy. An in-range year (<c>1948</c>) is
-    /// still indistinguishable from a chapter number here and is read as one; separating those needs the
-    /// book's chapter count, which this predicate deliberately does not take.</para>
+    /// <para>The bare branch carries <see cref="TryReadNumberNear"/>'s 0..9999 clamp, so it accepts only
+    /// numbers <see cref="ChapterNumbersIn"/> could produce: <c>-5</c>, <c>99999</c> or a date heading
+    /// (<c>20260815</c>) is not "the author numbered this chapter". An in-range year (<c>1948</c>) still
+    /// reads as a chapter number; telling them apart needs the chapter count, which this does not take.</para>
     /// </summary>
     internal static bool TitleNamesAnyChapterNumber(string? title)
     {
@@ -909,7 +697,7 @@ public static class BookArtifactSelector
 
         foreach (var entry in register.Characters)
         {
-            if (!entry.IsCharacter) continue;                       // permanent suppression (Issue 3)
+            if (!entry.IsCharacter) continue;                       // suppressed by the author
             if (string.IsNullOrWhiteSpace(entry.Name)) continue;
 
             if (NameMatches(entry.Name, questionTokens, questionKeys)
@@ -970,17 +758,11 @@ public static class BookArtifactSelector
     /// The surface forms of one canonical dimension slug, in BOTH languages, or just the slug itself for
     /// a canonical this vocabulary does not carry.
     ///
-    /// <para>WHY A CONSUMER NEEDS THE SURFACES AND NOT THE SLUG. A dimension resolved from a question is
-    /// CANONICAL (<c>pacing</c>), because that is what <see cref="BookReviewService.Dimensions"/> declares
-    /// and what a <c>BookFinding.Dimension</c> is stamped with. But a chapter brief's
-    /// <c>ThematicMarkers</c> are MODEL-WRITTEN PROSE in the BOOK's language, so matching them against the
-    /// canonical slug can only ever succeed on an English book: <c>"קצב".Contains("pacing")</c> is false,
-    /// and every Hebrew book therefore ranked its chapter briefs as though no dimension had been named.
-    /// Comparing against the surfaces is what makes the two sides speak the same language.</para>
-    ///
-    /// <para>Its sibling comparison is correct as it stands and must not be "fixed" to match: a finding's
-    /// <c>Dimension</c> is a canonical slug written by the review, not prose, so it compares slug to slug.
-    /// The distinction is whether the other side of the comparison is CONTENT or a KEY.</para>
+    /// <para>Use it when a canonical slug is compared against CONTENT: a chapter brief's
+    /// <c>ThematicMarkers</c> are model-written prose in the BOOK's language, so the slug alone never
+    /// matches a Hebrew book (<c>"קצב".Contains("pacing")</c> is false). A comparison against a KEY stays
+    /// slug to slug: a finding's <c>Dimension</c> is the canonical slug the review stamped, so do not
+    /// switch that one to surfaces.</para>
     /// </summary>
     internal static IReadOnlyList<string> SurfacesOf(string canonical)
     {
@@ -992,19 +774,12 @@ public static class BookArtifactSelector
     /// Whether a chapter brief's thematic marker NAMES <paramref name="canonical"/>, matched as WHOLE
     /// TOKENS and never as a substring.
     ///
-    /// <para>THE SUBSTRING VERSION OF THIS WAS A CR BOT FINDING AND IT DESERVED TO BE. The vocabulary
-    /// carries short stems - <c>pace</c>, <c>cast</c>, <c>mood</c>, <c>tone</c>, <c>consistent</c> - and
-    /// a marker is ordinary manuscript prose, so <c>Contains</c> matched <c>space</c>, <c>outcast</c>,
-    /// <c>inconsistent</c> and <c>stone</c>. The cost is not noise, it is INVERTED SELECTION: one false
-    /// hit keys that brief, and <c>RankChapterBriefs</c> then drops every chapter that keyed nothing, so
-    /// a pacing question would ground in the one chapter that happened to mention a space station and in
-    /// no chapter that is actually about pacing.</para>
-    ///
-    /// <para>Tokens make this SYMMETRIC with how the question side already resolves a dimension
-    /// (<see cref="ResolveDimensions"/> tests surfaces against question tokens), so both ends of the
-    /// comparison now obey one rule instead of two. Hebrew keeps its inflection tolerance through the
-    /// one shared <see cref="GuideSelector.InflectionKeys"/>, so a marker written <c>הקצב</c> still
-    /// names <c>pacing</c>.</para>
+    /// <para>The vocabulary carries short stems (<c>pace</c>, <c>cast</c>, <c>tone</c>, <c>consistent</c>)
+    /// and a marker is manuscript prose, so a substring match hits <c>space</c>, <c>outcast</c>,
+    /// <c>stone</c>, <c>inconsistent</c>. One false hit keys that brief, and <c>RankChapterBriefs</c> then
+    /// drops every chapter that keyed nothing. Tokens match the way <see cref="ResolveDimensions"/> reads
+    /// the question; Hebrew inflection goes through <see cref="GuideSelector.InflectionKeys"/>, so
+    /// <c>הקצב</c> still names <c>pacing</c>.</para>
     /// </summary>
     internal static bool MarkerNamesDimension(string? marker, string canonical)
     {
@@ -1047,8 +822,6 @@ public static class BookArtifactSelector
     internal static bool NamesAChapterByPosition(IReadOnlySet<string> questionTokens)
         => ChapterOrdinalWords.Any(questionTokens.Contains);
 
-    // ─── Small primitives ───────────────────────────────────────────────────────────────────────
-
     private static IReadOnlySet<string> InflectionKeysOf(IReadOnlySet<string> tokens)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -1062,7 +835,7 @@ public static class BookArtifactSelector
 
     /// <summary>
     /// Whole-word scan of <paramref name="text"/> for any of <paramref name="words"/>, case-insensitive
-    /// on both scripts. INTERNAL since g1 so <see cref="ProductChatRouter"/> matches its lexicons with
+    /// on both scripts. INTERNAL so <see cref="ProductChatRouter"/> matches its lexicons with
     /// the SAME matcher this class matches its own with: the whole-word rule (see
     /// <see cref="MatchesWordAt"/>) is what stops "ch" matching inside "chapter" and "פרק" inside
     /// "פרקליט", and a router that reimplemented it would reimplement it slightly differently.

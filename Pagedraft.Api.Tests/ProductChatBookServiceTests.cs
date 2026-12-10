@@ -15,7 +15,7 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The endpoint's server half with a book in scope (chatbot phase B, c1): what reaches the router, what
+/// The endpoint's server half with a book in scope: what reaches the router, what
 /// comes back to the client, and what happens when the book cannot be read.
 ///
 /// <para>THE BOOK READER IS STUBBED HERE ON PURPOSE. Every property this file pins is a property of the
@@ -27,8 +27,6 @@ namespace Pagedraft.Api.Tests;
 /// </summary>
 public class ProductChatBookServiceTests
 {
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
-
     private static Mock<IAiRouter> AnsweringRouter(List<AiRequest> captured, string content = "An answer.")
     {
         var router = new Mock<IAiRouter>();
@@ -44,8 +42,6 @@ public class ProductChatBookServiceTests
     private static BookChatContext Context(params BookArtifactBlock[] blocks)
         => new("Salt and Rope", blocks, BookArtifactSelector.BookQuestionKeys.Empty,
                Array.Empty<string>(), Array.Empty<int>(), Array.Empty<int>());
-
-    // ─── Absent bookId: phase A, untouched ──────────────────────────────────────────────────────
 
     /// <summary>
     /// A REQUEST WITH NO bookId NEVER READS A BOOK CONTEXT, and the assertion is structural: the reader
@@ -74,8 +70,8 @@ public class ProductChatBookServiceTests
     }
 
     /// <summary>
-    /// A book-less turn still selects <see cref="GuideSelector.DefaultCount"/> guides. Phase B halves the
-    /// count only when a book is in scope, so the product-only traffic A measured is unchanged.
+    /// A book-less turn still selects <see cref="GuideSelector.DefaultCount"/> guides: the count drops
+    /// only when a book is in scope, so product-only traffic is unchanged.
     /// </summary>
     [Fact]
     public async Task WithNoBookId_TheGuideCount_IsPhaseAs()
@@ -93,8 +89,6 @@ public class ProductChatBookServiceTests
 
         Assert.Equal(GuideSelector.DefaultCount, guideHeaders);
     }
-
-    // ─── With a bookId ──────────────────────────────────────────────────────────────────────────
 
     /// <summary>The bookId and the question reach the reader verbatim, and the retrieved blocks reach
     /// the prompt under the book-aware grounding rule.</summary>
@@ -123,30 +117,21 @@ public class ProductChatBookServiceTests
         Assert.Contains("ref=chapter-brief:3", instruction, StringComparison.Ordinal);
         Assert.Contains("Miriam climbs the stair.", instruction, StringComparison.Ordinal);
 
-        // The book-aware rule replaced the phase-A refusal, and A's product half is still there.
+        // The book-aware rule replaces the book-less refusal, and the product half is still there.
         Assert.Contains("answer it from the BOOK section below", instruction, StringComparison.Ordinal);
 
-        // THIS ABSENCE PIN COULD NOT FAIL UNTIL final-r03, and the reason is worth keeping. It used to
-        // look for "say that you can only see a book while it is open" - the IMPERATIVE form of the
-        // English refusal, which g3 retired in favour of the quoted form now in
-        // ProductChatPromptBlocks.BookRefusalEn ("answer in the first person to this effect: 'I can only
-        // see a book while it is open."). After that rewording the needle existed nowhere in any composed
-        // prompt, only in two comments quoting it BECAUSE it was retired, so the assertion held for every
-        // possible instruction and a book-scoped turn carrying both the book-grounding rule and the
-        // book-less refusal would have kept it green - which is the collision this test exists to catch.
-        //
-        // The needle is now the one the book-less sibling asserts PRESENT
-        // (WithNoBookId_TheBookReader_IsNeverCalled), deliberately the same literal in both: that pairing
-        // is what makes this pin discriminating rather than merely true. If the refusal is reworded
-        // again, the sibling goes red first and names the new text.
+        // The needle is the literal the book-less sibling (WithNoBookId_TheBookReader_IsNeverCalled)
+        // asserts PRESENT, deliberately: a needle no composed prompt contains holds for every instruction,
+        // including a book-scoped turn carrying both the book rule and the book-less refusal, which is the
+        // collision this test exists to catch. If the refusal is reworded, the sibling goes red first.
         Assert.DoesNotContain(
             "'I can only see a book while it is open.", instruction, StringComparison.Ordinal);
         Assert.Contains("a bare refusal is the whole answer", instruction, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A book-scoped turn halves the guide count. This is arithmetic, not taste: phase A's own measured
-    /// Hebrew worst case leaves ~274 tokens of headroom and ONE formatted chapter brief costs 700-800.
+    /// A book-scoped turn halves the guide count. This is arithmetic, not taste: the Hebrew worst case
+    /// leaves ~274 tokens of headroom and ONE formatted chapter brief costs 700-800.
     /// </summary>
     [Fact]
     public async Task WithABookId_TheGuideCount_DropsToTwo()
@@ -231,14 +216,14 @@ public class ProductChatBookServiceTests
             new ProductChatRequest("Who is Miriam?", BookId: Guid.NewGuid()), CancellationToken.None);
 
         Assert.True(result.IsGrounded);
-        Assert.Null(result.FaultReason);                                  // phase A's contract, untouched
+        Assert.Null(result.FaultReason);                                  // the turn itself did not fault
         Assert.Equal(BookChatFaults.RegisterUnreadable, result.BookFaultReason);
         Assert.Single(captured);
     }
 
     /// <summary>
-    /// A TOTAL book failure produces the honest fail-safe, never an answer. This mirrors phase A's
-    /// posture exactly: the sentence is DETERMINISTIC rather than something the model is asked to
+    /// A TOTAL book failure produces the honest fail-safe, never an answer. The same posture as the
+    /// missing-corpus refusal: the sentence is DETERMINISTIC rather than something the model is asked to
     /// produce, because "never from priors" has to be a property of the code path.
     /// </summary>
     [Theory]
@@ -289,8 +274,6 @@ public class ProductChatBookServiceTests
         Assert.Contains(logger.AtLeast(LogLevel.Error), m => m.Contains("THREW for book", StringComparison.Ordinal));
     }
 
-    // ─── The reader's pure decisions ────────────────────────────────────────────────────────────
-
     private static Pagedraft.Api.Models.ChapterBrief Brief(int order, params string[] characters)
         => new()
         {
@@ -305,7 +288,7 @@ public class ProductChatBookServiceTests
     /// A CHAPTER WHOSE RAW TEXT RODE ALONG DOES NOT ALSO PAY FOR ITS BRIEF. Its full text is in the
     /// prompt, so the summary of it is the one clearly wasted block in the assembly - and at ~700-800
     /// tokens a brief, waste here is measured in whole other chapters that did not fit. That is what the
-    /// exclusion protects, and it is unchanged by the F-7 fix.
+    /// exclusion protects.
     /// </summary>
     [Fact]
     public void AChapterWhoseTextRodeAlong_DoesNotAlsoPayForItsBrief()
@@ -329,11 +312,10 @@ public class ProductChatBookServiceTests
     }
 
     /// <summary>
-    /// THE FIXTURE THAT WOULD HAVE CAUGHT THE OTHER HALF OF F-7: a chapter the selector INTENDED to
-    /// escalate but whose text never rode along (unreadable, empty, or past the escalation cap). The old
-    /// exclusion keyed on the intent, so that chapter lost its brief AND gained no text and the prompt
-    /// carried nothing at all about the chapter the question named. No fixture held that state: every
-    /// escalation fixture in this suite had text to escalate, so intent and outcome always agreed.
+    /// A chapter the selector INTENDED to escalate but whose text never rode along (unreadable, empty,
+    /// or past the escalation cap) keeps its brief. An exclusion keyed on the intent would lose the brief
+    /// AND gain no text, so the prompt would carry nothing at all about the chapter the question named.
+    /// The exclusion keys on what <c>carriedRawText</c> holds, never on <c>EscalationChapterOrders</c>.
     /// </summary>
     [Fact]
     public void AChapterThatMeantToEscalateButCarriedNoText_KeepsItsBrief()
@@ -371,23 +353,17 @@ public class ProductChatBookServiceTests
     }
 
     /// <summary>
-    /// A DIMENSION QUESTION RANKS A HEBREW BOOK'S CHAPTER BRIEFS, which it could not do at all before.
-    ///
-    /// <para>A resolved dimension is a CANONICAL slug (<c>pacing</c>), while a brief's
-    /// <c>ThematicMarkers</c> are model-written prose in the BOOK's language. Matching the two directly
-    /// could only ever succeed on an English book - <c>"קצב".Contains("pacing")</c> is false - so every
-    /// Hebrew book ranked its briefs as though the question had named no dimension, and fell back to book
-    /// order. Found by a CR bot on the PR, which reported it as a fixture that "does not exercise the
-    /// brief-ranking behavior its comments describe"; the fixture was the symptom and this was the
-    /// cause.</para>
-    ///
-    /// <para>Both languages are asserted in one test on purpose: the English half is what made the defect
-    /// invisible, so a Hebrew-only assertion would pin the fix without pinning what hid it.</para>
+    /// A DIMENSION QUESTION RANKS A HEBREW BOOK'S CHAPTER BRIEFS. A resolved dimension is a CANONICAL slug
+    /// (<c>pacing</c>) while a brief's <c>ThematicMarkers</c> are model-written prose in the BOOK's
+    /// language, so a direct match only works on an English book (<c>"קצב".Contains("pacing")</c> is
+    /// false) and a Hebrew book would rank as though no dimension were named, falling back to book order.
+    /// <para>Both languages are asserted in one test on purpose: an English-only fixture passes either
+    /// way, so a Hebrew-only assertion would pin the fix without pinning what hides the defect.</para>
     /// </summary>
     [Theory]
-    [InlineData("קצב הסצנות איטי")]   // Hebrew marker, the case that was broken
+    [InlineData("קצב הסצנות איטי")]   // Hebrew marker
     [InlineData("הקצב של הפרק")]      // Hebrew, INFLECTED, so the tolerance is exercised too
-    [InlineData("the pacing drags")]  // English marker, the case that always worked
+    [InlineData("the pacing drags")]  // English marker, which a direct slug match also finds
     public void ADimensionQuestion_RanksBriefsWhoseMarkersNameItInEitherLanguage(string marker)
     {
         var keys = new BookArtifactSelector.BookQuestionKeys(
@@ -409,18 +385,14 @@ public class ProductChatBookServiceTests
     }
 
     /// <summary>
-    /// A MARKER THAT MERELY CONTAINS A DIMENSION STEM DOES NOT NAME THAT DIMENSION.
-    ///
-    /// <para>The vocabulary carries short stems (<c>pace</c>, <c>cast</c>, <c>mood</c>, <c>consistent</c>)
-    /// and a thematic marker is ordinary manuscript prose, so a substring test matched <c>space</c>,
-    /// <c>outcast</c> and <c>inconsistent</c>. Found by a CR bot on the fix for the Hebrew-ranking defect
-    /// above, which is to say the fix over-reached and this is the fence.</para>
-    ///
-    /// <para>THE COST IS INVERTED SELECTION, NOT NOISE, which is why this is a real defect and not a
-    /// tidiness one: one false hit keys that brief, and RankChapterBriefs then DROPS every chapter that
-    /// keyed nothing. So a pacing question would have grounded in the single chapter that mentions a
-    /// space station and in no chapter actually about pacing. The assertion checks exactly that: the
-    /// genuinely-about-pacing chapter is the one that survives.</para>
+    /// A MARKER THAT MERELY CONTAINS A DIMENSION STEM DOES NOT NAME THAT DIMENSION. The vocabulary carries
+    /// short stems (<c>pace</c>, <c>cast</c>, <c>mood</c>, <c>consistent</c>) and a thematic marker is
+    /// ordinary manuscript prose, so a substring test would match <c>space</c>, <c>outcast</c> and
+    /// <c>inconsistent</c>.
+    /// <para>The cost is INVERTED SELECTION, not noise: one false hit keys that brief, and
+    /// <c>RankChapterBriefs</c> then DROPS every chapter that keyed nothing, so a pacing question would
+    /// ground in the chapter that mentions a space station and in no chapter about pacing. The assertion
+    /// checks that the chapter genuinely about pacing is the one that survives.</para>
     /// </summary>
     [Theory]
     [InlineData("a space station above the ridge")]  // contains "pace"
@@ -457,30 +429,25 @@ public class ProductChatBookServiceTests
         Assert.Equal(new[] { 0, 1, 2 }, ranked.Select(r => r.Brief.Order));
     }
 
-    // ─── The book-order fallback's NEGATIVE half (w9, be-c03) ───────────────────────────────────
-    //
-    // The test above pins the fallback FIRING. These pin it NOT firing, which is the half that shipped
-    // the w9 defect: the fallback was keyed on "no surviving brief scored", and a question naming ONE
-    // chapter whose raw text rode leaves exactly that state behind - the named chapter's brief is
-    // excluded (its text is already here), so nothing left can score. MEASURED on the owner's 32-chapter
-    // book: "בפרק 8 איך הם תקשרו את הבעיה?" carried chapter-text:7 PLUS chapter-brief:0,1,2,3,4,5 and
-    // reached ~12,478 of 14,080 input tokens, roughly 4,500 tokens of briefs for chapters the author
-    // never named, while the chapter they DID ask about was cut to an excerpt to fit.
+    // The book-order fallback's NEGATIVE half. The test above pins the fallback FIRING; these pin it NOT
+    // firing once the question reached a chapter. A question naming ONE chapter whose raw text rode leaves
+    // no brief that can score (the named chapter's brief is excluded, its text is already here), and a
+    // fallback keyed on "no surviving brief scored" would then spend the budget on briefs of chapters the
+    // author never named while the chapter they did ask about is cut to an excerpt.
     //
     // The three reaching-a-chapter cells are separate tests because they fail INDEPENDENTLY: `resolved`
     // and `carried` are two different sources for `reachedAChapter`, and only one of the three leaves
     // `anyKeyed` true. A single fixture would pin one disjunct and let the others rot.
 
-    /// <summary>A nine-chapter book, the shape the defect was measured on: enough briefs that a
-    /// book-order fallback visibly drags the opening chapters in.</summary>
+    /// <summary>A nine-chapter book: enough briefs that a book-order fallback visibly drags the opening
+    /// chapters in.</summary>
     private static IReadOnlyList<Pagedraft.Api.Models.ChapterBrief> NineBriefs()
         => Enumerable.Range(0, 9).Select(i => Brief(i)).ToList();
 
     /// <summary>
-    /// CELL 1, THE MEASURED CASE: a question resolving ONE chapter whose raw text rode. Its brief is
+    /// CELL 1: a question resolving ONE chapter whose raw text rode. Its brief is
     /// excluded and no other brief can score, so the result must be EMPTY - the prompt already holds the
-    /// only chapter the question was about. Before the fix this returned chapters 0-5, the six unrelated
-    /// briefs of the measured defect.
+    /// only chapter the question was about.
     /// </summary>
     [Fact]
     public void AResolvedChapterWhoseTextRode_DragsNoUnrelatedBriefsIn()
@@ -497,7 +464,7 @@ public class ProductChatBookServiceTests
     }
 
     /// <summary>
-    /// THE NON-VACUITY FLOOR FOR THE TWO <c>Assert.Empty</c> CELLS (final-r01). "Nothing rode" is the
+    /// THE NON-VACUITY FLOOR FOR THE TWO <c>Assert.Empty</c> CELLS. "Nothing rode" is the
     /// SAME observation as "there was nothing to ride", so those two assertions survive a fixture that
     /// returns no briefs at all - measured: emptying <see cref="NineBriefs"/> leaves both green while
     /// every other test in this group goes red. This says the suppression is what emptied the result, by
@@ -508,14 +475,14 @@ public class ProductChatBookServiceTests
             NineBriefs(), BookArtifactSelector.BookQuestionKeys.Empty, Array.Empty<int>()));
 
     /// <summary>
-    /// CELL 2: the same question when the escalation produced NO text (the g1 F-7 shape - an unreadable
+    /// CELL 2: the same question when the escalation produced NO text (an unreadable
     /// or empty chapter, or one beyond <c>MaxEscalatedChapters</c>). Chapter 7's own brief is not
     /// excluded here, so it scores and rides, and the fallback still must not drag the opening chapters
     /// along with it.
     ///
     /// <para>Distinct from <see cref="AChapterThatMeantToEscalateButCarriedNoText_KeepsItsBrief"/> above,
     /// which pins that the named brief SURVIVES on a three-brief list. This pins that it survives ALONE
-    /// on a list long enough for a fallback to be visible - the assertion the w9 predicate changed.</para>
+    /// on a list long enough for a fallback to be visible.</para>
     /// </summary>
     [Fact]
     public void AResolvedChapterThatCarriedNoText_RidesAloneWithoutTheFallback()
@@ -559,7 +526,7 @@ public class ProductChatBookServiceTests
     /// question about a character the briefs never name is still a question about the book.
     ///
     /// <para>This is the half a mutation pass cannot see: only a rule that ACTS has a statement to
-    /// mutate, and the property here is that the new rule does NOT act.</para>
+    /// mutate, and the property here is that the suppression does NOT act.</para>
     /// </summary>
     [Fact]
     public void ACharacterOnlyQuestion_IsUntouchedByTheChapterFallbackSuppression()
@@ -609,7 +576,7 @@ public class ProductChatBookServiceTests
                 .Select(r => r.Brief.Order));
     }
 
-    /// <summary>The selection is CAPPED, because at d1's measured ~700-800 tokens per brief, six briefs
+    /// <summary>The selection is CAPPED, because at a measured ~700-800 tokens per brief, six briefs
     /// already exceed the entire input budget and a thirty-brief list would be a loop the trimmer spends
     /// itself discarding.</summary>
     [Fact]
