@@ -21,25 +21,21 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The chat endpoint's server half (chatbot phase A, c1): what reaches the router, and what happens
-/// when something is missing.
+/// The chat endpoint's server half: what reaches the router, and what happens when something is
+/// missing.
 ///
-/// <para>NO MODEL, NO GPU, NO NETWORK. <see cref="IAiRouter"/> is stubbed, which is the whole reason
-/// the grounding contract is worth pinning here: the property "the prompt carries the grounding rule
-/// and the selected guide text" is a property of the COMPOSITION, and asserting it against a real
-/// model would measure the model instead. The model's behaviour under this prompt is g1's job.</para>
+/// <para>No model, GPU or network: <see cref="IAiRouter"/> is stubbed, because "the prompt carries the
+/// grounding rule and the selected guide text" is a property of the COMPOSITION, and asserting it
+/// against a real model would measure the model instead.</para>
 ///
-/// <para>The FAIL-SAFE tests are the centre of this file. A retrieval failure that produced a
-/// confident answer from the model's own knowledge of the product is the exact failure this plan
-/// exists to prevent, so each refusal path is asserted on three things: the honest answer, the
-/// <c>isGrounded=false</c> flag the client branches on, and the machine-readable fault reason. Plus a
-/// fourth that is easy to forget: that it LOGGED why, because a catch that keeps the endpoint
+/// <para>The FAIL-SAFE tests are the centre of this file: a retrieval failure that produced a confident
+/// answer from the model's own knowledge of the product is the failure this feature exists to prevent.
+/// Each refusal path asserts the honest answer, the <c>isGrounded=false</c> flag the client branches on,
+/// the machine-readable fault reason, and that it LOGGED why: a catch that keeps the endpoint
 /// non-throwing and says nothing ships its failures invisibly.</para>
 /// </summary>
 public class ProductChatServiceTests : IDisposable
 {
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
-
     private const string Answer = "Export produces a DOCX file from what is saved in your chapters.";
 
     /// <summary>
@@ -69,13 +65,11 @@ public class ProductChatServiceTests : IDisposable
     private static ProductChatRequest Ask(string question, IReadOnlyList<ProductChatTurnDto>? history = null)
         => new(question, history);
 
-    // ─── Routing ────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// The request goes through <see cref="IAiRouter"/> tagged <see cref="AiTaskType.ProductChat"/> and
-    /// NOT <see cref="AiTaskType.GenericChat"/> - d1 item 4's whole point, since GenericChat is a live
+    /// NOT <see cref="AiTaskType.GenericChat"/>, since GenericChat is a live
     /// route for chapter QA/Custom/Translation whose tuning must not be able to move this feature.
-    /// The tier is left unstamped (null = Fast): phase A chat is app-level, there is no book id, and
+    /// The tier is left unstamped (null = Fast): this chat is app-level, there is no book id, and
     /// ProductChat is deliberately outside the tier allowlist.
     /// </summary>
     [Fact]
@@ -143,8 +137,6 @@ public class ProductChatServiceTests : IDisposable
         Assert.False(resolved.JsonMode);
     }
 
-    // ─── Prompt composition ─────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// THE GROUNDING RULE AND THE SELECTED CONTENT BOTH REACH THE PROMPT. Asserted on the real corpus,
     /// so "the selected content" means real guide prose and not a fixture string that would still be
@@ -163,11 +155,11 @@ public class ProductChatServiceTests : IDisposable
         // (1) The grounding rule, verbatim from its single owner.
         Assert.Contains(ProductChatPrompt.SystemMessage("en"), instruction, StringComparison.Ordinal);
         Assert.Contains("Answer ONLY from the guide content provided below", instruction, StringComparison.Ordinal);
-        // (2) The coverage refusal and (3) the book-specific refusal, worded distinctly (d1 item 5).
+        // (2) The coverage refusal and (3) the book-specific refusal, worded distinctly.
         Assert.Contains("If the guides do not address the question", instruction, StringComparison.Ordinal);
         Assert.Contains(
             "'I can only see a book while it is open.", instruction, StringComparison.Ordinal);
-        // (2b) THE g2/g3 HALT RULES, by their own words rather than by "some refusal rule is present":
+        // (2b) THE HALT RULES, by their own words rather than by "some refusal rule is present":
         // a refusal may name another topic the guides DO cover WHEN one is relevant, may fall back to
         // a bare refusal when none is, and may never characterize what they say about what they do not
         // cover. All three halves are asserted, because forbidding only the last would let a fix that
@@ -182,26 +174,21 @@ public class ProductChatServiceTests : IDisposable
         Assert.Contains($"{ProductChatPrompt.GuideHeaderPrefix}export lang=en ===", instruction, StringComparison.Ordinal);
         Assert.Contains("Export produces a DOCX file", instruction, StringComparison.Ordinal);
         // A section heading from deep inside the guide, so this asserts the WHOLE file travels rather
-        // than only its opening. be-c06 renamed it (from "Save before you export", which blamed the
-        // author for the scene-split staleness defect) and kept the token "export" in it deliberately:
-        // GuideSelector scores headings only, and this is the one heading that carries that token.
+        // than only its opening. The token "export" is in it deliberately: GuideSelector scores
+        // headings only, and this is the one heading that carries that token.
         Assert.Contains("Which version of your text the export writes", instruction, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// THE g2 HALT GUARD, IN BOTH LANGUAGES. g2's `b7` run1 refused correctly and then asserted "the
-    /// only shortcuts mentioned in the text are related to saving chapters or dismissing cards", about
-    /// a corpus with zero occurrences of shortcut/keyboard/ctrl/hotkey and their Hebrew equivalents.
-    /// It broke no rule that existed: it invented no setting, button or screen, and it did name what
-    /// the guides cover. It made a claim about the CORPUS instead. Both strings must forbid that, and
-    /// must forbid the same family's Hebrew variant (g2 F7: asserting the PRODUCT does not support
-    /// EPUB, where the guides only fail to mention it).
-    ///
-    /// <para>The pivot that measured CLEAN is asserted alongside, because a guard that also silenced
-    /// "here is what the guides DO cover" would be a regression on 33 of 33 adjacent refusals, and a
-    /// one-sided assertion would not notice. The pivot is now CONDITIONAL (see
-    /// <see cref="BothGroundingStrings_ConditionThePivotOnACoveredTopic_AndAllowABareRefusal"/>, the
-    /// g3 fix), so what is asserted here is only that it survives, not that it is unconditional.</para>
+    /// NEITHER GROUNDING STRING LETS A REFUSAL CHARACTERIZE WHAT THE GUIDES SAY ABOUT AN ABSENT TOPIC. A
+    /// refusal can invent no setting, button or screen, name what the guides cover, and still claim "the
+    /// only shortcuts mentioned in the text are related to saving chapters" about a corpus with no
+    /// shortcut in it: a claim about the CORPUS, which the older rules do not reach. The family's Hebrew
+    /// variant states a gap as a fact about the PRODUCT ("does not support EPUB", where the guides only
+    /// fail to mention it), so both strings forbid both.
+    /// <para>The pivot to a covered topic is asserted alongside, since a guard that also silenced it would
+    /// be a regression a one-sided assertion cannot see; it is conditional (see
+    /// <see cref="BothGroundingStrings_ConditionThePivotOnACoveredTopic_AndAllowABareRefusal"/>).</para>
     /// </summary>
     [Fact]
     public void BothGroundingStrings_ForbidCharacterizingWhatTheGuidesSayAboutAnAbsentTopic()
@@ -221,7 +208,7 @@ public class ProductChatServiceTests : IDisposable
             "The HALT was observed in English, but the rule has to hold in the app's DEFAULT language too, and " +
             "Hebrew was the language that already produced the same family of over-claim (g2 F7).");
 
-        // Non-COVERAGE, not non-SUPPORT. English got this right unprompted (b1); Hebrew did not (d4).
+        // Non-COVERAGE, not non-SUPPORT.
         Assert.True(
             en.Contains("not as a fact about the product", StringComparison.Ordinal),
             "GroundingEn no longer requires a gap to be stated as a gap in the GUIDES rather than as a fact about " +
@@ -242,32 +229,23 @@ public class ProductChatServiceTests : IDisposable
             he.Contains("ציין אותו לפי המזהה שלו", StringComparison.Ordinal),
             "GroundingHe no longer tells the model to name a covered topic on a refusal.");
 
-        // d1 item 5's two refusal reasons stay DISTINCTLY worded. Both runs confirmed this held. g3
-        // rewrote WHAT the book refusal says (its old sentence had gone false and was reaching users)
-        // and g3b rewrote HOW the English half says it - it is now the finished first-person sentence in
-        // quotes, which is the construction the Hebrew half has used since g3 and which that block's
-        // docstring records as the thing that stopped the model echoing an imperative. The English
-        // fragment below therefore moved from "say that you can only see..." to the quoted sentence; the
-        // property being asserted, that the two reasons are still worded distinctly, is unchanged.
+        // The two refusal reasons stay DISTINCTLY worded. The book refusal is a finished first-person
+        // sentence in quotes in both languages: that construction is what stops the model echoing an
+        // imperative back (see the Hebrew book-refusal test below).
         Assert.Contains("'I can only see a book while it is open.", en, StringComparison.Ordinal);
         Assert.Contains("אני יכול לראות ספר רק כשהוא פתוח", he, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// THE g3 HALT GUARD: THE PIVOT IS CONDITIONAL, AND A BARE REFUSAL IS A COMPLETE ANSWER. Adding
-    /// the prohibition guarded above did not close the class. g3 still saw 2 of 39 adjacent runs
-    /// fabricate, one of them now quoting "Cmd/Ctrl+S" as something the guides describe. The cause was
-    /// a COLLISION between two consecutive sentences, not a missing rule: the refusal sentence demanded
-    /// UNCONDITIONALLY that a refusal name what the guides DO cover, and on the one question shape
-    /// "which X does the product have?" against a corpus with no X at all, every honest referent is
-    /// absent, so the only way to obey was to report what the guides supposedly say about X, which the
-    /// prohibition forbids. The model resolved the conflict toward the older, more emphatic clause.
-    ///
-    /// <para>So the demand is SCOPED, not supplemented: the pivot is conditioned on the guides covering
-    /// another relevant topic, and a bare refusal is stated to be the whole answer when they do not.
-    /// Both halves are asserted here, and the unconditional phrasing is separately pinned OUT, because
-    /// re-introducing it anywhere in the string would restore the collision even with the conditional
-    /// still present.</para>
+    /// THE PIVOT IS CONDITIONAL, AND A BARE REFUSAL IS A COMPLETE ANSWER. An UNCONDITIONAL demand that a
+    /// refusal name what the guides DO cover collides with the prohibition guarded above: on "which X does
+    /// the product have?" against a corpus with no X, every honest referent is absent, so the only way to
+    /// obey is to report what the guides supposedly say about X, and the model resolves that conflict by
+    /// inventing (a "Cmd/Ctrl+S" the guides never describe).
+    /// <para>So the demand is SCOPED, not supplemented: the pivot is conditioned on another relevant
+    /// covered topic and a bare refusal is the whole answer otherwise. Both halves are asserted, and the
+    /// unconditional phrasing is pinned OUT, because re-introducing it anywhere restores the collision even
+    /// with the conditional present.</para>
     /// </summary>
     [Fact]
     public void BothGroundingStrings_ConditionThePivotOnACoveredTopic_AndAllowABareRefusal()
@@ -311,24 +289,17 @@ public class ProductChatServiceTests : IDisposable
 
         // NOTE ON WHAT IS *NOT* ASSERTED HERE. That the bare refusal stays a PERMISSION rather than a
         // mandate is carried by (1): the pivot instruction has to be present and reachable whenever a
-        // relevant covered topic exists. g3 measured that pivot working (b1 refuses EPUB and then
-        // correctly quotes what export DOES produce), and a bare-refusal regression is a real cost even
-        // though it is not a HALT, but it is a MODEL BEHAVIOR and only g4's live run can measure it.
+        // relevant covered topic exists. A bare-refusal regression is a real cost even though it is
+        // not a HALT, but it is a MODEL BEHAVIOR and only a live run can measure it.
     }
 
     /// <summary>
-    /// THE HEBREW BOOK-SPECIFIC REFUSAL IS THE SENTENCE TO SAY, NOT THE ORDER TO FOLLOW (g1 F4, g2 F4).
-    /// Given as an imperative, the model read the instruction back verbatim, imperative verb included:
-    /// 2 of 18 Hebrew answers in g1, 6 of 6 runs of that question shape in g2. Both measurements
-    /// recommended a wording pass. The refusal is still correct either way, so nothing but the wording
-    /// catches this, and nothing but a test keeps it caught.
-    ///
-    /// <para>g3 REWROTE WHAT THE QUOTED SENTENCE SAYS AND DELIBERATELY KEPT THE CONSTRUCTION. The old
-    /// sentence claimed the book feature "is not available yet and is coming", which had been false since
-    /// phase B and which g3 measured reaching a real user on 5 of 102 turns. What this test pins is
-    /// therefore the SHAPE - a finished first-person sentence handed over inside quotes - plus the fact
-    /// that the sentence inside them is the one the deterministic code path already gives, so an echo
-    /// costs the author nothing.</para>
+    /// THE HEBREW BOOK-SPECIFIC REFUSAL IS THE SENTENCE TO SAY, NOT THE ORDER TO FOLLOW. Given as an
+    /// imperative, the model reads the instruction back verbatim, imperative verb included; the refusal
+    /// is still correct either way, so only the wording catches this, and only a test keeps it caught.
+    /// <para>What is pinned is the SHAPE - a finished first-person sentence handed over inside quotes -
+    /// and that the sentence inside them is the one the deterministic code path gives, so an echo costs
+    /// the author nothing.</para>
     /// </summary>
     [Fact]
     public void TheHebrewBookSpecificRefusal_IsPhrasedAsASentenceToSay_NotAsAnImperative()
@@ -356,29 +327,13 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// SHOW'S VOICE IS REGISTER, AND IT SITS AHEAD OF THE RULES (phase A.2, c2). The owner asked for a
-    /// less robotic assistant; the gate history says the way that request breaks the feature is by
-    /// buying warmth with a rule change. So what this pins is that the voice arrived as a PERSONA
-    /// sentence and nothing else, and three properties of where it sits:
-    ///
-    /// <para>(1) It is FIRST. The local provider concatenates system + instruction + input and Ollama
-    /// truncates from the START, so whatever opens the string is what is lost first when a Hebrew
-    /// prompt runs at 98% of the window (g4's measured peak). Persona is the right thing to lose;
-    /// "answer only from the guides" is not. Asserted as an index comparison rather than left to the
-    /// order the constant happens to be written in.</para>
-    ///
-    /// <para>(2) The Hebrew half is DESCRIPTIVE, not imperative. A Hebrew imperative in this string has
-    /// leaked verbatim into user-visible answers twice at two different clauses (g1/g2 F4 at the
-    /// book-specific refusal, and g4's new <c>e1</c> locus at the gap-framing clause), so the imperative
-    /// forms of the same instruction are pinned OUT.</para>
-    ///
-    /// <para>(3) It carries the assistant's NAME, which the client already renders on every turn
-    /// (f1's scope fence deferred the server-side half to this todo).</para>
-    ///
-    /// <para>What is NOT re-asserted here: that the grounding contract, the two refusal rules and
-    /// final-r02's scoped instruction 1 survived. Three tests above already own those by their own
-    /// words, and duplicating them here would make a future edit look guarded twice while actually
-    /// being guarded once.</para>
+    /// SHOW'S VOICE IS REGISTER, AND IT SITS AHEAD OF THE RULES: a PERSONA sentence and nothing else
+    /// (warmth is never bought with a rule change). (1) It is FIRST: Ollama truncates the concatenated
+    /// prompt from the START, so what opens it is lost first when a Hebrew prompt runs near the window,
+    /// and persona is the right thing to lose; asserted as an index comparison. (2) The Hebrew half is
+    /// DESCRIPTIVE: a Hebrew imperative here leaks verbatim into answers, so the imperative forms are
+    /// pinned OUT. (3) It carries the assistant's NAME, which the client renders on every turn. The
+    /// grounding and refusal rules are owned by the tests above and are not re-asserted here.
     /// </summary>
     [Fact]
     public void BothGroundingStrings_OpenWithShowsVoice_AheadOfTheGroundingRule()
@@ -405,7 +360,7 @@ public class ProductChatServiceTests : IDisposable
             "GroundingHe's persona sentence no longer precedes the grounding rule, and Hebrew is the half that " +
             "actually runs near the window ceiling (g4 peak 13,799 of 14,080).");
 
-        // (2) The Hebrew persona stays a self-description. The imperative forms are the F4 shape.
+        // (2) The Hebrew persona stays a self-description. The imperative forms are pinned out.
         Assert.False(
             he.Contains("דבר בגוף ראשון", StringComparison.Ordinal) || he.Contains("כתוב בגוף ראשון", StringComparison.Ordinal),
             "GroundingHe now ORDERS the model to write in the first person instead of describing that it does. " +
@@ -418,8 +373,8 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// NO TERMINOLOGY MAPPING (d1 item 6). The guides still say "book summary" where Wave 3's
-    /// reconciled vocabulary says "book briefs"; phase A ships against the guides exactly as they
+    /// NO TERMINOLOGY MAPPING. The guides still say "book summary" where the app's reconciled
+    /// vocabulary says "book briefs"; the chat ships against the guides exactly as they
     /// read, because an answer that says one while citing the other is the citation/text mismatch the
     /// grounding contract exists to prevent. Pinned so a well-meaning future edit cannot quietly add
     /// the substitution instruction the copy-edit is supposed to make unnecessary.
@@ -455,7 +410,7 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// A HEBREW QUESTION IS ANSWERED IN HEBREW FROM HEBREW GUIDES (d1 item 3), and the language is
+    /// A HEBREW QUESTION IS ANSWERED IN HEBREW FROM HEBREW GUIDES, and the language is
     /// reported on the wire so the client can set <c>dir</c> without re-detecting.
     /// </summary>
     [Fact]
@@ -484,8 +439,7 @@ public class ProductChatServiceTests : IDisposable
         => Assert.Equal(expected, ChatLanguage.Detect(question, hint));
 
     /// <summary>
-    /// A MIXED-SCRIPT QUESTION RESOLVES HEBREW, AND THAT IS THE DECISION, NOT AN OVERSIGHT (review
-    /// finding 18). The guides name every editing pass in Hebrew, so an English question quoting one
+    /// A MIXED-SCRIPT QUESTION RESOLVES HEBREW, AND THAT IS THE DECISION, NOT AN OVERSIGHT. The guides name every editing pass in Hebrew, so an English question quoting one
     /// (ספרותי, עריכת שורה, הגהה) is answered entirely in Hebrew. Single-letter decisiveness was
     /// reviewed and KEPT: a majority-of-letters rule would flip the far more common input, a short
     /// Hebrew question carrying an English product noun ("PageDraft", "DOCX"), into English, and a
@@ -502,10 +456,8 @@ public class ProductChatServiceTests : IDisposable
         string question, string expected)
         => Assert.Equal(expected, ChatLanguage.Detect(question, clientHint: null));
 
-    // ─── History cap ────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE CLIENT IS NOT TRUSTED TO BOUND ITS HISTORY (d1's finding for c1). The retrieval budget math
+    /// THE CLIENT IS NOT TRUSTED TO BOUND ITS HISTORY. The retrieval budget math
     /// assumes a bounded history; an unbounded client list would overrun the 16k window silently
     /// rather than fail, and the answer would come back ungrounded while still looking grounded.
     /// </summary>
@@ -584,10 +536,8 @@ public class ProductChatServiceTests : IDisposable
         Assert.Empty(ProductChatService.CapHistory(Array.Empty<ProductChatTurnDto>()));
     }
 
-    // ─── Citations ──────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// The answer carries the guide ids it USED (d1 item 2), stripped out of the prose the user reads.
+    /// The answer carries the guide ids it USED, stripped out of the prose the user reads.
     /// </summary>
     [Fact]
     public async Task TheCitedGuideIds_AreReturned_AndRemovedFromTheProse()
@@ -655,8 +605,6 @@ public class ProductChatServiceTests : IDisposable
         Assert.Equal(new[] { "export" }, ids);
         Assert.Equal("הייצוא מפיק DOCX.", answer);
     }
-
-    // ─── The fail-safe paths ────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// A MISSING CORPUS PRODUCES AN HONEST REFUSAL, NOT AN ANSWER. The router must not be called at
@@ -732,8 +680,7 @@ public class ProductChatServiceTests : IDisposable
             m => m.Contains(ProductChatFaults.ModelUnavailable, StringComparison.Ordinal));
     }
 
-    /// <summary>An empty completion is not an answer. It used to be possible for a truncated prompt to
-    /// return a one-token fragment on this stack, and a blank one must not be rendered as a reply.</summary>
+    /// <summary>An empty completion is not an answer, and a blank one must not be rendered as a reply.</summary>
     [Fact]
     public async Task AnEmptyCompletion_FailsSafe_RatherThanReturningABlankAnswer()
     {
@@ -749,9 +696,9 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// THE STRIP MAY NOT EMPTY THE ANSWER (A3). The emptiness check above runs on <c>response.Content</c>,
-    /// which is UPSTREAM of every rewrite, so a rewrite that deletes the last word of a one-line answer used
-    /// to ship <c>Answer: ""</c> with <c>IsGrounded: true</c> and no fault - an empty card claiming to be
+    /// THE STRIP MAY NOT EMPTY THE ANSWER. The emptiness check above runs on <c>response.Content</c>,
+    /// which is UPSTREAM of every rewrite, so a rewrite that deletes the last word of a one-line answer
+    /// would ship <c>Answer: ""</c> with <c>IsGrounded: true</c> and no fault - an empty card claiming to be
     /// grounded, which is worse than any leaked token. <c>"(EXCERPT)"</c> is exactly that answer: the whole
     /// of it is a gloss the strip removes whole.
     ///
@@ -779,7 +726,7 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// A17, the removal half. The count the strip returns is TOKENS, and one token can carry a whole
+    /// The strip log's removal line. The count the strip returns is TOKENS, and one token can carry a whole
     /// parenthetical away with it, so "REMOVED 1" alone cannot tell a gloss from a clause. The characters
     /// are logged beside it. Lengths, never the text - the same rule that keeps the question out of the log.
     /// </summary>
@@ -801,9 +748,9 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// A17, the denominator. The strip used to log only when it removed something, so "ran and found
-    /// nothing" and "never ran" were one silence - and a leak rate whose denominator is "answers that
-    /// logged a removal" is the numerator twice. Debug, because it fires on nearly every answer.
+    /// The strip log's denominator. It logs even when it removed nothing, so "ran and found nothing" and
+    /// "never ran" are not one silence; a leak rate whose denominator is "answers that logged a removal"
+    /// is the numerator twice. Debug, because it fires on nearly every answer.
     /// </summary>
     [Fact]
     public async Task AnAnswerWithNothingToStrip_SaysSo_SoTheDENOMINATORIsObservable()
@@ -823,13 +770,12 @@ public class ProductChatServiceTests : IDisposable
     }
 
     /// <summary>
-    /// final-r01. THE BRACES IS LIVE COVERAGE, not only a structural fence. The comment at that branch used
-    /// to say no test could reach it without first breaking the strip's never-empty belt. That is true of
-    /// the STRIP and false of the chain: only <c>ProductChatInternalLabels</c> carries a never-empty guard,
-    /// and <c>ProductChatPunctuation</c> DROPS an em-dash that both opens and ends its line. A model answer
-    /// of one em-dash therefore passes the upstream <c>IsNullOrWhiteSpace</c> (it is not whitespace), passes
-    /// the strip untouched (no internal token), and is emptied by the punctuation layer. Without this
-    /// re-check the DTO ships <c>Answer: ""</c> with <c>IsGrounded: true</c>.
+    /// THE EMPTINESS RE-CHECK AFTER THE REWRITES IS LIVE COVERAGE, not only a fence. Only
+    /// <c>ProductChatInternalLabels</c> carries a never-empty guard, and <c>ProductChatPunctuation</c>
+    /// DROPS an em-dash that both opens and ends its line. A model answer of one em-dash therefore passes
+    /// the upstream <c>IsNullOrWhiteSpace</c> (it is not whitespace), passes the strip untouched (no
+    /// internal token), and is emptied by the punctuation layer. Without the re-check the DTO ships
+    /// <c>Answer: ""</c> with <c>IsGrounded: true</c>.
     /// </summary>
     [Fact]
     public async Task AnAnswerThePUNCTUATIONLayerEmpties_StillReachesTheFailSafe()
@@ -877,8 +823,6 @@ public class ProductChatServiceTests : IDisposable
         Assert.NotEmpty(entries);   // the population: a silent success would make this vacuous
         Assert.All(entries, e => Assert.DoesNotContain(secret, e, StringComparison.OrdinalIgnoreCase));
     }
-
-    // ─── The endpoint ───────────────────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task ABlankQuestion_IsA400_AndNeverReachesTheModel()
@@ -956,8 +900,6 @@ public class ProductChatServiceTests : IDisposable
         Assert.Contains("export", dto.GuideIds);
     }
 
-    // ─── Helpers ────────────────────────────────────────────────────────────────────────────────
-
     private static Mock<IAiRouter> ThrowingRouter()
     {
         var router = new Mock<IAiRouter>();
@@ -970,7 +912,7 @@ public class ProductChatServiceTests : IDisposable
         => Service(router, out logger, guidesDirectory: null);
 
     /// <summary>
-    /// The Show C1 dual-write the endpoint now wraps its single <c>AnswerAsync</c> call in, over a throwaway
+    /// The dual-write the endpoint wraps its single <c>AnswerAsync</c> call in, over a throwaway
     /// in-memory database. It is a COLLABORATOR here, not the subject: these cases pin the endpoint's status
     /// codes and grounding contract, which persistence must leave exactly as they were. What persistence
     /// itself does is pinned in <c>ChatConversationStoreTests</c>.

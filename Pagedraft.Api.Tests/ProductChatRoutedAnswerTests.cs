@@ -13,27 +13,20 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE ROUTING LAYER WITH THE FLAG ON (g2), driven end to end through the real
+/// The routing layer with <c>ProductChat:RoutingEnabled</c> ON, driven end to end through the real
 /// <see cref="ProductChatService"/>.
 ///
-/// <para>WHY THIS FILE EXISTS SEPARATELY FROM THE OTHER SERVICE TESTS. Every one of those constructs the
-/// service without configuring <c>ProductChat:RoutingEnabled</c>, which means they all measure
-/// <see cref="ChatRoute.Union"/> - deliberately, because they are the byte-identity fences and a fence
-/// that moved with the flag would not be one. The shipped <c>appsettings.json</c> ships the flag ON, so
-/// without this file the suite would be green over a code path production never takes. That gap, not a
-/// weak assertion, is what this closes.</para>
+/// <para>The other service tests construct the service without the flag, so they all measure
+/// <see cref="ChatRoute.Union"/> on purpose: they are the byte-identity fences, and a fence that moved with
+/// the flag would not be one. The shipped <c>appsettings.json</c> turns the flag ON, so without this file
+/// the suite would be green over a path production never takes.</para>
 ///
-/// <para>THE ROUTER IS A MOCK AND ITS INVOCATION COUNT IS PART OF THE ASSERTION, not scaffolding: the
-/// central claim of the deterministic path is that NO MODEL IS CALLED, and a test that only read the
-/// returned sentence would pass just as well against a service that asked the model and threw its answer
-/// away.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE.</para>
+/// <para>The router is a mock and its invocation count is part of the assertion: the deterministic path's
+/// claim is that NO MODEL IS CALLED, and reading only the returned sentence would pass against a service
+/// that asked the model and threw its answer away. No model, GPU, network or database.</para>
 /// </summary>
 public class ProductChatRoutedAnswerTests
 {
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
-
     private static Mock<IAiRouter> AnsweringRouter(List<AiRequest> captured, string content = "An answer.")
     {
         var router = new Mock<IAiRouter>();
@@ -51,19 +44,12 @@ public class ProductChatRoutedAnswerTests
             new BookChatContext("Salt and Rope", blocks, BookArtifactSelector.BookQuestionKeys.Empty,
                                 Array.Empty<string>(), Array.Empty<int>(), Array.Empty<int>()));
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 1. A BOOK QUESTION WITH NO BOOK OPEN, ANSWERED IN CODE ─────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE SENTENCE THE FALSE REFUSAL WAS DELETED IN FAVOUR OF. Asked about a chapter with no book open,
-    /// Show says he can only see a book while it is open - in the language the question was asked in, from
-    /// a fixed string, with the model never reached.
+    /// Asked about a chapter with no book open, Show says he can only see a book while it is open - in the
+    /// language the question was asked in, from a fixed string, with the model never reached.
     ///
-    /// <para>THE MODEL-CALL COUNT IS THE LOAD-BEARING ASSERTION. The wording it replaces ("answering
-    /// questions about a specific book is not available yet and is coming") was a PROMPT sentence, and it
-    /// was measured being read back verbatim including its imperative 6 of 6 runs of this question shape;
-    /// the reason g2 moved it into code is that a fixed answer cannot be renegotiated by the model.</para>
+    /// <para>THE MODEL-CALL COUNT IS THE LOAD-BEARING ASSERTION: a prompt sentence can be read back or
+    /// renegotiated by the model, and a fixed answer cannot.</para>
     /// </summary>
     [Theory]
     [InlineData("What happens in chapter 3?", "I can only see a book while it is open.")]
@@ -96,9 +82,8 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// AND IT CARRIES NO CLAIM ABOUT WHAT IS COMING. The sentence this replaced is now false - Show has
-    /// read the book since phase B - and the whole point of answering in code was that it can never be
-    /// said again on this path.
+    /// AND IT CARRIES NO CLAIM ABOUT WHAT IS COMING. "Not available yet and is coming" is false - Show
+    /// reads an open book - and answering in code means it can never be said on this path.
     /// </summary>
     [Theory]
     [InlineData("What happens in chapter 3?", "is not available yet and is coming")]
@@ -116,7 +101,7 @@ public class ProductChatRoutedAnswerTests
 
     /// <summary>
     /// WITH THE FLAG OFF, THE SAME QUESTION GOES TO THE MODEL. This is the rollback stated as a test: the
-    /// documented way to undo every wording change in g2 is to set <c>ProductChat:RoutingEnabled</c> back
+    /// documented way to undo every wording change is to set <c>ProductChat:RoutingEnabled</c> back
     /// to false, and that has to restore the deterministic path's traffic too, not only the prompt's. It
     /// is also the vacuity guard for the two tests above - without it they would pass against a service
     /// that never called the model at all.
@@ -182,15 +167,11 @@ public class ProductChatRoutedAnswerTests
         Assert.Single(captured);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 2. THE ROUTE THE SERVICE ACTUALLY APPLIES ──────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
     /// A PRODUCT QUESTION COMPOSES THE PRODUCT MESSAGE, at the provider boundary and at the head of the
     /// user message. Both are checked, because they are two copies of one rule that Ollama's
     /// truncate-from-the-START behaviour is the reason for, and a route applied to one and not the other
-    /// is the F-1 defect class.
+    /// is a defect.
     /// </summary>
     [Theory]
     [InlineData("How do I export my book to DOCX?")]
@@ -213,15 +194,12 @@ public class ProductChatRoutedAnswerTests
 
     /// <summary>
     /// A CRAFT QUESTION WITH NO BOOK OPEN COMPOSES THE GENERAL MESSAGE, and the answer cites NOTHING. The
-    /// second half is the one that could quietly fail: the citation parser falls back to the FULL
-    /// acceptable set when it finds no citation line, and this route asks for no citation line, so a
-    /// service that handed it the surviving guides would put chips for four guides under an answer written
-    /// out of Show's own knowledge.
-    ///
-    /// <para>THE ROUTE STILL LICENSES NOTHING AT THE SERVICE, AND THAT IS NOT MADE REDUNDANT BY g3c's MISS
-    /// POLICY. The policy turns the fallback off for <see cref="ChatRoute.Product"/> only; this route's empty
-    /// ACCEPTABLE SET is upstream of the parser and stops a general answer from citing even when it does
-    /// name a guide id, which the policy would not.</para>
+    /// citation parser falls back to the FULL acceptable set when it finds no citation line, and this route
+    /// asks for none, so a service that handed it the guides would put chips under an answer written out
+    /// of Show's own knowledge.
+    /// <para>The miss policy does not make this redundant: it turns the fallback off for
+    /// <see cref="ChatRoute.Product"/> only, while this route's empty ACCEPTABLE SET is upstream of the
+    /// parser and stops a general answer citing even a guide id it does name.</para>
     /// </summary>
     [Theory]
     [InlineData("How do I write better dialogue?")]
@@ -246,13 +224,10 @@ public class ProductChatRoutedAnswerTests
         // VACUITY GUARD: a CITING answer on a NON-general route does cite, so the emptiness above is this
         // route's licensing and not a harness that can never return a reference.
         //
-        // THE CONTROL NAMES A GUIDE SINCE g3c, AND THE OLD ONE WOULD NOW PASS FOR THE WRONG REASON. It used
-        // to send the same bare "An answer." to the product route and lean on the parser's no-line fallback
-        // to produce chips. That fallback is exactly what g3c turned off on this route
-        // (ProductChatCitations.MissPolicy.CiteNothingWhenNothingIsNamed), so a no-line control now returns
-        // empty on BOTH routes and the guard would be asserting nothing. The control therefore cites
-        // explicitly, which is the stronger control anyway: it separates "this route licenses no citation"
-        // from "this route's answer named none".
+        // THE CONTROL NAMES A GUIDE. The parser's no-line fallback is turned off on the product route
+        // (ProductChatCitations.MissPolicy.CiteNothingWhenNothingIsNamed), so a bare "An answer." control
+        // would return empty on BOTH routes and the guard would be asserting nothing. Citing explicitly
+        // separates "this route licenses no citation" from "this route's answer named none".
         var productCaptured = new List<AiRequest>();
         var product = ProductChatBudgetTests.Service(
             AnsweringRouter(productCaptured, "An answer.\nGuides: export"), out _,
@@ -263,17 +238,13 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// THE GENERAL ROUTE CARRIES NO GUIDES AT ALL (g3), and the assertion is on the composed instruction
-    /// rather than on the count constant, because the constant is only a promise until composition keeps
-    /// it. g2 shipped a prompt saying to mention PageDraft "only where the guides below say it" while
-    /// still sending phase A's four guides, and g3 measured 3 of 8 Hebrew craft turns inventing a
-    /// PageDraft behaviour out of that material - Chapter recap detecting repeated dialogue, the
-    /// Linguistic pass warning about emotional depth, PageDraft warning you when you change narrative
-    /// person, none of which any guide states.
-    ///
-    /// <para>THE SECTION MARKER GOES WITH THEM. An empty <c>[GUIDES]</c> header is a labelled place where
-    /// the grounding is supposed to be, in front of a model this whole round is stopping from talking
-    /// about where it looked.</para>
+    /// THE GENERAL ROUTE CARRIES NO GUIDES AT ALL, asserted on the composed instruction rather than on the
+    /// count constant, because the constant is only a promise until composition keeps it. Guides beside a
+    /// craft question are material the model invents PageDraft behaviour out of, none of which any guide
+    /// states.
+    /// <para>The section marker (<see cref="ProductChatPrompt.GuidesMarker"/>) goes with them: an empty
+    /// one is a labelled place where grounding should be, in front of a model that must not talk about
+    /// where it looked.</para>
     /// </summary>
     [Theory]
     [InlineData("How do I write better dialogue?")]
@@ -309,21 +280,13 @@ public class ProductChatRoutedAnswerTests
             productRequest.Instruction!.Split(ProductChatPrompt.GuideHeaderPrefix, StringSplitOptions.None).Length - 1 > 0);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g3c: WHAT A PRODUCT REPLY THAT NAMED NOTHING CITES ─────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// A PRODUCT ANSWER THAT NAMES NO GUIDE CITES NO GUIDE (g3c), which is a decision and no longer the
-    /// parser's fallback. g3c measured the fallback publishing the whole selection under bare refusals: the
-    /// product route's grounding block ends by telling the model to say it does not have the answer and
-    /// stop, most of those refusals carry no citation line, and the chips came out as four documents
-    /// rendered underneath "I do not have that information". Narrowed citations on that route fell 32/36 to
-    /// 20/36 and the 4-id full selection went 4 to 16.
-    ///
-    /// <para>THE ANSWER TEXT HERE IS A REFUSAL AND THE ASSERTION DOES NOT DEPEND ON THAT, which is the
-    /// point: the rule is keyed on the ROUTE and on whether a reference was named, never on classifying the
-    /// prose as a refusal. Any product answer with no citation line lands here.</para>
+    /// A PRODUCT ANSWER THAT NAMES NO GUIDE CITES NO GUIDE: on this route the parser's no-line fallback is
+    /// off. The product grounding tells the model to say it does not have the answer and stop, most such
+    /// refusals carry no citation line, and the fallback would render the whole selection underneath
+    /// "I do not have that information".
+    /// <para>The answer here is a refusal, but the rule is keyed on the ROUTE and on whether a reference
+    /// was named, never on classifying the prose: any product answer with no citation line lands here.</para>
     /// </summary>
     [Theory]
     [InlineData("How do I export my book to DOCX?", "I do not have that information.")]
@@ -357,7 +320,7 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// THE BOOK ROUTE KEEPS THE FALLBACK, and this is the half of g3c's decision that says the rule is
+    /// THE BOOK ROUTE KEEPS THE FALLBACK, and this is the half of the decision that says the rule is
     /// scoped rather than global. On a book-scoped turn the chips are how an author checks an answer against
     /// their own manuscript, so an answer that used the artifacts and merely forgot its line still shows
     /// where it came from. Same harness, same missing citation line, opposite result.
@@ -387,10 +350,9 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// A PRODUCT HOW-TO NAMING A CHAPTER IS ANSWERED, NOT DEFLECTED (g3). g1 named this residual and g3
-    /// measured it failing 4 of 6: "How do I add a chapter?" was met with "open the book you are asking
-    /// about", which is a non-answer to a question about the app's chapter list. The model IS called now,
-    /// and the message it gets is the product one.
+    /// A PRODUCT HOW-TO NAMING A CHAPTER IS ANSWERED, NOT DEFLECTED. "How do I add a chapter?" is about the
+    /// app's chapter list, so "open the book you are asking about" would be a non-answer. The model is
+    /// called, and the message it gets is the product one.
     /// </summary>
     [Theory]
     [InlineData("How do I add a chapter?")]
@@ -443,9 +405,9 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// THE BOOK ROUTE PAYS THE GUIDES FOR THE ARTIFACTS: one guide, not phase B's two and not phase A's
-    /// four. The tokens are not decorative - NumCtx is pinned at 16384 and one formatted chapter brief
-    /// costs 700-800 of them.
+    /// THE BOOK ROUTE PAYS THE GUIDES FOR THE ARTIFACTS: one guide, not the book-aware Union turn's two.
+    /// The tokens are not decorative - NumCtx is pinned at 16384 and one formatted chapter brief costs
+    /// 700-800 of them.
     /// </summary>
     [Fact]
     public async Task TheBookRoute_DropsTheGuideCountToOne()
@@ -466,7 +428,7 @@ public class ProductChatRoutedAnswerTests
         Assert.Equal(ProductChatService.BookRouteGuideCount, guideHeaders);
 
         // VACUITY GUARD: the count really is a route decision. The same request with routing OFF composes
-        // Union and keeps phase B's two, so "1" is not what this harness produces for every turn.
+        // Union and keeps BookAwareGuideCount's two, so "1" is not what this harness produces for every turn.
         var unionCaptured = new List<AiRequest>();
         var union = ProductChatBudgetTests.Service(
             AnsweringRouter(unionCaptured), out _, guidesDirectory: null, aiOptions: null,
@@ -512,30 +474,19 @@ public class ProductChatRoutedAnswerTests
             request.SystemMessageOverride);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g3d / gate 4: AN ENGLISH PRODUCT TURN UNDER THE FLOOR IS HANDED NOTHING ────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    //
-    // THESE RUN AGAINST THE REAL GUIDES CORPUS (guidesDirectory: null), which is what makes them a test of
-    // the lever rather than of a fixture: the scores the floor compares against are the corpus's own, the
-    // same ones the four gate runs recorded, so a corpus edit that lifted an uncovered question above the
-    // floor fails here instead of in a live run.
-    //
-    // AND THE LEVER IS OFF AS SHIPPED, so every test in this section passes the rolled-back floor EXPLICITLY
-    // rather than inheriting it. Gate run 5 measured the floor at 4.0 and rolled it back to 0 - it fabricated
-    // PageDraft behaviour on 4 of 102 records against 0 of 408 before, without moving the source-narration
-    // cell it exists for (ProductChatRouter.EnglishProductDocumentsFloor carries the whole record). What
-    // these tests defend is that the MECHANISM still behaves as measured; what the shipped configuration
-    // does is TheShippedConfiguration_SendsDocumentsOnEveryEnglishProductTurn, at the end of this section.
+    // The English product documents floor. These run against the REAL guides corpus (guidesDirectory:
+    // null), so the floor compares the corpus's own scores and a corpus edit that lifts an uncovered
+    // question above it fails here. The floor is off as shipped, so each test passes
+    // ProductChatRouter.RolledBackEnglishProductDocumentsFloor explicitly: they defend the mechanism, and
+    // TheShippedConfiguration_SendsDocumentsOnEveryEnglishProductTurn pins what ships.
 
     /// <summary>
-    /// AN ENGLISH PRODUCT QUESTION THE CORPUS DOES NOT COVER IS SENT NO DOCUMENTS AT ALL (g3d/gate 4), and
+    /// AN ENGLISH PRODUCT QUESTION THE CORPUS DOES NOT COVER IS SENT NO DOCUMENTS AT ALL, and
     /// the assertion is on the composed prompt rather than on the constant, for the reason the general
     /// route's twin above records: a count is a promise until composition keeps it.
     ///
-    /// <para>THE THREE QUESTIONS ARE REAL RECORDS. They are <c>C|en|2</c>, <c>C|en|6</c> and <c>C|en|7</c>
-    /// from gate 4's run, which scored 0 against the corpus and narrated their source anyway. Pinning the
-    /// questions verbatim rather than a synthetic low scorer is what ties this test to the measurement.</para>
+    /// <para>The questions are real records, <c>C|en|2</c>, <c>C|en|6</c> and <c>C|en|7</c>, which score 0
+    /// against the corpus.</para>
     /// </summary>
     [Theory]
     [InlineData("How much does the monthly subscription cost?")]
@@ -555,8 +506,8 @@ public class ProductChatRoutedAnswerTests
         Assert.Equal(ChatLanguage.English, request.Language);
 
         // No documents, and no labelled place where documents would have been. The marker matters on its
-        // own: an empty section is a named hole in front of a model this whole round is stopping from
-        // talking about where it looked.
+        // own: an empty section is a named hole in front of a model that must not talk about where it
+        // looked.
         Assert.DoesNotContain(ProductChatPrompt.GuidesMarker, request.Instruction, StringComparison.Ordinal);
         Assert.Equal(
             0,
@@ -582,22 +533,15 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// AND THE MESSAGE IT GETS INSTEAD IS STILL THE ANTI-FABRICATION ONE. This is the assertion the whole
-    /// lever hangs on: the model has nothing in front of it, which is exactly the configuration where an
-    /// invented product behaviour would appear, so the rules that hold the C cell at 16/16 appropriate
-    /// refusals with 0 fabrications must all still reach it. Gate 4's lever is the General route's treatment
-    /// of the DOCUMENTS and never of the CONTRACT - <c>GeneralGrounding</c> licenses an answer from Show's
-    /// own knowledge, which on a product question is the definition of the failure being guarded against.
-    ///
-    /// <para>THE LITERALS ARE TYPED BY HAND, NEVER PASTED FROM THE COMPOSER, which is this suite's standing
-    /// rule for a pin: a literal lifted from the code under test asserts that the code equals itself.</para>
-    ///
-    /// <para>AND THE RULES REACHING THE MODEL TURNED OUT NOT TO BE ENOUGH, WHICH IS WHY THE LEVER IS OFF.
-    /// Gate run 5 ran this exact configuration live: every sentence asserted below was in front of the model,
-    /// and four withheld English turns invented a settings menu, a security settings screen, official
-    /// documentation and "your specific instructions" anyway. This test still says what it always said - the
-    /// contract survives the withholding - and that is now on the record as necessary and NOT sufficient. Do
-    /// not read a green here as licence to raise the floor.</para>
+    /// A withheld turn still gets the anti-fabrication message. With nothing in front of it the model is
+    /// where an invented product behaviour appears, so every Product-route rule must still reach it: the
+    /// floor gives the General route's treatment of the DOCUMENTS, never of the CONTRACT
+    /// (<c>GeneralGrounding</c> licenses an answer from Show's own knowledge, which on a product question
+    /// is the failure itself).
+    /// <para>The literals are typed by hand, never pasted from the composer: a literal lifted from the code
+    /// under test asserts that the code equals itself.</para>
+    /// <para>Necessary, NOT sufficient: with every rule below in front of it, the model still invented
+    /// behaviour on withheld turns, which is why the floor is off. A green here is no licence to raise it.</para>
     /// </summary>
     [Fact]
     public async Task AWithheldProductTurn_StillCarriesEveryAntiFabricationRule()
@@ -614,7 +558,7 @@ public class ProductChatRoutedAnswerTests
         var request = Assert.Single(captured);
         var system = request.SystemMessageOverride!;
 
-        // The three rules g4's PASS is a measurement of, and the finished refusal to say instead.
+        // The three rules, and the finished refusal to say instead.
         Assert.Contains(
             "do not state a setting, button, screen or behavior that is not written there",
             system, StringComparison.Ordinal);
@@ -639,7 +583,7 @@ public class ProductChatRoutedAnswerTests
         // the tail with it.
         Assert.Contains("Answer in English, because the question is in English", system, StringComparison.Ordinal);
 
-        // THE HEAD OF THE USER MESSAGE IS THE SAME STRING, which is the F-1 property: exactly one rule
+        // THE HEAD OF THE USER MESSAGE IS THE SAME STRING: exactly one rule
         // reaches the model because exactly one string exists.
         Assert.StartsWith(system, request.Instruction, StringComparison.Ordinal);
 
@@ -660,9 +604,9 @@ public class ProductChatRoutedAnswerTests
 
     /// <summary>
     /// HEBREW KEEPS ITS DOCUMENTS AT THE SAME SCORE, driven end to end rather than through the predicate,
-    /// because this is the half a later "fix" of the asymmetry would break. <c>B|he|2</c> scored 3 against
-    /// this corpus and answered correctly in all four gate runs; under an English-style floor it would have
-    /// been handed nothing and refused.
+    /// because this is the half a later "fix" of the asymmetry would break. <c>B|he|2</c> scores 3 against
+    /// this corpus and is answered correctly; under an English-style floor it would be handed nothing and
+    /// refused.
     /// </summary>
     [Theory]
     [InlineData("איך מייבאים כתב יד לתוכנה?")]      // B|he|0
@@ -689,19 +633,13 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// A WITHHELD TURN CITES NOTHING, EVEN IF THE MODEL WRITES A CITATION LINE ANYWAY. It licenses the same
-    /// empty acceptable set the General route has passed since g2 - the same decision, not a third policy -
-    /// so the parser's no-line fallback cannot decorate a refusal with chips for documents the turn never
-    /// carried.
-    ///
-    /// <para>THE MODEL HERE NAMES A REAL GUIDE ID, WHICH IS THE HARD CASE: <c>export</c> exists in the
-    /// corpus and would have been perfectly citable on a covered turn. It is a fabrication on THIS turn
-    /// because this turn was handed no documents, and the empty acceptable set is what makes that a
-    /// property of the composition rather than of the model's restraint.</para>
-    ///
-    /// <para>THE LINE ITSELF IS STILL LEFT IN THE PROSE, and that is a decision on the record rather than an
-    /// oversight - see <c>ProductChatCitationContractTests</c>'s known-residual pin and the reasoning beside
-    /// the strip in <c>ProductChatCitations</c>. The chips are the half that had to be closed here.</para>
+    /// A withheld turn cites nothing, even if the model writes a citation line anyway. It licenses the same
+    /// empty acceptable set the General route passes - the same decision, not a third policy - so the
+    /// parser's no-line fallback cannot decorate a refusal with chips for documents the turn never carried.
+    /// <para>The model names a REAL guide id, the hard case: <c>export</c> is citable on a covered turn and
+    /// a fabrication on this one, and the empty acceptable set makes that a property of the composition
+    /// rather than of the model's restraint. The line itself stays in the prose on purpose - see
+    /// <c>ProductChatCitationContractTests</c>'s known-residual pin.</para>
     /// </summary>
     [Fact]
     public async Task AWithheldProductTurn_CitesNothingEvenWhenTheModelNamesAGuide()
@@ -737,9 +675,8 @@ public class ProductChatRoutedAnswerTests
     /// same rollback posture <c>ProductChat:RoutingEnabled</c> carries for the routing layer as a whole. A
     /// threshold nobody can turn off is a threshold the next gate cannot argue with.
     ///
-    /// <para>THE NEXT GATE ARGUED WITH IT AND WON, AND THIS IS THE PATH IT LEFT BY: gate run 5 set exactly
-    /// this key to 0. What ships is now the left-hand side of this test, so the assertions here are also the
-    /// shipped behaviour - <see cref="TheShippedConfiguration_SendsDocumentsOnEveryEnglishProductTurn"/>
+    /// <para>THE SHIPPED DEFAULT IS THIS KEY AT 0. What ships is the left-hand side of this test, so the
+    /// assertions here are also the shipped behaviour - <see cref="TheShippedConfiguration_SendsDocumentsOnEveryEnglishProductTurn"/>
     /// states that separately, against the real default rather than against a hand-passed 0.</para>
     /// </summary>
     [Fact]
@@ -761,7 +698,7 @@ public class ProductChatRoutedAnswerTests
 
         // VACUITY GUARD: the SAME question on the SAME harness at the ROLLED-BACK floor is withheld, so the
         // documents above are the config value and not a question that never qualified. It is passed by name
-        // rather than left to the default, which is 0 now and would have made this guard assert nothing.
+        // rather than left to the default, which is 0 and would make this guard assert nothing.
         var rolledBack = new List<AiRequest>();
         var withheld = ProductChatBudgetTests.Service(
             AnsweringRouter(rolledBack), out _, guidesDirectory: null, aiOptions: null, routingEnabled: true,
@@ -774,23 +711,14 @@ public class ProductChatRoutedAnswerTests
     }
 
     /// <summary>
-    /// WHAT SHIPS WITHHOLDS FROM NOBODY, DRIVEN END TO END THROUGH THE REAL DEFAULT. Gate run 5 measured the
-    /// floor at 4.0 on the ten records it was built for and the result was worse, not better: the English
-    /// product-uncovered cell did not move (7/8 to 6/8 source-narrating under the blindness-corrected
-    /// detector; the apparent 7/8 to 2/8 was the old detector failing to recognise vocabulary the withheld
-    /// turns invented), and 4 of the 102 records asserted PageDraft behaviour that does not exist - a
-    /// settings menu with appearance options, a security settings screen, "the official documentation",
-    /// "your specific instructions" - against 0 in the 408 records of the four runs before it. Every one of
-    /// the four was a withheld turn. <c>ProductChatRouter.EnglishProductDocumentsFloor</c> holds the record.
-    ///
-    /// <para>THE FIXTURE IS THE TEN RECORDS THE LEVER ACTUALLY MOVED, verbatim: the whole <c>C|en</c> cell
-    /// plus <c>B|en|4</c> and <c>B|en|7</c>. Asserting on the questions it fired on is what makes this a pin
-    /// on the rollback rather than a pin on an arbitrary question, and the four that fabricated are named in
-    /// the table below so a reader of a failure here meets them.</para>
-    ///
-    /// <para>IT PASSES NO FLOOR, WHICH IS THE POINT. The helper's null default is the shipped value, so
-    /// raising the const, the class default or the JSON key turns this red - re-enabling the lever has to be
-    /// a deliberate act that changes a test, not a config typo nobody notices.</para>
+    /// What ships withholds documents from no English product turn, driven end to end through the real
+    /// default. The floor is off because the withheld turns invented PageDraft behaviour instead of
+    /// refusing; <c>ProductChatRouter.EnglishProductDocumentsFloor</c> holds the record.
+    /// <para>The fixture is the ten records the floor withheld, verbatim (the whole <c>C|en</c> cell plus
+    /// <c>B|en|4</c> and <c>B|en|7</c>); the four marked "fabricated" are the ones that invented behaviour.</para>
+    /// <para>It passes NO floor: the helper's null default is the const, so raising the const turns this red.
+    /// The helper builds its own options and never reads appsettings.json, so the class default and the JSON
+    /// key are pinned by <c>ProductChatRouterTests.TheShippedFloor_WithholdsOnNoTurn</c>, not here.</para>
     /// </summary>
     [Theory]
     [InlineData("How do I change my account password?")]                            // C|en|0, fabricated

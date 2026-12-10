@@ -7,24 +7,19 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// <see cref="ProductChatRouter"/>, TABLE-DRIVEN IN BOTH LANGUAGES.
+/// <see cref="ProductChatRouter"/>, TABLE-DRIVEN IN BOTH LANGUAGES. One row per question shape, driven
+/// once as Hebrew and once as English, because the router is contracted to be language-INDEPENDENT.
 ///
-/// <para>THE TABLE IS THE TEST. One row per question shape, each carrying its own name, and the same
-/// table is driven twice - once as Hebrew, once as English - because the router is contracted to be
-/// language-INDEPENDENT and that contract is worth more as a pinned property than as a paragraph.</para>
+/// <para>The <c>owner-t*</c> rows are the owner's real Hebrew turns (conversation 6802c061), each asked
+/// with a book open and answered by narrating which source had failed, pinned with their transcript
+/// position - including turn 0, which the router gets WRONG
+/// (<see cref="OwnerTurn0_NamesOnlyCharacters_FallsToUnion_TheKnownBlindSpot"/>).</para>
 ///
-/// <para>THE NAMED CASES ARE THE OWNER'S OWN FAILURES, read out of conversation
-/// 6802c061-baef-4afe-acd5-622163454f32 rather than invented. Five turns, all Hebrew, all with a book
-/// open, and every one of them answered by narrating which source had failed. Their routes are pinned
-/// below with their transcript position, so g2 and g3 inherit regression cases instead of anecdotes -
-/// including the one the router gets WRONG, which is turn 0. See
-/// <see cref="OwnerTurn0_NamesOnlyCharacters_FallsToUnion_TheKnownBlindSpot"/>.</para>
-///
-/// <para>PURE. No model, no GPU, no network, no database.</para>
+/// <para>Pure: no model, GPU, network or database.</para>
 /// </summary>
 public class ProductChatRouterTests
 {
-    /// <param name="Name">What this row is, for the failure message and for g3's question set.</param>
+    /// <param name="Name">What this row is, for the failure message.</param>
     /// <param name="Hebrew">The question as the owner would type it.</param>
     /// <param name="English">The same question shape in English. Not a translation exercise: it is the
     /// second half of the language-independence property, and it must hit the same lexicon FAMILY.</param>
@@ -35,7 +30,7 @@ public class ProductChatRouterTests
 
     public static readonly IReadOnlyList<Row> Table = new[]
     {
-        // ─── The owner's real turns (conversation 6802c061), in transcript order ─────────────────
+        // The owner's real turns (conversation 6802c061), in transcript order.
 
         new Row(
             "owner-t0-romance-between-two-characters",
@@ -79,8 +74,6 @@ public class ProductChatRouterTests
             // craft family alone never beats a location.
             Expected: ChatRoute.Book),
 
-        // ─── Product ────────────────────────────────────────────────────────────────────────────
-
         new Row(
             "product-export-epub-no-book",
             "איך אפשר לייצא את הספר ל-EPUB?",
@@ -103,8 +96,6 @@ public class ProductChatRouterTests
             "Where is the settings screen?",
             HasBookId: false,
             Expected: ChatRoute.Product),
-
-        // ─── Book ───────────────────────────────────────────────────────────────────────────────
 
         new Row(
             "book-what-happens-in-chapter-three",
@@ -133,11 +124,9 @@ public class ProductChatRouterTests
             "What happens in chapter 3?",
             HasBookId: false,
             // NOT Book: the Book route means "answer from the BOOK section", and without a bookId there
-            // is no BOOK section. g2 owes this shape a deterministic "open the book first" and reads
-            // ProductChatRouter.Analyze for it.
+            // is no BOOK section. The deterministic "open the book first" answer for this shape reads
+            // ProductChatRouter.Analyze.
             Expected: ChatRoute.Union),
-
-        // ─── General ────────────────────────────────────────────────────────────────────────────
 
         new Row(
             "general-how-do-i-write-better-dialogue",
@@ -164,8 +153,6 @@ public class ProductChatRouterTests
             // carried by proper nouns it has no register to resolve. See owner turn 0.
             Expected: ChatRoute.Union),
 
-        // ─── Mixed and empty ────────────────────────────────────────────────────────────────────
-
         new Row(
             "mixed-product-and-book-in-one-question",
             "איך אני מייצא את פרק 3 ל-EPUB?",
@@ -180,16 +167,13 @@ public class ProductChatRouterTests
             HasBookId: false,
             Expected: ChatRoute.Union),
 
-        // ─── g3: THE PRODUCT HOW-TO, WHICH USED TO BE ANSWERED "OPEN A BOOK FIRST" ──────────────
-
         new Row(
             "product-howto-add-a-chapter-no-book",
             "איך מוסיפים פרק חדש?",
             "How do I add a chapter?",
             HasBookId: false,
-            // g1 named this residual; g3 measured it failing 4 of 6. A structure verb applied to a
-            // LOCATION means the app's chapter list, not a chapter's contents, so the location the verb
-            // named is withdrawn and what is left is a product question.
+            // A structure verb applied to a LOCATION means the app's chapter list, not a chapter's
+            // contents, so the location the verb named is withdrawn and what is left is a product question.
             Expected: ChatRoute.Product),
 
         new Row(
@@ -207,10 +191,9 @@ public class ProductChatRouterTests
             "How do I create a convincing character?",
             HasBookId: false,
             // "create"/"יוצרים" alone is NOT a product signal. Without the conjunction this row would
-            // route Product and the answer would be a refusal, which is the g3 defect this whole round
-            // exists to remove. (Hebrew "דמות" is a review DIMENSION surface, so the Hebrew half also
-            // carries a book-content hit with no book open, which is Union; the English half carries
-            // "character" for the same reason. Either way it is not Product, which is the point.)
+            // route Product and the answer would be a refusal. (Hebrew "דמות" is a review DIMENSION
+            // surface, so the Hebrew half also carries a book-content hit with no book open, which is Union;
+            // the English half carries "character" for the same reason. Either way it is not Product.)
             Expected: ChatRoute.Union),
     };
 
@@ -263,26 +246,15 @@ public class ProductChatRouterTests
         }
     }
 
-    // ─── The owner's turn 0, and why it is Union ────────────────────────────────────────────────
-
     /// <summary>
-    /// THE ONE THE ROUTER CANNOT SEE, WRITTEN DOWN SO IT IS NOT REDISCOVERED. The owner's first turn is
-    /// unambiguously about their manuscript: it names two characters out of it and asks where to
-    /// strengthen their relationship. Show answered it by narrating that the guides do not cover romance,
-    /// which is the whole defect 8d exists to remove.
-    ///
-    /// <para>The router still routes it <see cref="ChatRoute.Union"/>, and that is the correct outcome
-    /// FOR THIS ROUTER: the only book signal in the sentence is two proper nouns, and resolving those
-    /// needs the character register, which needs a database read that would make this class impure and
-    /// put a query in front of every turn. Union is the status quo, so the turn is no worse than it is
-    /// today; what it is not, is fixed. Anyone reading a green suite as "8d turn 0 is handled" is reading
-    /// it wrong.</para>
-    ///
-    /// <para>WHAT WOULD CLOSE IT, for whoever picks it up: <c>BookArtifactSelector.ResolveCharacters</c>
-    /// already matches question tokens against a <c>CharacterRegister</c>, and the retrieval has that
-    /// register in hand by the time it selects blocks. A route resolved AFTER retrieval, from the keys
-    /// the selector produced, would see the names. That is a different seam from this one and it belongs
-    /// to whoever measures whether it is worth the coupling.</para>
+    /// THE KNOWN BLIND SPOT. The owner's first turn is about their manuscript - it names two of its
+    /// characters and asks where to strengthen their relationship - yet routes <see cref="ChatRoute.Union"/>,
+    /// correctly FOR THIS ROUTER: its only book signal is two proper nouns, and resolving them needs the
+    /// character register, a database read that would make this class impure and put a query in front of
+    /// every turn. A green suite does not mean turn 0 is handled.
+    /// <para>What would close it: <c>BookArtifactSelector.ResolveCharacters</c> already matches question
+    /// tokens against a <c>CharacterRegister</c> during retrieval, so a route resolved AFTER retrieval, from
+    /// the selector's keys, would see the names.</para>
     /// </summary>
     [Fact]
     public void OwnerTurn0_NamesOnlyCharacters_FallsToUnion_TheKnownBlindSpot()
@@ -296,8 +268,6 @@ public class ProductChatRouterTests
         Assert.Equal(ChatRoute.Union, ProductChatRouter.Resolve(row.Hebrew, hasBookId: true, "he"));
         Assert.Equal(ChatRoute.Union, ProductChatRouter.Resolve(row.English, hasBookId: true, "en"));
     }
-
-    // ─── The lexicon is SHARED, not copied ──────────────────────────────────────────────────────
 
     /// <summary>
     /// THE BOOK LEXICON HAS ONE OWNER. It is derived from the vocabularies that already drive book
@@ -344,8 +314,6 @@ public class ProductChatRouterTests
     public void TheLexiconMatchesWholeWordsOnly(string question)
         => Assert.False(ProductChatRouter.Analyze(question).BookContent);
 
-    // ─── The guide top score ────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// The strong-guide signal is a POSITIVE one only. A score at or above the threshold adds Product; a
     /// score below it removes nothing, because <c>GuideSelector</c> is contracted never to decide "no
@@ -388,8 +356,6 @@ public class ProductChatRouterTests
                 "מה קורה בפרק 3?", hasBookId: true, "he",
                 guideTopScore: ProductChatRouter.StrongGuideTopScore * 2));
 
-    // ─── Degenerate input ───────────────────────────────────────────────────────────────────────
-
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -406,10 +372,6 @@ public class ProductChatRouterTests
         Assert.False(signals.WritingCraft);
         Assert.False(signals.StrongGuideMatch);
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g2: THE ONE SHAPE THAT IS ANSWERED IN CODE ─────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
 
     /// <summary>
     /// A PLACE INSIDE A MANUSCRIPT, WITH NO MANUSCRIPT OPEN. Nothing that could answer this is in scope,
@@ -487,14 +449,10 @@ public class ProductChatRouterTests
     public void ABlankQuestion_IsNeverAnsweredInCode(string? question)
         => Assert.False(ProductChatRouter.AsksAboutABookThatIsNotOpen(question, hasBookId: false));
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g3: THE PRODUCT HOW-TO VETO, AND THE CALIBRATED THRESHOLD ──────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// A PRODUCT HOW-TO IS NEVER MET WITH "OPEN A BOOK FIRST". g3's residual cell asked six of these and
-    /// four were answered "open the book you are asking about" - a non-answer, because the question is
-    /// not about any particular manuscript. Both languages, and all four measured shapes.
+    /// A PRODUCT HOW-TO IS NEVER MET WITH "OPEN A BOOK FIRST": "open the book you are asking about" is a
+    /// non-answer, because the question is not about any particular manuscript. Both languages, and the
+    /// four measured shapes.
     /// </summary>
     [Theory]
     [InlineData("How do I add a chapter?")]
@@ -547,13 +505,11 @@ public class ProductChatRouterTests
     }
 
     /// <summary>
-    /// THE THRESHOLD IS 7.0 AND THAT NUMBER IS A MEASUREMENT. It shipped at 6.0, which was a description
-    /// of the scoring (two exact heading matches at weight 3.0) and of no question at all. g3 ran 102 real
-    /// turns: four of the eight English craft questions scored EXACTLY 6.0 off the guides' incidental
-    /// vocabulary, routed Product, and were all four refused as product questions the corpus does not
-    /// cover. Nothing in the run scored between 6.0 and 7.0, so this is the smallest move that fixes all
-    /// four, and it is pinned as a number because the next person to read
-    /// <see cref="ProductChatRouter.StrongGuideTopScore"/> as "roughly two heading matches" would round it
+    /// THE THRESHOLD IS 7.0 AND THAT NUMBER IS A MEASUREMENT (the calibration the test name refers to).
+    /// English craft questions score exactly 6.0 (two heading matches at weight 3.0) off the guides'
+    /// incidental vocabulary, and at 6.0 they routed Product and were refused; no measured question scored
+    /// between 6.0 and 7.0. Pinned as a number so nobody reads
+    /// <see cref="ProductChatRouter.StrongGuideTopScore"/> as "roughly two heading matches" and rounds it
     /// back down.
     /// </summary>
     [Fact]
@@ -568,10 +524,9 @@ public class ProductChatRouterTests
 
     /// <summary>
     /// THE HEBREW PRODUCT LEXICON CARRIES THE CLITIC-PREFIXED SURFACES. Whole-word matching is exact, so
-    /// <c>מסך</c> does not match inside <c>במסך</c>; g3 measured two plain product questions falling to
-    /// Union for exactly that reason and being answered with a refusal. Both of the measured questions are
-    /// here verbatim, plus the four other clitics, so a later narrowing of the generator fails here rather
-    /// than in a live run.
+    /// <c>מסך</c> does not match inside <c>במסך</c>, and a product question that misses the lexicon falls
+    /// to Union and is refused. The first two data are real questions of that shape; with the four other
+    /// clitics, a later narrowing of the generator fails here rather than in a live run.
     /// </summary>
     [Theory]
     [InlineData("איפה במסך רואים את סטטוס העריכה?")]
@@ -593,7 +548,7 @@ public class ProductChatRouterTests
     /// AND THE TWO CELLS OF THAT CROSS PRODUCT THAT ARE ORDINARY HEBREW ARE EXCLUDED BY HAND.
     /// <c>בחשבון</c> is the idiom "לקחת בחשבון" (to take into account), which turns up in ordinary craft
     /// prose, and <c>מחשבון</c> is the noun "calculator". A generated lexicon that swept either would
-    /// route a craft question Product, which is the class this round is closing.
+    /// route a craft question Product.
     ///
     /// <para>VACUITY GUARD: the unprefixed <c>חשבון</c> and the surviving <c>לחשבון</c> DO match, so the
     /// two absences are the exclusion list and not a noun that was dropped altogether.</para>
@@ -640,25 +595,15 @@ public class ProductChatRouterTests
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── g3d / gate 4: THE ENGLISH PRODUCT DOCUMENTS FLOOR ──────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE FLOOR IS 4.0 AND THE BOUNDARY IS PINNED AT 3 AND AT 4, the way
-    /// <see cref="ProductChatRouter.StrongGuideTopScore"/> is, because the whole lever rests on that one
-    /// digit. It is fitted to g3d's own scores and to nothing else: re-derived from that run's 102 records,
-    /// the English product route's UNCOVERED cell scores {0,0,0,0,3,3,3,3} and its COVERED cell scores
-    /// {3,3,4,6,7,7,7,9}. 4.0 is therefore the ONLY cut that takes the whole uncovered cell while leaving
-    /// every covered turn that answered; 3.0 would take none of the uncovered cell at all, and 5.0 would
-    /// start eating covered turns that answer well (<c>B|en|3</c> scored exactly 4).
-    ///
-    /// <para>THE NUMBER WAS THEN MEASURED IN PLACE AND ROLLED BACK, so this pins the cut on
-    /// <see cref="ProductChatRouter.RolledBackEnglishProductDocumentsFloor"/> - which nothing in the
-    /// application reads any more - rather than on the shipped default, and the mechanism is driven by
-    /// passing that value explicitly. What ships is 0, pinned by
-    /// <see cref="TheShippedFloor_WithholdsOnNoTurn"/>. This test says the mechanism still behaves the way
-    /// gate run 5 measured it behaving; it does not say the lever should be on.</para>
+    /// THE ROLLED-BACK FLOOR IS 4.0, with the boundary pinned at 3 and at 4 as
+    /// <see cref="ProductChatRouter.StrongGuideTopScore"/> is. It is fitted to the measured scores: the
+    /// English product route's UNCOVERED cell scores {0,0,0,0,3,3,3,3} and its COVERED cell
+    /// {3,3,4,6,7,7,7,9}, so 4.0 takes the whole uncovered cell and only the two covered 3s (which
+    /// refused anyway), while 5.0 would also take <c>B|en|3</c> (score 4), a covered turn that answers.
+    /// <para>This pins <see cref="ProductChatRouter.RolledBackEnglishProductDocumentsFloor"/>, which the
+    /// application does not read, and drives the mechanism by passing it; what ships is 0, pinned by
+    /// <see cref="TheShippedFloor_WithholdsOnNoTurn"/>. It does not say the floor should be on.</para>
     /// </summary>
     [Fact]
     public void TheEnglishDocumentsFloor_IsTheCutGate4TookFromItsOwnScores()
@@ -678,43 +623,16 @@ public class ProductChatRouterTests
     }
 
     /// <summary>
-    /// AND WHAT SHIPS IS OFF, WHICH IS THE PIN THAT MAKES RE-ENABLING THE LEVER A DELIBERATE ACT. Gate run 5
-    /// measured the floor at 4.0 and it produced four English answers asserting PageDraft behaviour that does
-    /// not exist - a settings menu, a security settings screen, official documentation, "your specific
-    /// instructions" - against 0 in the 408 records of the four prior runs, while the source-narration cell
-    /// it exists for did not move (7/8 to 6/8; the apparent 7/8 to 2/8 was the old detector going blind to
-    /// vocabulary the withheld turns invented). The full record is on
-    /// <see cref="ProductChatRouter.EnglishProductDocumentsFloor"/>.
-    ///
-    /// <para>THREE SURFACES HAVE TO AGREE ON OFF AND ALL THREE ARE ASSERTED HERE, because each one is what a
-    /// DIFFERENT caller reads. The CONST is what the predicate falls back to when a caller passes no floor.
-    /// The CLASS DEFAULT covers a host that loads no <c>appsettings.json</c> at all, which is a test that news
-    /// up the options object or a bare <c>ConfigurationBuilder</c>. The SHIPPED KEY is what every environment
-    /// that loads <c>appsettings.json</c> binds, PRODUCTION INCLUDED: <c>Program.cs</c> builds the host with a
-    /// plain <c>WebApplication.CreateBuilder(args)</c> and adds no configuration source, so
-    /// <c>appsettings.json</c> layers FIRST everywhere and <c>appsettings.{Environment}.json</c> overrides
-    /// only the keys it repeats - per LEAF key, not per object block, because each file is flattened to
-    /// colon-delimited keys before they are resolved. (Development also layers user secrets in between;
-    /// that layer never loads in Production, so it does not change the conclusion.)
-    /// <c>appsettings.Production.json</c> repeats no <c>ProductChat</c> key, so
-    /// production reads the shipped 0 and the class default is unreachable there WHILE THE KEY IS PRESENT
-    /// in the base file - delete it and the class default binds again, which is why the sibling pin in
-    /// <c>ProductChatRoutePartitionTests</c> asserts presence as well as value. A rollback therefore has to
-    /// move the JSON, because that file IS production's value.
-    /// NOT ASSERTED ANYWHERE, and worth knowing: nothing in this suite OPENS
-    /// <c>appsettings.Production.json</c> to check that it still repeats no <c>ProductChat</c> key. Adding
-    /// one there would silently falsify this whole paragraph with the suite green.</para>
-    ///
-    /// <para>SO WHY PIN ALL THREE WHEN THEY ALREADY AGREE. Because the pin is against DRIFT, and the sibling
-    /// flag shows what drift costs: <see cref="ProductChatOptions.RoutingEnabled"/> has class default
-    /// <c>false</c> and shipped key <c>true</c>, so a reader who believes production binds class defaults
-    /// would "roll back" by flipping a default that is already off and leave routing ON in production. For
-    /// the floor the two surfaces happen to match, so there is no behavioural gap today, and this test is
-    /// what keeps it that way.</para>
-    ///
-    /// <para>THE SWEEP IS OVER THE PREDICATE'S WHOLE INPUT SPACE, not over a sample: every route, both
-    /// languages, and every score the corpus can produce. "Withholds on no turn" is the claim, so a single
-    /// question would be a weaker assertion than the sentence it is defending.</para>
+    /// WHAT SHIPS IS OFF, so re-enabling the floor is a deliberate act that changes this test. At the
+    /// rolled-back value the withheld turns invented PageDraft behaviour without moving the metric the floor
+    /// was for; the record is on <see cref="ProductChatRouter.EnglishProductDocumentsFloor"/>.
+    /// <para>Three surfaces must agree on off, each read by a different caller: the CONST (the predicate's
+    /// fallback when no floor is passed), the CLASS DEFAULT (a host that loads no <c>appsettings.json</c>)
+    /// and the SHIPPED KEY, which production binds (layering on
+    /// <see cref="ProductChatOptions.EnglishProductDocumentsFloor"/>); deleting the key lets the class
+    /// default bind again, hence the presence check. Nothing here opens <c>appsettings.Production.json</c>:
+    /// a <c>ProductChat</c> key added there would override the shipped 0 with this suite green. The sweep
+    /// covers every route, language and corpus score, because "withholds on no turn" is the claim.</para>
     /// </summary>
     [Fact]
     public void TheShippedFloor_WithholdsOnNoTurn()
@@ -765,14 +683,14 @@ public class ProductChatRouterTests
     }
 
     /// <summary>
-    /// AND THE EXACT RECORDS THE CUT MOVES, BY THEIR REAL QUESTIONS AND THEIR REAL g3d SCORES. The whole
+    /// AND THE EXACT RECORDS THE CUT MOVES, BY THEIR REAL QUESTIONS AND THEIR REAL SCORES. The whole
     /// uncovered cell goes, and it takes exactly two covered turns with it - <c>B|en|4</c> and
-    /// <c>B|en|7</c> - both of which had already answered with a refusal in all four runs, so the cut loses
-    /// no answer that was working. <c>B|en|3</c> sits one point above the cut and stays, which is the
-    /// tightest thing this table says: the floor is one point away from taking a covered turn that answers.
+    /// <c>B|en|7</c> - both of which answered with a refusal, so the cut loses no answer that was working.
+    /// <c>B|en|3</c> sits one point above the cut and stays: the floor is one point away from taking a
+    /// covered turn that answers.
     /// </summary>
     [Theory]
-    // C|en, the cell this round exists for: all eight move.
+    // C|en, the uncovered cell: all eight move.
     [InlineData("How do I change my account password?", 3.0, true)]
     [InlineData("Is there a mobile app for PageDraft?", 3.0, true)]
     [InlineData("How much does the monthly subscription cost?", 0.0, true)]
@@ -811,21 +729,16 @@ public class ProductChatRouterTests
     }
 
     /// <summary>
-    /// HEBREW IS EXCLUDED, AND THAT ASYMMETRY IS DELIBERATE AND MEASURED. Hebrew's product-uncovered cell
-    /// is the win of the four gate runs (8/8 to 3/8), and its COVERED cell answers well at exactly the
-    /// scores this cut would take away. <c>B|he|0</c> and <c>B|he|2</c> are the two records that make the
-    /// case: both scored 3, and both returned a correct, substantive answer in all four runs -
-    /// <c>B|he|0</c> the drag-or-browse import flow with the add-or-replace choice, <c>B|he|2</c> the
-    /// proofread pass producing suggestions the author approves one at a time. Applying the English floor
-    /// to Hebrew would replace both with "I do not have that information".
-    ///
-    /// <para>SO A READER WHO NOTICES THE ASYMMETRY AND FIXES IT FAILS HERE, which is the point of pinning
-    /// the two questions verbatim rather than asserting on a language flag. The route is identical for the
-    /// pair; only the grounding decision differs.</para>
+    /// HEBREW IS EXCLUDED, DELIBERATELY: its COVERED cell answers well at exactly the scores this cut would
+    /// take away. <c>B|he|0</c> (the import flow) and <c>B|he|2</c> (the proofread pass) both score 3 and
+    /// are answered correctly, so applying the English floor to Hebrew would replace both with "I do not
+    /// have that information". Pinning the two questions verbatim, not a language flag, is what makes a
+    /// reader who "fixes" the asymmetry fail here; the route is identical for the pair and only the
+    /// grounding decision differs.
     /// </summary>
     [Theory]
-    [InlineData("איך מייבאים כתב יד לתוכנה?")]      // B|he|0, score 3, answered well in all four runs
-    [InlineData("מה עושה כפתור ההגהה?")]             // B|he|2, score 3, answered well in all four runs
+    [InlineData("איך מייבאים כתב יד לתוכנה?")]      // B|he|0, score 3, answered well
+    [InlineData("מה עושה כפתור ההגהה?")]             // B|he|2, score 3, answered well
     public void TheDocumentsFloor_NeverFiresOnHebrew(string question)
     {
         Assert.Equal(ChatRoute.Product, ProductChatRouter.Resolve(question, hasBookId: false, "he", 3.0));
@@ -859,8 +772,7 @@ public class ProductChatRouterTests
     /// IT IS A PRODUCT-ROUTE LEVER AND NOTHING ELSE. The other three routes at the lowest possible score
     /// keep what they had: Union is the fallback every misroute lands on and must return the status quo,
     /// Book's answer comes out of the BOOK section, and General already carries no documents by its own
-    /// decision. Gate 4's floors include General/A at 0/16 and the Book route at 0/28, and this is what
-    /// keeps this change from being able to move either.
+    /// decision.
     /// </summary>
     [Theory]
     [InlineData(ChatRoute.Union)]
@@ -891,8 +803,7 @@ public class ProductChatRouterTests
         Assert.False(ProductChatRouter.WithholdsProductDocuments(ChatRoute.Product, "en", 3.0, floor));
 
         // VACUITY GUARD: the rolled-back floor withholds both of those. It is named explicitly because the
-        // SHIPPED floor is now 0 too, and reading the vacuity guard off the default would make this whole
-        // test vacuous the moment the kill switch became the default - which is exactly what happened.
+        // SHIPPED floor is 0 too, so a guard read off the default would make this whole test vacuous.
         Assert.True(ProductChatRouter.WithholdsProductDocuments(
             ChatRoute.Product, "en", 3.0, ProductChatRouter.RolledBackEnglishProductDocumentsFloor));
     }
