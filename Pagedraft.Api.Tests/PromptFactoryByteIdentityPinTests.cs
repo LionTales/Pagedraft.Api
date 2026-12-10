@@ -199,7 +199,7 @@ public class PromptFactoryByteIdentityPinTests
         // 1160 chars against 1139, which is exactly that template's 21 line breaks.
         //
         // This follows the convention BookContextAssemblerTests already set for the same hazard (see the comment
-        // on BriefJson there, which records the same green-locally/red-in-CI failure in a token budget). Pinning
+        // on BriefJson there: a CRLF checkout and the LF CI runner give its token budgets different bytes). Pinning
         // the endings makes a row mean the same thing on every machine, whatever anyone's core.autocrlf is.
         //
         // THE COMPOSED PROMPTS ARE MIXED, which is why normalizing beats picking CRLF. Re-stamping this manifest

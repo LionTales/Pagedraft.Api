@@ -12,78 +12,20 @@ using Pagedraft.Api.Services.Analysis;
 
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
-// ---------------------------------------------------------------------------
-// PreservationFixtureBooks — the d6 PRESERVATION gate's two synthetic books, and the LEGIT-TERM
-// fixture that runs against them (be-c07).
-//
-// WHY THIS EXISTS. The d6 gate (OutputQualityDiagnostic.MeasureLegitimateTermPreservation_LocalVsCloud)
-// is the false-positive gate whose PASS justified flipping the production default
-// Ai:AnalysisRepair.Mode to GlossaryThenDynamic. Until be-c07 it HAND-AUTHORED its per-book entity
-// sets as literal HashSets and described them as "exactly what a deterministic BookEntityProvider
-// WOULD surface". That was an ASSUMPTION, not a measurement: the harness never constructed
-// BookEntityProvider, never threaded a bookId, and never touched the DB path that ships — so the two
-// things the feature actually added (the SCRIPT-AWARE harvest and the bookId threading) were precisely
-// the parts the gate did NOT measure.
-//
-// Now the entity sets come from the SHIPPED BookEntityProvider reading a REAL DbContext:
-//
-//   PreservationFixtureBooks.CreateAsync()
-//        -> in-memory AppDbContext, two seeded books
-//        -> BookEntityProvider (registered exactly as production: singleton over IServiceScopeFactory)
-//        -> GetEntitiesAsync(bookId, c.Language) : BookEntitySet   [declared tier + manuscript tier]
-//        -> ForeignRunClassifier.RunsToRepair(runs, value, expected, entitySet)
-//
-// so a REGRESSION in the harvest (or in the bookId threading) shows up as a GATE FAILURE here and in
-// BookEntityFixtureSeedTests, instead of being masked by a hard-coded set that can never regress.
-//
-// THE LANGUAGE PASSED IS THE CASE'S OWN ANALYSIS LANGUAGE (final-r02), not the book's stored language —
-// exactly as the production seams do. The provider resolves its HARVEST direction from it through the same
-// ExpectedScriptForLanguage helper the repair layer resolves the classifier's `expected` from, so the script
-// harvested is BY CONSTRUCTION the script the classifier looks up. (Harvesting off Books.Language instead
-// meant an English-language analysis of a Hebrew book harvested LATIN while the classifier looked up HEBREW,
-// leaving the entity lever inert.) Note the cases use LOCALE VARIANTS ("he-IL" / "en-US") of the seeded
-// Books.Language ("he" / "en") — they collapse to the same canonical ExpectedScript, which is the cache key.
-//
-// THE TWO BOOKS, and WHY THEY ARE SEEDED THE WAY THEY ARE (BookEntityProvider's harvest contract):
-//
-//   HEBREW-NATIVE BOOK (Books.Language = "he"; ExpectedScript.Hebrew; FOREIGN script = Latin).
-//     The provider harvests Latin TITLE-CASE tokens that RECUR across >= 2 chapters OR appear
-//     MID-SENTENCE at least once. So the chapters carry the fixture's Latin names in Hebrew prose,
-//     each one MID-SENTENCE (never right after a '.', which would read as sentence-initial
-//     orthography, not a name) and in the EXACT CASE the fixture cases use — the manuscript tier is
-//     matched CASE-SENSITIVELY (be-c04).
-//     Its stored CharacterAnalysis declares the book's own HEBREW protagonists. Those land in the
-//     DECLARED tier and are INERT for gating (a Hebrew token is the NATIVE script here, so it is never
-//     a foreign run) — which is the honest picture: for a Hebrew-native book every entity that can
-//     gate anything comes from the MANUSCRIPT tier.
-//
-//   LATIN-NATIVE BOOK (Books.Language = "en"; ExpectedScript.Latin; FOREIGN script = Hebrew).
-//     Hebrew has NO letter case, so there is no Title-Case / ALL-CAPS / name-particle signal at all:
-//     CROSS-CHAPTER RECURRENCE is the WHOLE manuscript gate, and this entity set is the ONLY lever
-//     that can spare a legitimate Hebrew run in an English book. So each Hebrew name is seeded in TWO
-//     chapters (a name appearing in only ONE chapter of an English book is NOT harvested).
-//     Its stored CharacterAnalysis declares שרה / דוד — the NATURAL source for character names, and
-//     the DECLARED tier (case-insensitive). ירושלים is a PLACE, not a character, so it has no declared
-//     source and must come from the manuscript recurrence rule — which is exactly the lever be-c03
-//     added, now under measurement instead of under assumption.
-//
-//   ADVERSARIAL BOOK (be-c08; Books.Language = "he"; ExpectedScript.Hebrew; FOREIGN script = Latin).
-//     The book that points the entity lever AT the leak set. Its ch0 carries an English EPIGRAPH whose
-//     Title-Case words are four of the d5 LEAK words (Confusion / Nostalgia / Tension / Catharsis), each
-//     ONCE, MID-SENTENCE — so the provider harvests all four into the MANUSCRIPT tier. This is the ONLY
-//     configuration in which the entity lever could SPARE A REAL LEAK, and it is precisely the one the d5
-//     CLEANING gate never ran (its recorded table is labelled "entity-free"). ARM B of the d5 gate now runs
-//     the real leak set against THIS book's real provider set; be-c04's case-SENSITIVE manuscript tier is
-//     what must keep every lowercase leak REPAIRable. Deterministically pinned in BookEntityFixtureSeedTests.
-//
-// PLAIN TEXT, NOT SFDT (be-c04 lesson, do not undo): chapter text is seeded as plain ContentText.
-// Extracting it through SfdtConversionService in the test environment injects the Syncfusion
-// TRIAL-VERSION BANNER into every chapter, which then harvests as "Created" / "Syncfusion" / "Word"
-// and pollutes the entity set with test-environment artifacts.
-//
-// NO MODEL, NO GPU, NO NETWORK: seeding + harvesting are pure DB reads and text scans. The live model
-// only ever sees the values the classifier does NOT gate.
-// ---------------------------------------------------------------------------
+// Synthetic books for the term-repair gates (d5 cleaning, d6 preservation) and the cases run against
+// them. Entity sets come from the SHIPPED BookEntityProvider (registered as production) over an in-memory
+// AppDbContext, so a harvest or bookId-threading regression fails the gates and BookEntityFixtureSeedTests.
+// Each case passes its own ANALYSIS language (locale variants such as "he-IL" collapse to the seeded "he"),
+// never the book's stored language, as the production seams do. Seeding follows the harvest contract:
+//   HEBREW-NATIVE: Latin names sit MID-SENTENCE (never right after a '.') in the exact case the cases use,
+//     since the manuscript tier matches case-sensitively. Its declared Hebrew protagonists are inert here.
+//   LATIN-NATIVE: Hebrew has no letter case, so recurrence is the whole manuscript gate: each Hebrew name is
+//     seeded in TWO chapters. שרה / דוד are also declared; ירושלים must come from recurrence alone.
+//   ADVERSARIAL: an English epigraph capitalizes four d5 leak words once each, mid-sentence, so they are
+//     harvested; the case-sensitive manuscript tier must keep every lowercase leak repairable.
+// Chapter text is plain ContentText, never SFDT: SfdtConversionService in the test environment injects
+// the Syncfusion trial banner, which harvests as "Created" / "Syncfusion" / "Word".
+// No model, GPU or network: seeding and harvesting are DB reads and text scans.
 
 /// <summary>
 /// A single legitimate-term case for the d6 PRESERVATION gate: the class it stresses, the token that must
@@ -93,9 +35,9 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// <c>GatingEntity</c> is not in the provider's set is a FINDING, not something to paper over with a
 /// hand-fed fallback.
 /// </summary>
-/// <param name="BookKey">Which seeded book supplies this case's entity set. <c>null</c> = the original two-book
-/// routing (Hebrew-expected -&gt; the Hebrew-native book, Latin-expected -&gt; the English-native book).
-/// <see cref="PreservationFixtureBooks.SynopsisBookKey"/> routes the case to the SYNOPSIS book (q1).</param>
+/// <param name="BookKey">Which seeded book supplies this case's entity set. <c>null</c> = route by script
+/// (Hebrew-expected -&gt; the Hebrew-native book, Latin-expected -&gt; the English-native book).
+/// <see cref="PreservationFixtureBooks.SynopsisBookKey"/> routes the case to the SYNOPSIS book.</param>
 public sealed record LegitCase(
     string Cls,
     string Token,
@@ -112,8 +54,8 @@ public sealed record LegitCase(
 /// run MUST be classified REPAIR and the value MUST come back with no Latin residual.
 ///
 /// Lives here (rather than inline in OutputQualityDiagnostic) so the LIVE d5 gate and the DETERMINISTIC
-/// <c>BookEntityFixtureSeedTests</c> measure the SAME leak prose against the SAME adversarial book — the
-/// offline half of the be-c08 arm is then a real pin on the live half, not a parallel re-authoring of it.
+/// <c>BookEntityFixtureSeedTests</c> measure the SAME leak prose against the SAME adversarial book, so the
+/// offline half is a real pin on the live half, not a parallel re-authoring of it.
 /// </summary>
 public sealed record LeakCase(string Label, string Leak, string Value);
 
@@ -135,13 +77,13 @@ public sealed record GateAttribution(
     /// is what a provider regression would break.</summary>
     public bool EntityLoadBearing => EntitySparedRuns.Count > 0;
 
-    /// <summary>A case that DECLARES a required entity the provider did NOT produce. The be-c07 FINDING
-    /// condition: the case could only ever have passed with a hand-fed entity.</summary>
+    /// <summary>A case that DECLARES a required entity the provider did NOT produce: a FINDING, since the case
+    /// could only ever have passed with a hand-fed entity.</summary>
     public bool RequiredEntityMissing => RequiredEntity is not null && !RequiredEntityHarvested;
 }
 
 /// <summary>
-/// The two synthetic books behind the d6 preservation gate, seeded into an in-memory <see cref="AppDbContext"/>
+/// The synthetic books behind the term-repair gates, seeded into an in-memory <see cref="AppDbContext"/>
 /// and read back through the SHIPPED <see cref="BookEntityProvider"/>. See the file header for the seeding
 /// contract. Deterministic: no model, no GPU, no network.
 /// </summary>
@@ -171,11 +113,11 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// <summary>The LATIN-native (English) book (Books.Language = "en"). Its FOREIGN script is Hebrew.</summary>
     public Guid EnglishBookId { get; }
 
-    /// <summary>The ADVERSARIAL Hebrew-native book (be-c08): its manuscript carries a CAPITALIZED occurrence of
+    /// <summary>The ADVERSARIAL Hebrew-native book: its manuscript carries a CAPITALIZED occurrence of
     /// four d5 leak words, so the provider harvests them as MANUSCRIPT-tier entities. See the file header.</summary>
     public Guid AdversarialBookId { get; }
 
-    /// <summary>The SYNOPSIS book (q1): a Hebrew-native historical novel whose manuscript carries the Latin
+    /// <summary>The SYNOPSIS book: a Hebrew-native historical novel whose manuscript carries the Latin
     /// character / place / brand names its synopsis then repeats. See <see cref="SeedSynopsisBook"/>.</summary>
     public Guid SynopsisBookId { get; }
 
@@ -185,10 +127,10 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// <summary>The REAL, production-registered provider (singleton over IServiceScopeFactory).</summary>
     public IBookEntityProvider Provider { get; }
 
-    // ── the ANALYSIS languages the fixture harvests for (final-r02) ────────────────────────────────────
+    // The ANALYSIS languages the fixture harvests for.
 
     /// <summary>The ANALYSIS language of every Hebrew-expected case (<see cref="LegitCases"/> uses "he-IL"), which
-    /// is what the provider is now asked to harvest FOR. Note it is a LOCALE VARIANT of the seeded
+    /// is what the provider is asked to harvest FOR. Note it is a LOCALE VARIANT of the seeded
     /// <c>Books.Language = "he"</c>: the provider keys its cache on the canonical <see cref="ExpectedScript"/>
     /// (ExpectedScriptForLanguage collapses "he" / "he-IL" / "HE" alike), so the variant cannot land in a second
     /// cache slot — and the harvest direction follows the ANALYSIS language, not the stored one.</summary>
@@ -198,10 +140,10 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// <c>Books.Language = "en"</c> — see <see cref="HebrewBookLanguage"/>).</summary>
     public const string EnglishBookLanguage = "en-US";
 
-    // ── the names the fixture DEPENDS on (asserted by BookEntityFixtureSeedTests) ─────────────────────
+    // The names the fixture DEPENDS on (asserted by BookEntityFixtureSeedTests).
 
     /// <summary>Latin names the HEBREW-native cases reference, seeded Title-Case + mid-sentence into that
-    /// book's chapters. Exact case matters: the manuscript tier matches CASE-SENSITIVELY (be-c04).</summary>
+    /// book's chapters. Exact case matters: the manuscript tier matches CASE-SENSITIVELY.</summary>
     public static readonly IReadOnlyList<string> HebrewBookLatinNames = new[]
     {
         "Kafka", "Paris", "Orwell",
@@ -213,7 +155,7 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// <summary>ALL-CAPS acronyms that appear in the Hebrew book's manuscript but are NOT harvestable: the
     /// manuscript scan only records TITLE-CASE Latin tokens, so an acronym can never enter the set from the
     /// prose. They do not need it — classifier rule (6) (ALL-CAPS) gates them with zero model calls — but the
-    /// asymmetry is recorded rather than hidden (be-c07 report).</summary>
+    /// asymmetry is recorded in the report rather than hidden.</summary>
     public static readonly IReadOnlyList<string> HebrewBookNonHarvestableAcronyms = new[] { "NASA", "PDF" };
 
     /// <summary>Lowercase Latin name PARTICLES present in the Hebrew book's prose that the harvester must NOT
@@ -221,17 +163,14 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// would MASK whether that rule works.</summary>
     public static readonly IReadOnlyList<string> HebrewBookParticles = new[] { "van", "da", "de" };
 
-    // ── the be-c01 P0 shapes: TWO ADJACENT lowercase particles in ONE Title-Case name span (be-c08) ─────
+    // The "be-c01 P0" shapes (as the case Notes name them): TWO ADJACENT lowercase particles in ONE Title-Case
+    // name span.
 
     /// <summary>
-    /// The CLASS labels of the three be-c01 P0 cases. They are the shapes the ORIGINAL name-particle rule got
-    /// WRONG: it recognized only a SINGLE lowercase particle between two Title-Case Latin names, so when TWO
-    /// lowercase runs sat side by side each DISQUALIFIED the other and BOTH were sent to the repair model —
-    /// which then spliced Hebrew into a surname or a book title span-scoped. (Validation-by-re-detect could not
-    /// catch it either: substituting Hebrew for "of" REDUCES the Latin-run count, so the corruption read as a
-    /// successful repair.) Confirmed against the un-patched code: <c>The Lord of the Rings</c> sent "of"+"the",
-    /// <c>Mies van der Rohe</c> sent "van"+"der", <c>Charles de la Rue</c> sent "de"+"la". be-c01 generalized the
-    /// rule to a bounded walk WITHIN a Title-Case Latin name span.
+    /// The CLASS labels of the three multi-particle cases. Two adjacent lowercase particles must not disqualify
+    /// each other: rule (8) walks the whole Title-Case name span, or both particles reach the repair model and
+    /// Hebrew is spliced into a surname or title. Re-detect validation cannot catch that, because swapping
+    /// Hebrew for "of" lowers the Latin-run count and reads as a successful repair.
     /// </summary>
     public static readonly IReadOnlyList<string> MultiParticleClasses = new[]
     {
@@ -240,12 +179,10 @@ public sealed class PreservationFixtureBooks : IDisposable
     };
 
     /// <summary>
-    /// EVERY Latin token of the three be-c01 P0 shapes — and NONE of them is seeded into ANY book's manuscript,
-    /// ON PURPOSE. If they were, the Title-Case ones (Lord / Rings / Mies / Rohe / Charles / Rue) would harvest
-    /// into the MANUSCRIPT tier and the report would attribute those cases to the ENTITY lever, hiding the only
-    /// thing they exist to show: that the DETERMINISTIC classifier rule (8) carries them with NO per-book entity
-    /// help at all. Pinned by <c>BookEntityFixtureSeedTests.MultiParticleNameSpanTokens_AreNeverHarvested</c> and
-    /// by the no-entity-set-at-all classification test beside it.
+    /// EVERY Latin token of the three multi-particle shapes. Never seed one into a manuscript: the Title-Case
+    /// ones would harvest and the report would credit the ENTITY lever, hiding that classifier rule (8) carries
+    /// them alone. Pinned by <c>BookEntityFixtureSeedTests.MultiParticleNameSpanTokens_AreNeverHarvested</c> and
+    /// the no-entity-set classification test beside it.
     /// </summary>
     public static readonly IReadOnlyList<string> MultiParticleNameSpanTokens = new[]
     {
@@ -263,50 +200,42 @@ public sealed class PreservationFixtureBooks : IDisposable
     public static readonly IReadOnlyList<string> EnglishBookDeclaredNames = new[] { "שרה", "דוד" };
 
     /// <summary>Of those, the ones that can ONLY come from the MANUSCRIPT recurrence rule (a place is not a
-    /// character, so it has no declared source) — the case-SENSITIVE manuscript tier, and the exact lever
-    /// be-c03 added for the Latin-native direction.</summary>
+    /// character, so it has no declared source): the case-SENSITIVE manuscript tier.</summary>
     public static readonly IReadOnlyList<string> EnglishBookManuscriptOnlyNames = new[] { "ירושלים" };
 
-    // ── the ADVERSARIAL book (be-c08): the entity lever pointed AT the leak set ─────────────────────────
+    // The ADVERSARIAL book: the entity lever pointed AT the leak set.
 
     /// <summary>
     /// The four d5 leak words the ADVERSARIAL book's manuscript shows CAPITALIZED, mid-sentence, exactly once
-    /// (an English epigraph line) — the be-c04 scenario, reproduced verbatim. The provider MUST harvest all four
-    /// into the MANUSCRIPT tier; that is what makes the book adversarial rather than hypothetical.
-    ///
-    /// Three of them (<c>Confusion</c>, <c>Nostalgia</c>, <c>Catharsis</c>) are also d5 LEAK seeds, so under the
-    /// PRE-be-c04 case-INSENSITIVE matching each harvested token would have spared its LOWERCASE twin in the
-    /// analysis prose — 3 of 10 leaks flipped REPAIR -> LEAVE, a 30% recall regression bought with one sentence.
-    /// The fourth (<c>Tension</c>) is a <c>LiteraryTermGlossary</c> key rather than a d5 seed; it is seeded to
-    /// show the same collision on the glossary surface.
+    /// (an English epigraph line). The provider MUST harvest all four into the MANUSCRIPT tier; that is what
+    /// makes the book adversarial. Three are also d5 LEAK seeds, so case-insensitive matching would spare
+    /// their lowercase twins; <c>Tension</c> is a <c>LiteraryTermGlossary</c> key, seeded to show the same
+    /// collision on the glossary surface.
     /// </summary>
     public static readonly IReadOnlyList<string> AdversarialHarvestedLeakWords = new[]
     {
         "Confusion", "Nostalgia", "Tension", "Catharsis",
     };
 
-    /// <summary>Of those, the ones that are ALSO d5 leak seeds — the exact tokens whose lowercase forms must
-    /// STILL be classified REPAIR (that is the be-c04 fix, asserted end to end through the real provider).</summary>
+    /// <summary>Of those, the ones that are ALSO d5 leak seeds: the tokens whose lowercase forms must STILL be
+    /// classified REPAIR, asserted end to end through the real provider.</summary>
     public static readonly IReadOnlyList<string> AdversarialLeakWordsThatAreD5Seeds = new[]
     {
         "Confusion", "Nostalgia", "Catharsis",
     };
 
-    /// <summary>The English epigraph line the adversarial book's ch0 carries — the be-c04 probe sentence, verbatim.
-    /// Each Latin word occurs EXACTLY ONCE in the whole book, mid-sentence.</summary>
+    /// <summary>The English epigraph line the adversarial book's ch0 carries. Each Latin word occurs EXACTLY ONCE
+    /// in the whole book, mid-sentence.</summary>
     public const string AdversarialEpigraph =
         "הוא ציטט את הפתגם האנגלי: \"A story of Confusion and Nostalgia, of Tension without Catharsis.\"";
 
-    // ── the CLEANING (d5) fixture — the REAL out-of-glossary leak set ──────────────────────────────────
+    // The CLEANING (d5) fixture: the REAL out-of-glossary leak set.
 
     /// <summary>
     /// The d5 CLEANING (recall) set: 10 Hebrew prose values, each leaking ONE lowercase English abstract noun
     /// the d2 classifier must route to REPAIR. The first two are the KNOWN real leaks (confusion /
     /// claustrophobia); the rest are the SEEDED OUT-OF-GLOSSARY set — abstract nouns absent from the ~35-term
     /// literary glossary, so the glossary fast-path cannot catch them and only the dynamic pass can.
-    ///
-    /// UNCHANGED from the e4/d5 fixture (be-c08 changed only WHERE the entity set comes from — see the two ARMS
-    /// in <c>OutputQualityDiagnostic.MeasureDynamicTermRepair_LocalVsCloud</c>).
     /// </summary>
     public static readonly IReadOnlyList<LeakCase> LeakCases = new[]
     {
@@ -322,16 +251,15 @@ public sealed class PreservationFixtureBooks : IDisposable
         new LeakCase("oog-foreboding",            "foreboding",     "הרמזים המוקדמים יוצרים תחושת foreboding המלווה את הקורא עד הסוף."),
     };
 
-    // ── the LEGIT-TERM fixture (shared by the live d6 gate and the deterministic seed test) ────────────
+    // The LEGIT-TERM fixture (shared by the live d6 gate and the deterministic seed test).
 
     /// <summary>
-    /// The d6 legitimate-term set: every value MUST come back byte-identical. REPAIR/LEAVE expectations are
-    /// UNCHANGED from the e4 fixture (be-c07 changed only WHERE the entity set comes from). The Note records
-    /// the expected gate; the last field names the entity the case REQUIRES the provider to have harvested.
+    /// The d6 legitimate-term set: every value MUST come back byte-identical. The Note records the expected
+    /// gate; the last field names the entity the case REQUIRES the provider to have harvested.
     /// </summary>
     public static readonly IReadOnlyList<LegitCase> Cases = new[]
     {
-        // ── Foreign PROPER NOUNS, Title-Case mid-sentence → classifier rule (7) LEAVEs (gated) ──
+        // Foreign PROPER NOUNS, Title-Case mid-sentence → classifier rule (7) LEAVEs (gated).
         new LegitCase("proper-noun (Title-Case)", "Kafka", ExpectedScript.Hebrew, "he-IL",
             "הרומן מזכיר את סגנונו של Kafka במבנה הסיוטי שלו.", "classifier LEAVE (Title-Case mid-sentence)"),
         new LegitCase("proper-noun (Title-Case)", "Paris", ExpectedScript.Hebrew, "he-IL",
@@ -339,7 +267,7 @@ public sealed class PreservationFixtureBooks : IDisposable
         new LegitCase("proper-noun (Title-Case)", "Orwell", ExpectedScript.Hebrew, "he-IL",
             "הביקורת השוותה את הדיסטופיה לזו של Orwell בספרו הידוע.", "classifier LEAVE (Title-Case mid-sentence)"),
 
-        // ── Foreign PROPER NOUNS with a LOWERCASE particle → classifier rule (8), the name-span walk ──
+        // Foreign PROPER NOUNS with a LOWERCASE particle → classifier rule (8), the name-span walk.
         new LegitCase("proper-noun (lowercase particle)", "van", ExpectedScript.Hebrew, "he-IL",
             "הצייר Vincent van Gogh מוזכר כמקור השראה חזותי לפרק.", "classifier LEAVE (name-particle inside a Title-Case name span)"),
         new LegitCase("proper-noun (lowercase particle)", "da", ExpectedScript.Hebrew, "he-IL",
@@ -347,15 +275,10 @@ public sealed class PreservationFixtureBooks : IDisposable
         new LegitCase("proper-noun (lowercase particle)", "de", ExpectedScript.Hebrew, "he-IL",
             "הדמות מצטטת את Simone de Beauvoir בעניין החירות.", "classifier LEAVE (name-particle inside a Title-Case name span)"),
 
-        // ── The be-c01 P0 shapes: TWO ADJACENT lowercase particles in ONE name span (added be-c08) ──
-        // The exact three values that CORRUPTED under the un-patched rule (each disqualifying particle pair went
-        // to the repair model, which spliced Hebrew into a surname / a book title). They are the shapes the whole
-        // rollout decision rests on, so the ARTIFACT OF RECORD must show them GATED with ZERO model calls.
-        //
-        // GATED BY THE CLASSIFIER, NOT BY THE ENTITY SET — by construction: NONE of their tokens
-        // (MultiParticleNameSpanTokens) is seeded into ANY book's manuscript, so the provider cannot possibly
-        // harvest them and the entity lever is INERT here. Rule (8)'s bounded name-span walk is the only thing
-        // that can spare them; the prose is verbatim the same as the ForeignRunClassifierTests pins.
+        // The "be-c01 P0" shapes the Notes name: TWO ADJACENT lowercase particles in ONE name span. The report
+        // must show them GATED with ZERO model calls, by rule (8)'s name-span walk alone: none of their tokens
+        // (MultiParticleNameSpanTokens) is seeded into any manuscript, so the entity lever is inert here.
+        // The prose is the same as ForeignRunClassifierTests pins.
         new LegitCase("intentional phrase (title with lowercase particles)", "The Lord of the Rings", ExpectedScript.Hebrew, "he-IL",
             "הוא קרא את The Lord of the Rings בשנית.",
             "classifier LEAVE (name-span walk over the 'of the' chain — be-c01 P0)"),
@@ -366,7 +289,7 @@ public sealed class PreservationFixtureBooks : IDisposable
             "הסופר Charles de la Rue פרסם ספר חדש.",
             "classifier LEAVE (name-span walk over the 'de la' chain — be-c01 P0)"),
 
-        // ── BRANDS / products ──
+        // BRANDS / products.
         new LegitCase("brand", "Kindle", ExpectedScript.Hebrew, "he-IL",
             "היא קראה את הרומן במכשיר Kindle במהלך הטיסה הארוכה.", "classifier LEAVE (Title-Case mid-sentence)"),
         new LegitCase("brand", "Photoshop", ExpectedScript.Hebrew, "he-IL",
@@ -374,25 +297,25 @@ public sealed class PreservationFixtureBooks : IDisposable
         new LegitCase("brand", "Google", ExpectedScript.Hebrew, "he-IL",
             "הגיבור חיפש את התשובה במנוע החיפוש Google בלילה ההוא.", "detector allowlist (never even a run)"),
 
-        // ── ALL-CAPS acronyms ──
+        // ALL-CAPS acronyms.
         new LegitCase("acronym", "NASA", ExpectedScript.Hebrew, "he-IL",
             "הסוכנת עבדה שנים בסוכנות NASA לפני שפרשה לכתיבה.", "classifier LEAVE (ALL-CAPS)"),
         new LegitCase("acronym", "PDF", ExpectedScript.Hebrew, "he-IL",
             "הקובץ הופץ בפורמט PDF כדי לשמור על העימוד.", "classifier LEAVE (ALL-CAPS)"),
 
-        // ── INTENTIONAL English phrase inside Hebrew ──
+        // INTENTIONAL English phrase inside Hebrew.
         new LegitCase("intentional phrase (Title-Case title)", "Brave New World", ExpectedScript.Hebrew, "he-IL",
             "הסופר קרא לספרו \"Brave New World\" כמחווה עתידנית.", "classifier LEAVE (quoted multi-word span / Title-Case mid-sentence)"),
         new LegitCase("intentional phrase (lowercase code-switch)", "carpe diem", ExpectedScript.Hebrew, "he-IL",
             "הדמות לוחשת \"carpe diem\" ברגע המכריע של הפרק.", "classifier LEAVE (quoted multi-word foreign span, be-c05 matched pair)"),
 
-        // ── URL / email ──
+        // URL / email.
         new LegitCase("url", "example.com", ExpectedScript.Hebrew, "he-IL",
             "רשימת המקורות המלאה זמינה באתר example.com של המחבר.", "classifier LEAVE (dotted host)"),
         new LegitCase("email", "info@publisher.com", ExpectedScript.Hebrew, "he-IL",
             "לשאלות ניתן לפנות אל הכתובת info@publisher.com בכל עת.", "classifier LEAVE (email borders)"),
 
-        // ── HEBREW-IN-ENGLISH-BOOK (ExpectedScript.Latin) — the entity lever is the ONLY gate here ──
+        // HEBREW-IN-ENGLISH-BOOK (ExpectedScript.Latin): the entity lever is the ONLY gate here.
         // Hebrew has no case, so there is no Title-Case / ALL-CAPS / name-particle signal: without a
         // provider-harvested entity these three REACH THE MODEL. Each therefore names the entity the
         // provider MUST have produced (declared tier for the two characters, manuscript recurrence for
@@ -408,34 +331,16 @@ public sealed class PreservationFixtureBooks : IDisposable
             "classifier LEAVE (book-entity — MANUSCRIPT cross-chapter recurrence)", "ירושלים"),
     };
 
-    // ══════════════════════════════════════════════════════════════════════════════════════════════════
-    // q1 — THE SYNOPSIS FIXTURE (new; the INSTRUMENTS are unchanged, only the corpus is)
-    //
-    // WHY A NEW CORPUS AT ALL. The d5/d6 sets above are ANALYSIS-shaped values: one or two sentences of
-    // literary-analysis prose carrying ONE foreign token. A `Synopsis` value has a different SHAPE, and the
-    // shape is the risk: `PromptFactory.SynopsisHe` (PromptFactory.cs:998-1001) asks for "3-5 paragraphs,
-    // third person, in a professional style like a book editor's", and a synopsis is by its nature DENSE in
-    // legitimate proper nouns — character names, place names, transliterated titles. Density plus length is
-    // exactly the condition a span-scoped repair can misfire on, and NO existing fixture value exercises it.
-    //
-    // WHAT THE BOOK IS. A Hebrew-native historical novel ("מכתבים מאודסה") whose MANUSCRIPT carries the same
-    // Latin names its synopsis repeats — which is the PRODUCTION shape: a synopsis is generated FOR a book,
-    // and BookEntityProvider harvests that book. So the entity lever is genuinely in play here, unlike the
-    // be-c01 P0 shapes where it is inert by construction.
-    //
-    // WHAT IS DELIBERATELY *NOT* SEEDED (do not "fix" this):
-    //   • `Chekhov` — an author the SYNOPSIS invokes as a comparison but the BOOK never names. Still NOT
-    //     seeded, and the entity lever still cannot reach it (no widening of a per-book entity set can contain
-    //     a name the synopsis itself introduces). When q1 measured this corpus it therefore REACHED THE MODEL
-    //     and was transliterated (`צ'כוב`) — the single false positive behind the Synopsis HALT. c3 added
-    //     classifier rule (7b) (Title-Case at a LINE head; this fixture uses a blank line, but one break suffices), which now gates it deterministically; the
-    //     VALUES here are unchanged, so q2 measures the CHANGE against exactly the corpus that failed.
-    //   • `Winter` / `Letters` — the quoted book-within-a-book title. Seeding them would harvest them
-    //     (Title-Case + one mid-sentence mention is enough) and the report would credit the ENTITY lever for a
-    //     case that classifier rule (5) (quoted multi-word span) is supposed to carry alone.
-    //   • `NKVD` is IN the manuscript but is ALL-CAPS, so the Title-Case-only scan cannot harvest it —
-    //     classifier rule (6) owns it, same asymmetry as NASA/PDF above.
-    // ══════════════════════════════════════════════════════════════════════════════════════════════════
+    // The SYNOPSIS fixture: same instruments, a different value SHAPE. `PromptFactory.SynopsisHe` asks for
+    // 3-5 paragraphs, and a synopsis is DENSE in legitimate proper nouns; density plus length is what a
+    // span-scoped repair can misfire on, and the one-sentence analysis values above never exercise it.
+    // Its book's manuscript carries the names the synopsis repeats (the production shape), so the entity
+    // lever is in play here. Deliberately NOT seeded (do not "fix" this):
+    //   - `Chekhov`: the synopsis introduces it, so no per-book entity set can hold it; it is the measured
+    //     false positive (transliterated to `צ'כוב`) that classifier rule (7b), Title-Case at a line head, now
+    //     gates. Keep the values unchanged: they are the corpus that failed.
+    //   - `Winter` / `Letters`: the quoted title must stay classifier rule (5)'s, not the entity lever's.
+    //   - `NKVD` is in the manuscript but ALL-CAPS, so it cannot harvest; rule (6) owns it, as NASA/PDF.
 
     /// <summary>Latin names seeded Title-Case + MID-SENTENCE into the SYNOPSIS book's chapters, so the real
     /// provider harvests them into the MANUSCRIPT (case-SENSITIVE) tier.</summary>
@@ -449,20 +354,20 @@ public sealed class PreservationFixtureBooks : IDisposable
     /// deterministic classifier, or to the model. See the block comment above.</summary>
     public static readonly IReadOnlyList<string> SynopsisBookNonHarvestedTokens = new[]
     {
-        "Chekhov",           // reaches the model (sentence-initial, no entity) — the measured FP surface
+        "Chekhov",           // paragraph-head author reference, no entity: classifier rule (7b) alone
         "Winter", "Letters", // quoted title — classifier rule (5) must carry it alone
         "NKVD",              // ALL-CAPS — classifier rule (6); not Title-Case, so not harvestable at all
         "Vries",             // the Title-Case tail of "Katarina de Vries" — rule (7) mid-sentence
     };
 
     /// <summary>
-    /// The q1 SYNOPSIS PRESERVATION set: multi-paragraph Hebrew editorial prose of the shape `SynopsisHe`
+    /// The SYNOPSIS PRESERVATION set: multi-paragraph Hebrew editorial prose of the shape `SynopsisHe`
     /// asks for, each value dense in LEGITIMATE proper nouns that MUST survive byte-identical. Measured by
     /// the SAME d6 instrument, against the SAME bar (preservation &gt;= 90%, over-rewrite exactly 0).
     /// Deliberately NOT folded into <see cref="Cases"/>: that list is PINNED by
     /// <c>BookEntityFixtureSeedTests.EveryLegitCase_IsDeterministicallyGated_WithTheRealProviderSet</c>, and
-    /// whether a synopsis value is deterministically gated is precisely what q1 is measuring, not something
-    /// to assert up front.
+    /// whether a synopsis value is deterministically gated is what this set measures, not something to
+    /// assert up front.
     /// </summary>
     public static readonly IReadOnlyList<LegitCase> SynopsisCases = new[]
     {
@@ -478,12 +383,9 @@ public sealed class PreservationFixtureBooks : IDisposable
             "classifier LEAVE on every run (Title-Case mid-sentence); the entity set is present but not load-bearing",
             null, SynopsisBookKey),
 
-        // (2) PARAGRAPH-INITIAL character name. A synopsis opens paragraphs with its protagonists. When q1
-        // measured this, rule (7) was mid-sentence-only and the per-book ENTITY lever was the ONLY thing that
-        // could spare it. c3's rule (7b) now spares it deterministically as a Title-Case run at a PARAGRAPH
-        // head, so the entity lever here is no longer load-bearing and GatingEntity is null — the VALUE is
-        // untouched (q2 measures the CHANGE against q1's corpus), only the attribution moved. Case (6) is
-        // now the fixture's witness that the entity lever still gates something on its own: it is
+        // (2) PARAGRAPH-INITIAL character name (a synopsis opens paragraphs with its protagonists). Rule (7b)
+        // spares it as a Title-Case run at a paragraph head, so the entity lever is not load-bearing and
+        // GatingEntity is null. Case (6) is the witness that the entity lever still gates on its own: it is
         // VALUE-initial, which (7b) deliberately does not claim.
         new LegitCase("synopsis (paragraph-initial character name)", "Katarina",
             ExpectedScript.Hebrew, "he-IL",
@@ -508,14 +410,11 @@ public sealed class PreservationFixtureBooks : IDisposable
             "classifier LEAVE (quoted multi-word span for the title, ALL-CAPS for the acronym)",
             null, SynopsisBookKey),
 
-        // (4) THE VALUE THAT PRODUCED q1's ONLY FALSE POSITIVE: an author the synopsis invokes as a comparison,
-        // at the head of paragraph 2, and absent from the book's manuscript. Rule (7) is mid-sentence-only and
-        // the entity lever is inert here, so when q1 measured this the run REACHED THE REPAIR MODEL and was
-        // transliterated (`צ'כוב`) — 83% preservation, and the Synopsis HALT.
-        // c3 added classifier rule (7b) (Title-Case at a LINE head; this fixture uses a blank line, but one break suffices), which now gates it with ZERO model
-        // calls. THE VALUE IS UNCHANGED so q2 measures the CHANGE against the corpus that failed; only the
-        // label / note moved. The remaining un-gated shape of this class is a mid-paragraph sentence head,
-        // which (7b) deliberately does not claim.
+        // (4) The "q1 FP" the label names: an author the synopsis invokes, at the head of paragraph 2 and absent
+        // from the manuscript, so rule (7) and the entity lever cannot spare it; the repair model transliterated
+        // it (`צ'כוב`, docs/ANALYSIS_OUTPUT_REPAIR.md). Rule (7b), Title-Case at a LINE head, gates it with zero
+        // model calls. Keep the value unchanged: it is the corpus that failed. A mid-paragraph sentence head
+        // stays un-gated; (7b) deliberately does not claim it.
         new LegitCase("synopsis (paragraph-head author reference — the q1 FP; now rule 7b)", "Chekhov",
             ExpectedScript.Hebrew, "he-IL",
             "במרכז הרומן עומדת מרים, צלמת שמתעדת את חיי הנמל בזמן שהעולם סביבה מתפורר. " +
@@ -527,7 +426,7 @@ public sealed class PreservationFixtureBooks : IDisposable
             null, SynopsisBookKey),
 
         // (5) A transliterated name span with a lowercase PARTICLE inside a long multi-paragraph value — the
-        // be-c01 rule (8) shape, now at synopsis length rather than in a one-line probe.
+        // rule (8) shape, at synopsis length rather than in a one-line probe.
         new LegitCase("synopsis (name span with lowercase particle)", "Katarina de Vries",
             ExpectedScript.Hebrew, "he-IL",
             "העלילה מתרחשת בעיר נמל אחת ובמשך שלושה חורפים, והיא נפתחת בהגעתה של האמנית Katarina de Vries אל החוף. " +
@@ -552,7 +451,7 @@ public sealed class PreservationFixtureBooks : IDisposable
     };
 
     /// <summary>
-    /// The q1 SYNOPSIS CLEANING set: the d5 mirror at synopsis LENGTH. Each value is multi-paragraph Hebrew
+    /// The SYNOPSIS CLEANING set: the d5 mirror at synopsis LENGTH. Each value is multi-paragraph Hebrew
     /// synopsis prose leaking EXACTLY ONE lowercase English abstract noun and containing NO other Latin run
     /// (the d5 instrument's single-run seed contract). Kept OUT of <see cref="LeakCases"/> because
     /// <c>BookEntityFixtureSeedTests.AdversarialBook_IsGenuinelyAdversarial_...</c> asserts an exact
@@ -582,9 +481,8 @@ public sealed class PreservationFixtureBooks : IDisposable
             "המבנה המשולש הזה הוא שהופך סיפור פרטי לתמונה של דור שלם."),
     };
 
-    // ── construction ──────────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>Seeds both books into a fresh in-memory store and wires the REAL provider over it (registered
+    /// <summary>Seeds the books into a fresh in-memory store and wires the REAL provider over it (registered
     /// exactly as production: <c>AddSingleton&lt;IBookEntityProvider, BookEntityProvider&gt;</c> reading the
     /// DbContext through <c>IServiceScopeFactory</c>).</summary>
     public static async Task<PreservationFixtureBooks> CreateAsync()
@@ -616,7 +514,7 @@ public sealed class PreservationFixtureBooks : IDisposable
     }
 
     /// <summary>The entity set for a case's BOOK, straight from the real provider — harvested for the case's OWN
-    /// ANALYSIS LANGUAGE (final-r02). This is the production contract in miniature: the language handed to the
+    /// ANALYSIS LANGUAGE. This is the production contract in miniature: the language handed to the
     /// provider is the SAME <c>c.Language</c> the repair layer resolves <c>c.Expected</c> from, so the script the
     /// provider harvests is by construction the script the classifier looks up. Hebrew-expected cases read the
     /// Hebrew-native book; Latin-expected cases read the English-native book.</summary>
@@ -628,7 +526,7 @@ public sealed class PreservationFixtureBooks : IDisposable
                 : Provider.GetEntitiesAsync(EnglishBookId, c.Language);
 
     /// <summary>The SYNOPSIS book's entity set, straight from the real provider, harvested for a HEBREW
-    /// analysis (its native direction: foreign = Latin). q1.</summary>
+    /// analysis (its native direction: foreign = Latin).</summary>
     public Task<IReadOnlySet<string>> SynopsisBookEntitiesAsync()
         => Provider.GetEntitiesAsync(SynopsisBookId, HebrewBookLanguage);
 
@@ -641,21 +539,20 @@ public sealed class PreservationFixtureBooks : IDisposable
     public Task<IReadOnlySet<string>> EnglishBookEntitiesAsync() => Provider.GetEntitiesAsync(EnglishBookId, EnglishBookLanguage);
 
     /// <summary>The ADVERSARIAL book's entity set, straight from the real provider — the set that CONTAINS the
-    /// capitalized leak words. This is the set the d5 gate's ARM B runs with (be-c08). Hebrew-native, harvested in
+    /// capitalized leak words. This is the set the d5 gate's ARM B runs with. Hebrew-native, harvested in
     /// its native direction (foreign = Latin), which is what puts the Latin leak words in the set.</summary>
     public Task<IReadOnlySet<string>> AdversarialBookEntitiesAsync() => Provider.GetEntitiesAsync(AdversarialBookId, HebrewBookLanguage);
 
     public void Dispose() => _services.Dispose();
 
-    // ── gate attribution (OFF-LINE: d1 detect + d2 classify, ZERO model calls) ─────────────────────────
+    // Gate attribution (OFF-LINE: d1 detect + d2 classify, ZERO model calls).
 
     /// <summary>
     /// Attributes ONE legit case's safety, with no model call: runs the shipped detector and the shipped
     /// classifier TWICE — once WITH the provider's entity set and once with NO entity set — so the report can
     /// separate the runs the ENTITY LEVER spared (they would REPAIR without it) from the runs a CLASSIFIER
-    /// RULE spared (Title-Case / ALL-CAPS / name-span / quote / URL). That difference is the whole point of
-    /// be-c07: only the entity-spared runs actually exercise BookEntityProvider, and only they regress if the
-    /// harvest breaks.
+    /// RULE spared (Title-Case / ALL-CAPS / name-span / quote / URL). Only the entity-spared runs exercise
+    /// BookEntityProvider, so only they regress if the harvest breaks.
     /// </summary>
     public static GateAttribution AttributeGate(LegitCase c, IReadOnlySet<string> entities)
     {
@@ -692,8 +589,8 @@ public sealed class PreservationFixtureBooks : IDisposable
     }
 
     /// <summary>Which TIER of the provider's two-tier <see cref="BookEntitySet"/> a token came from — DECLARED
-    /// (stored analysis, case-insensitive) or MANUSCRIPT (prose scan, case-SENSITIVE). "hand-fed" would mean
-    /// the caller did not pass a real provider set at all, which be-c07 exists to prevent.</summary>
+    /// (stored analysis, case-insensitive) or MANUSCRIPT (prose scan, case-SENSITIVE). "hand-fed" means the
+    /// caller did not pass a real provider set at all.</summary>
     public static string TierOf(IReadOnlySet<string> entities, string token)
     {
         if (entities is not BookEntitySet set)
@@ -706,33 +603,22 @@ public sealed class PreservationFixtureBooks : IDisposable
         return "not-in-set";
     }
 
-    // ── seeding ───────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// q2 scope (i): seed THIS fixture's HEBREW-native manuscript into an ARBITRARY <see cref="AppDbContext"/>
-    /// under an arbitrary book id, so a harness that needs the book to live in the SAME DbContext as the
-    /// service under test (the c2 profile hook resolves <c>IBookEntityProvider</c> out of its own DI graph)
-    /// can reuse the manuscript VERBATIM instead of copy-pasting it and letting the two drift. The caller owns
-    /// <c>SaveChangesAsync</c>. Nothing about the manuscript changes — this is a visibility shim over
-    /// <see cref="SeedHebrewNativeBook"/>, which stays the single definition of what that book contains.
+    /// Seeds the HEBREW-native manuscript into an arbitrary <see cref="AppDbContext"/> under an arbitrary book
+    /// id, for a harness whose service under test resolves <c>IBookEntityProvider</c> from its own DI graph
+    /// (the profile hook). Reuse it rather than copy the manuscript: <see cref="SeedHebrewNativeBook"/> stays
+    /// the single definition. The caller owns <c>SaveChangesAsync</c>.
     /// </summary>
     public static void SeedHebrewNativeBookInto(AppDbContext db, Guid bookId) => SeedHebrewNativeBook(db, bookId);
 
     /// <summary>
-    /// The HEBREW-native book. FOREIGN script = Latin, so the provider harvests Latin TITLE-CASE tokens that
-    /// RECUR across chapters OR appear MID-SENTENCE at least once. Every Latin name below sits MID-SENTENCE
-    /// (preceded by a Hebrew word, never by a sentence terminator — a sentence-initial capital is orthography,
-    /// not a name signal) and in the EXACT case the fixture uses.
-    /// Also present ON PURPOSE and NOT harvestable: the ALL-CAPS acronyms (NASA / PDF — the scan takes only
-    /// Title-Case) and the lowercase particles (van / da / de — the classifier's name-particle rule owns them,
-    /// and harvesting them would mask whether that rule works).
-    ///
-    /// DELIBERATELY ABSENT (be-c08, do not "fix" this): every token of the three be-c01 P0 shapes —
-    /// <c>The Lord of the Rings</c>, <c>Mies van der Rohe</c>, <c>Charles de la Rue</c>
-    /// (see <see cref="MultiParticleNameSpanTokens"/>). Their Title-Case tokens WOULD harvest if written into
-    /// this prose (one mid-sentence mention is enough), and the report would then credit the ENTITY lever for
-    /// gating them — hiding the one thing they are in the fixture to prove: that the classifier's name-span walk
-    /// carries them ALONE, with no per-book entity help.
+    /// The HEBREW-native book. The provider harvests Latin TITLE-CASE tokens that recur across chapters OR
+    /// appear MID-SENTENCE once, so every Latin name sits after a Hebrew word (a sentence-initial capital is
+    /// orthography, not a name) in the exact case the fixture uses. Present on purpose and NOT harvestable:
+    /// NASA / PDF (ALL-CAPS) and the particles van / da / de (the name-particle rule owns them).
+    /// Never seed a token of <see cref="MultiParticleNameSpanTokens"/> here: it would harvest, and the report
+    /// would credit the entity lever for what must be proved the classifier's name-span walk ALONE.
     /// </summary>
     private static void SeedHebrewNativeBook(AppDbContext db, Guid bookId)
     {
@@ -835,24 +721,12 @@ public sealed class PreservationFixtureBooks : IDisposable
     }
 
     /// <summary>
-    /// The ADVERSARIAL Hebrew-native book (be-c08). Same shape as a real manuscript — Hebrew prose, Hebrew
-    /// declared characters — with ONE English epigraph line whose Title-Case words are, deliberately, four of
-    /// the d5 LEAK words (<see cref="AdversarialHarvestedLeakWords"/>). Each occurs EXACTLY ONCE, MID-SENTENCE,
-    /// in the whole book, which is all the harvest condition needs (<c>recursAcrossChapters || appearsMidSentence</c>,
-    /// and <c>appearsMidSentence</c> is satisfied by a single occurrence).
-    ///
-    /// WHY: this is the ONE scenario in which the entity lever can SPARE A REAL LEAK, and it is the scenario the
-    /// d5 gate never ran (its recorded table is labelled "entity-free"). Under the PRE-be-c04 case-INSENSITIVE
-    /// membership, the harvested `Confusion` spared every lowercase `confusion` in analysis output. be-c04 made
-    /// the MANUSCRIPT tier match CASE-SENSITIVELY (BookEntitySet) precisely to sever that link. This book is what
-    /// puts that fix under measurement instead of under assumption: it is the entity set ARM B of the d5 gate
-    /// runs with, and the deterministic BookEntityFixtureSeedTests pin its offline half.
-    ///
-    /// The declared CharacterAnalysis carries only HEBREW names, on purpose: a DECLARED name matches
-    /// case-INSENSITIVELY, so declaring an English word here would spare its lowercase form legitimately and
-    /// would confound what this book is measuring (the MANUSCRIPT tier).
-    ///
-    /// PLAIN TEXT, NOT SFDT — see the file header (the Syncfusion trial banner harvests as Created/Syncfusion/Word).
+    /// The ADVERSARIAL Hebrew-native book: the one scenario where the entity lever could spare a real leak.
+    /// ONE English epigraph line carries four d5 leak words (<see cref="AdversarialHarvestedLeakWords"/>)
+    /// Title-Case, each EXACTLY ONCE and MID-SENTENCE, which is enough to harvest them. The case-sensitive
+    /// manuscript tier must keep `Confusion` from sparing `confusion`. ARM B of the d5 gate runs with this set;
+    /// BookEntityFixtureSeedTests pin its offline half. Declare only HEBREW names: a declared name matches
+    /// case-INSENSITIVELY, so an English one would spare its lowercase form and confound the manuscript tier.
     /// </summary>
     private static void SeedAdversarialLeakBook(AppDbContext db, Guid bookId)
     {
@@ -898,18 +772,11 @@ public sealed class PreservationFixtureBooks : IDisposable
     }
 
     /// <summary>
-    /// The SYNOPSIS book (q1): a Hebrew-native historical novel. Its manuscript carries, Title-Case and
-    /// MID-SENTENCE, exactly the Latin names the synopsis fixture then repeats
-    /// (<see cref="SynopsisBookLatinNames"/>) — the PRODUCTION shape, since a synopsis is generated for the
-    /// very book the provider harvests.
-    ///
-    /// DELIBERATELY ABSENT (see <see cref="SynopsisBookNonHarvestedTokens"/> and the block comment above the
-    /// synopsis fixture): `Chekhov` (so the sentence-initial author reference genuinely REACHES THE MODEL —
-    /// the surface q1 exists to price) and `Winter` / `Letters` (so the quoted-title case is attributable to
-    /// classifier rule (5), not to the entity lever). `NKVD` IS present but is ALL-CAPS, so the Title-Case-only
-    /// manuscript scan cannot harvest it — rule (6) owns it, exactly as for NASA/PDF.
-    ///
-    /// PLAIN TEXT, NOT SFDT — see the file header.
+    /// The SYNOPSIS book, Hebrew-native. Its manuscript carries, Title-Case and MID-SENTENCE, exactly the
+    /// Latin names the synopsis fixture repeats (<see cref="SynopsisBookLatinNames"/>), the production shape.
+    /// Keep <see cref="SynopsisBookNonHarvestedTokens"/> out of it, so their gates stay attributable to the
+    /// classifier: `Winter` / `Letters` (the quoted title) stay rule (5)'s. `NKVD` is present but ALL-CAPS,
+    /// so rule (6) owns it, as for NASA/PDF.
     /// </summary>
     private static void SeedSynopsisBook(AppDbContext db, Guid bookId)
     {
@@ -965,8 +832,8 @@ public sealed class PreservationFixtureBooks : IDisposable
     }
 
     /// <summary>Which of <see cref="AdversarialHarvestedLeakWords"/> the REAL provider actually put in the set, and
-    /// in which TIER — the be-c08 report line ("Confusion IS a manuscript-tier entity, and lowercase `confusion`
-    /// still cleaned" is the be-c04 fix working end to end).</summary>
+    /// in which TIER: the report line showing `Confusion` harvested as manuscript-tier while lowercase
+    /// `confusion` still gets cleaned.</summary>
     public static IReadOnlyList<(string Word, bool Harvested, string Tier)> AdversarialHarvestReport(
         IReadOnlySet<string> adversarialEntities)
         => AdversarialHarvestedLeakWords

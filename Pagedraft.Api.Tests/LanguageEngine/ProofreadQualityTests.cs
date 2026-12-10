@@ -24,40 +24,16 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// Runs the REAL proofread path over each gold case in proofread-gold.json and reports
-/// correction precision, recall, and false-positive rate.
-///
-/// See TestData/README.md for the id-prefix classification convention (no schema Category field)
-/// and, specifically, "How to add a character-agreement case" before adding a new agree-* entry.
-///
-/// PATH CHOICE — PromptFactory + IAiRouter (NOT UnifiedAnalysisService):
-/// UnifiedAnalysisService.RunAsync cannot be cleanly constructed in a unit test — it requires
-/// an AppDbContext, SfdtConversionService, AnalysisProgressTracker and IAnalysisContextService,
-/// and it resolves its input text from a persisted Book/Chapter/Scene target rather than from a
-/// raw string. So this test drives the same underlying machinery directly:
-///   1. Call IAiRouter.CompleteAsync with an AiRequest built by BuildGoldRequest — see that method for
-///      the two prompt shapes and why they differ per case.
-///
-///      PROMPT-SURFACE SCOPE LIMIT (verified 2026-08-02, correcting what this comment used to claim):
-///      for a case with NO characterRegister the caller Instruction is left empty, so the router sends
-///      the SHORT legacy pipeline instruction (PromptFactory.GetPrompt(Proofread, lang)) ALONE. That is
-///      NOT what any production call site sends: the non-chunked path sends
-///      GetAnalysisPrompt(AnalysisType.Proofread, ...) and the chunked path sends
-///      BuildProofreadChunkPrompt(...), and in BOTH cases AiRouter then APPENDS the short pipeline
-///      instruction, so production always sees [context preamble] + ProofreadHe/En (long) + short.
-///      Numbers measured on register-less cases are therefore a measurement of the short-prompt surface
-///      in isolation. Cases WITH a characterRegister ride the production long+short shape instead, so
-///      the two subsets are not directly comparable to each other — report them separately.
-///   3. Extract corrections from the model's corrected text using the PRODUCTION
-///      SuggestionDiffService.ComputeProofreadSuggestions(input, correctedText) — the same diff
-///      UnifiedAnalysisService.AttachSuggestions uses to turn proofread output into corrections.
-/// This keeps every step (prompt, LLM call, correction extraction) on production code; only the
-/// DB/persistence wrapper is bypassed.
-///
-/// GATING — this test needs a live Ollama. It is SKIP-BY-DEFAULT: it probes the Ollama endpoint
-/// first and, if unreachable, writes a message and returns (passes, does not fail). This mirrors
-/// HebrewRegressionTests.BenchmarkRegression being a manual/optional run and ensures CI stays green
-/// when Ollama is absent.
+/// Runs the REAL proofread path over each gold case in proofread-gold.json and reports correction
+/// precision, recall and false-positive rate. TestData/README.md holds the id-prefix convention and
+/// "How to add a character-agreement case".
+/// Drives PromptFactory + IAiRouter + the production SuggestionDiffService directly, because
+/// UnifiedAnalysisService.RunAsync needs a DbContext and a persisted target; only persistence is skipped.
+/// Prompt surfaces (see BuildGoldRequest): a register-less case sends the SHORT pipeline instruction
+/// alone, which no production call site does (production always sends [context preamble] +
+/// ProofreadHe/En + short); a case with a characterRegister rides that production long+short shape.
+/// The two subsets are not comparable: report them separately.
+/// Needs a live Ollama: when the endpoint is unreachable it logs and returns, so CI stays green.
 /// </summary>
 public class ProofreadQualityTests
 {
@@ -76,18 +52,10 @@ public class ProofreadQualityTests
     // Mirrors LinguisticQualityTests.OpenRouterBaseUrl (the reference cloud bake-off implementation).
     private const string OpenRouterBaseUrl = "https://openrouter.ai/api/v1";
 
-    // Single-model scorer uses the production default proofread model (Ai:FeatureModels:Proofread),
-    // which is gemma4:12b as of the p2-3 n=5 re-measurement (2026-07-29). It still CPU-spills partially
-    // at ~8 GB VRAM (~30%/70% CPU/GPU), so the single-model local Fact is slow — this is expected.
-    //
-    // KEEP IN SYNC: this value must match Ai:FeatureModels:Proofread:Model in
-    // Pagedraft.Api/appsettings.json (see "_comment_ProofreadModel" key there).
-    // If appsettings changes, update this constant too — they are NOT read from the same source at BAKE-OFF
-    // time (the harness wires its own in-memory config, deliberately, so a sweep can drive any model).
-    // The duplication is no longer HAND-POLICED, though: HarnessConfigParityTests (at the assembly root,
-    // where both standing test filters actually reach) binds the real appsettings.json and goes red if a
-    // model swap touches only one side. That pin references this constant rather than restating its value,
-    // which is why it is `internal` and not `private` — a pin that restates the value binds a look-alike.
+    // The single-model scorer's model: must equal Ai:FeatureModels:Proofread:Model in appsettings.json
+    // (the harness wires its own config so a sweep can drive any model). HarnessConfigParityTests reads
+    // this constant, hence `internal`, and goes red when a swap touches one side. It partly CPU-spills on
+    // 8 GB VRAM, so the single-model Fact is slow.
     internal const string ProofreadModel = "gemma4:12b";
 
     // Env var (comma-separated) to override the bake-off model list WITHOUT recompiling.
@@ -99,7 +67,7 @@ public class ProofreadQualityTests
     // this provider as their default (a per-entry "anthropic:"/"openai:"/"openrouter:" prefix still wins).
     private const string BakeoffProviderEnvVar = "PROOFREAD_BAKEOFF_PROVIDER";
 
-    // ─── Cost control (cloud runs cost money — keep them small) ──────────────────────────────────────
+    // Cost control (cloud runs cost money, keep them small).
     // PROOFREAD_BAKEOFF_CASE_IDS: comma-separated gold ids. When set, the bake-off scores ONLY those
     // cases (file order preserved, unknown ids logged + ignored) so a CLOUD sweep runs a small,
     // representative subset instead of the whole gold file. PROOFREAD_BAKEOFF_MAX_CASES: an additional numeric
@@ -117,9 +85,8 @@ public class ProofreadQualityTests
 
     // Default bake-off shortlist: models actually pulled on the RTX 4070 laptop (~8 GB VRAM).
     // gemma4:12b (see ProofreadModel above) is the production default. DictaLM-3.0-12B
-    // (hf.co/dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF:latest) is no longer the Proofread model
-    // (since 2026-07-29) nor the LineEdit model (since 2026-10-13); it stays in the shortlist as the
-    // comparator it was measured against when it was the incumbent for both. DictaLM tag is :latest
+    // (hf.co/dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF:latest) is neither the Proofread nor the
+    // LineEdit model; it stays in the shortlist as the comparator. DictaLM tag is :latest
     // (the locally pulled tag). 24B models are intentionally EXCLUDED because they won't fit in 8 GB VRAM.
     private static readonly string[] DefaultBakeoffModels =
     {
@@ -159,7 +126,7 @@ public class ProofreadQualityTests
         // The provider/model this run ACTUALLY used, resolved through the same parser CreateRouter uses
         // rather than restated. ReportAndGateTheStandingFloor keys its assert-vs-report decision off
         // these two locals, so if this Fact ever gains a model override the gate follows it instead of
-        // silently continuing to compare a different model's numbers against g1's bar.
+        // silently continuing to compare a different model's numbers against the standing bar.
         var model = ProofreadModel;
         var (provider, _) = ParseCandidate(model);
         var router = CreateRouter(model);
@@ -188,7 +155,7 @@ public class ProofreadQualityTests
                 split.ProductionCases, split.Production);
         }
 
-        // The THIRD surface (c3). No HebrewRegressionCase can ride it today - GoldPromptSurfaces.SurfaceOf
+        // The THIRD surface. No HebrewRegressionCase can ride it today - GoldPromptSurfaces.SurfaceOf
         // derives only the two single-shot surfaces from a gold row - so this block is unreachable from
         // this Fact. It is emitted anyway, unconditionally structured like its siblings, so that "every
         // aggregate states its surface" is true of the REPORT rather than of today's data: a chunked
@@ -217,7 +184,7 @@ public class ProofreadQualityTests
         }
 
         // THE STANDING FLOOR. Up to here this Fact is a reporting benchmark; from here it is also the
-        // gold-surface half of ProofreadStandingFloor's gate (c3/be-c03). It still cannot fail for a
+        // gold-surface half of ProofreadStandingFloor's gate. It still cannot fail for a
         // generic "model regression": it asserts ONLY when the run is on the provider/model the floor
         // was measured on AND on the gold file the bars were measured over, and reports otherwise.
         ReportAndGateTheStandingFloor(records, split, provider, model, goldFile);
@@ -226,41 +193,17 @@ public class ProofreadQualityTests
         Assert.True(cases.Length > 0);
     }
 
-    // ─── the standing floor: the gold-surface bars ───
 
     /// <summary>
-    /// REPORT-AND-GATE THE GOLD-SURFACE HALF OF <see cref="ProofreadStandingFloor"/> (c3/be-c03).
-    ///
-    /// WHY IT IS HERE. The floor's scalar bars had no measuring consumer at all: <c>Metrics</c> and
-    /// <c>EvaluateMetric</c> were read only by their own deterministic self-tests, while the floor's
-    /// header claimed to be what Wave 2 changes are measured against and the successor plan's decision
-    /// rule cited the <c>agree-preserve</c> bars by name. Every observation below is a plain aggregate
-    /// over the per-case records this Fact ALREADY produced, so nothing extra is measured and no extra
-    /// GPU time is spent - the bars were reachable all along, just unread.
-    ///
-    /// ASSERT-VS-REPORT, AND WHY THE CONDITION IS WHAT IT IS.
-    ///  - MODEL. <c>MeasuredOnModel</c> is a historical literal, and a model swap VOIDS the floor rather
-    ///    than regressing it. So the gate asserts only when the provider/model this run actually used
-    ///    matches it, and reports every verdict otherwise. On today's code both constants are the same
-    ///    value and a deterministic test pins them equal, so this half is currently always true - its
-    ///    entire value is that on a swap the live gate goes quiet while
-    ///    <c>TheFloor_NamesTheShippedProofreadModel_*</c> goes red to demand a re-measurement.
-    ///  - GOLD FILE. This one is genuinely runtime-variable: <c>PROOFREAD_BAKEOFF_GOLD</c> can point
-    ///    this Fact at <c>proofread-gold-en.json</c>, where NO case carries a character register, so
-    ///    every <c>agree-*</c> subset is empty and <c>legacy93</c> is a different corpus entirely.
-    ///  - THE BAKE-OFF IS UNTOUCHED. <c>ProofreadQuality_ModelBakeoff_ReportTable</c> is a separate
-    ///    Fact and the only one that loops candidate models; nothing here can fire during a deliberate
-    ///    cross-model measurement.
-    ///
-    /// AN ERRORED CASE VOIDS ITS SUBSET rather than folding into it - the same rule, and the same
-    /// reason, as the chunked transport tripwire: <c>ScoreModelAsync</c> records a timed-out case as
-    /// zero produced corrections, which is byte-identical to "the model declined to correct", so a
-    /// subset containing one has not measured precision or recall at all.
-    ///
-    /// COMPILE-VERIFIED ONLY. This class is in the filter-EXCLUDED namespace and skips on Ollama
-    /// reachability, so nothing here has been executed. What holds the line in CI is the deterministic
-    /// half in <c>ProofreadStandingFloorTests</c>, including the owner partition that fails if a bar is
-    /// ever added to the floor without a harness claiming it.
+    /// Report, and gate, the gold-surface half of <see cref="ProofreadStandingFloor"/>: plain aggregates
+    /// over the records this Fact already produced, so no extra GPU time.
+    /// Asserts only on the floor's measured provider/model AND the default gold file; otherwise reports.
+    /// A model swap VOIDS the floor (<c>TheFloor_NamesTheShippedProofreadModel_*</c> goes red instead), and
+    /// <c>PROOFREAD_BAKEOFF_GOLD</c> can point this at a gold with no <c>agree-*</c> cases. The bake-off
+    /// Fact never reaches this. An errored case VOIDS its subset: <c>ScoreModelAsync</c> records a
+    /// timeout as zero corrections, which reads exactly like "the model declined to correct".
+    /// Unreached in CI, where the Fact skips on Ollama reachability (the local standing filter also excludes
+    /// this namespace); the deterministic half that holds in CI is <c>ProofreadStandingFloorTests</c>.
     /// </summary>
     private void ReportAndGateTheStandingFloor(
         IReadOnlyList<GoldCaseScore> records, SurfaceSplitScores split,
@@ -294,7 +237,7 @@ public class ProofreadQualityTests
         var failures = new List<string>();
         var evaluated = 0;
 
-        // ── observations, one per wired bar. Every one is an aggregate over the records above. ──
+        // Observations, one per wired bar. Every one is an aggregate over the records above.
         var observations = new Dictionary<string, double>(StringComparer.Ordinal);
 
         var name = Subset(records, namePrefix);
@@ -347,7 +290,7 @@ public class ProofreadQualityTests
             observations["legacy93.recall"] = split.ShortOnly.Recall;
         }
 
-        // ── every bar this harness OWNS is reported; a missing observation is itself a finding ──
+        // Every bar this harness OWNS is reported; a missing observation is itself a finding.
         foreach (var id in ProofreadStandingFloor.MetricEvaluators.GoldHarnessEvaluatedMetricIds)
         {
             var bar = ProofreadStandingFloor.Metric(id);
@@ -372,7 +315,7 @@ public class ProofreadQualityTests
                                   "it, rather than leaving slack a later regression can hide inside.");
         }
 
-        // ── the bars nothing can observe, named rather than omitted ──
+        // The bars nothing can observe are named rather than omitted.
         foreach (var id in ProofreadStandingFloor.MetricEvaluators.UnevaluatedMetricIds)
         {
             var bar = ProofreadStandingFloor.Metric(id);
@@ -381,7 +324,7 @@ public class ProofreadQualityTests
                 $"({bar.Bound} {bar.Value:F4} {bar.Unit}), no automated evaluator exists. {bar.Meaning}");
         }
 
-        // ── the punctuation split: subset totals are observable, its per-phenomenon rows are not ──
+        // The punctuation split: subset totals are observable, its per-phenomenon rows are not.
         foreach (var subset in new[] { namePrefix, registerPrefix, preservePrefix })
         {
             // The subset TOTAL, summed through PhenomenonEditsPerRun over the distinct phenomena the
@@ -433,7 +376,6 @@ public class ProofreadQualityTests
                 "the floor claims a consumer it does not have. A partial gate must not report as a whole one.");
         }
 
-        // ── local helpers ──
 
         static IReadOnlyList<GoldCaseScore> Subset(IEnumerable<GoldCaseScore> all, string prefix) =>
             all.Where(r => r.Id.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
@@ -493,7 +435,7 @@ public class ProofreadQualityTests
         var models = ResolveBakeoffModels();
         var parsed = models.Select(m => ParseCandidate(m, defaultProvider)).ToArray();
 
-        // Skip-gate by provider mix (preserves the prior per-candidate cloud support):
+        // Skip-gate by provider mix:
         //  - OpenRouter (cloud): needs an API key. Skip the whole sweep ONLY when EVERY candidate is
         //    OpenRouter and no key is present (nothing else to run). A MIXED list still runs its local Ollama
         //    / other-cloud rows and records NA for the unkeyed OpenRouter ones - same as a missing
@@ -672,27 +614,15 @@ public class ProofreadQualityTests
     }
 
     /// <summary>
-    /// Build the <see cref="AiRequest"/> for one gold case. TWO SHAPES, chosen per case by whether the
-    /// case declares a <c>characterRegister</c>:
-    ///
-    /// (1) NO register (every case authored before 2026-08-02, and every case that does not need one):
-    /// <c>Instruction</c> is left NULL, exactly as before. AiRouter.CompleteAsync then resolves the
-    /// legacy pipeline instruction from <c>PromptFactory.GetPrompt(Proofread, lang)</c> and sends it
-    /// ALONE. This is byte-for-byte the historical harness behavior, so every number ever measured on
-    /// those cases stays comparable. It is NOT, however, what production sends (see the class remarks).
-    ///
-    /// (2) WITH a register (the <c>agree-*</c> agreement class): the instruction is built by the
-    /// PRODUCTION builder <c>PromptFactory.BuildProofreadChunkPrompt(language, characters, overlapPrefix:
-    /// null)</c> — the same method <c>UnifiedAnalysisService.RunProofreadChunkedAsync</c> calls — so the
-    /// <c>[CHARACTER_REGISTER]</c> block's byte format cannot drift from production, and the
-    /// <c>ProofreadHe/En</c> body that TELLS the model what that block is for travels with it. Sending a
-    /// register block WITHOUT that body would measure a guaranteed zero for a reason that has nothing to
-    /// do with the model: the short pipeline instruction never mentions <c>[CHARACTER_REGISTER]</c>.
-    /// The router appends the short pipeline instruction after it (Proofread is not in
-    /// <c>ShouldUseUnifiedInstructionVerbatim</c>'s allowlist), which is the same long+short
-    /// concatenation every real production Proofread call produces.
-    ///
-    /// Deterministically pinned (composed prompt string, no model) by ProofreadAgreementGoldTests.
+    /// Build the <see cref="AiRequest"/> for one gold case, in one of two shapes:
+    /// (1) no <c>characterRegister</c>: <c>Instruction</c> stays NULL, so the router sends the short
+    /// <c>PromptFactory.GetPrompt(Proofread, lang)</c> instruction ALONE. Keep it: every number on those
+    /// cases was measured this way, though production never sends it (see the class summary).
+    /// (2) with a register (<c>agree-*</c>): the production <c>BuildProofreadChunkPrompt</c>, which
+    /// <c>UnifiedAnalysisService.RunProofreadChunkedAsync</c> also calls, so the register block and the
+    /// ProofreadHe/En body that explains it cannot drift; a register block without that body would score
+    /// zero regardless of the model. The router appends the short instruction (Proofread is not in
+    /// <c>ShouldUseUnifiedInstructionVerbatim</c>). Pinned by ProofreadAgreementGoldTests.
     /// </summary>
     internal static AiRequest BuildGoldRequest(HebrewRegressionCase c)
     {
@@ -719,15 +649,9 @@ public class ProofreadQualityTests
     /// Score one model over the gold set: drives the real proofread path (prompt + router + production
     /// diff) per case. Shared by the single-model scorer and the bake-off. When
     /// <paramref name="perCaseOutput"/> is true, prints a per-case line.
-    ///
-    /// RETURNS PER-CASE RECORDS, NOT A SINGLE AGGREGATE. The gold file holds cases on TWO prompt
-    /// surfaces (see <see cref="GoldPromptSurface"/>), whose numbers are not comparable, so callers
-    /// need an aggregate PER SURFACE as well as the mixed total. Emitting one
-    /// <see cref="GoldCaseScore"/> per case and letting <c>GoldPromptSurfaces.Split</c> group them
-    /// gives every subset from ONE model pass; scoring each subset in its own pass would double the
-    /// cost of every GPU sweep for numbers that are already available.
-    /// <c>GoldPromptSurfaces.Aggregate</c> over the full record set reproduces exactly the running
-    /// totals this method used to return.
+    /// Returns one <see cref="GoldCaseScore"/> per case, not an aggregate: the gold mixes prompt surfaces
+    /// (<see cref="GoldPromptSurface"/>) whose numbers are not comparable, and <c>GoldPromptSurfaces.Split</c>
+    /// derives every per-surface aggregate from this ONE model pass instead of one GPU pass per subset.
     /// </summary>
     private async Task<List<GoldCaseScore>> ScoreModelAsync(
         IAiRouter router, SuggestionDiffService diff, HebrewRegressionCase[] cases, bool perCaseOutput)
@@ -756,8 +680,8 @@ public class ProofreadQualityTests
 
             int produced;
             int matched;
-            var caseInputTokens = 0;   // counted even on a later failure, as the running totals used to
-            var caseOutputTokens = 0;  // (the call already happened and the provider already billed it)
+            var caseInputTokens = 0;   // counted even on a later failure: the call already happened
+            var caseOutputTokens = 0;  // and the provider already billed it
             var caseOverreach = 0;                    // produced corrections that hit a forbidden edit
             var missedDetail = new List<string>();   // expected corrections with no produced match
             var spuriousDetail = new List<string>();  // produced corrections matching no expected one
@@ -839,9 +763,7 @@ public class ProofreadQualityTests
             {
                 // PER-CASE RESILIENCE: one slow/cold-start case hitting HttpClient.Timeout (or any
                 // other failure) must NOT abort the whole model. Count it as an error, treat it as
-                // zero produced corrections, and CONTINUE so the model still gets a full row. This
-                // is what lets DictaLM-12B / qwen2.5:14b finish their gold-set rows even when a
-                // single CPU-spilled case times out.
+                // zero produced corrections, and CONTINUE so the model still gets a full row.
                 if (perCaseOutput)
                     _output.WriteLine($"{c.Id,-12} {expected.Length,8} {"ERR",8} {"-",8}  ERROR: {FirstLine(ex.Message)}");
                 // Expected corrections still count toward recall denominator (a timed-out case is a
@@ -896,9 +818,8 @@ public class ProofreadQualityTests
     }
 
     /// <summary>
-    /// Print one aggregate block. Every metric line the single blended block used to carry is printed
-    /// in EACH block, so a per-surface block is a full replacement for the old report rather than a
-    /// summary of it. <paramref name="title"/> states which corpus the numbers came from.
+    /// Print one aggregate block. Every metric line is printed in EACH block, so a per-surface block
+    /// is a full report rather than a summary of one. <paramref name="title"/> states which corpus the numbers came from.
     /// </summary>
     private void WriteAggregateBlock(string title, int caseCount, ModelScore score)
     {
@@ -958,8 +879,7 @@ public class ProofreadQualityTests
     /// Whether the WHOLE bake-off must be skipped for a missing OpenRouter key. Only when EVERY candidate is
     /// OpenRouter (so there is genuinely nothing else to run). A MIXED list is NOT skipped: its non-OpenRouter
     /// rows (local Ollama, other cloud) still run while the unkeyed OpenRouter rows record NA via the
-    /// per-candidate try/catch - matching the pre-OpenRouter bake-off behavior. Using <c>Any</c> here (the
-    /// old gate) wrongly skipped a mixed list's local rows.
+    /// per-candidate try/catch.
     /// </summary>
     internal static bool ShouldSkipForMissingOpenRouterKey(
         IReadOnlyList<(string Provider, string Model)> parsed, bool openRouterKeyPresent)
@@ -1014,9 +934,9 @@ public class ProofreadQualityTests
         => s.Length <= max ? s : s[..(max - 1)] + "…";
 
     /// <summary>
-    /// Aggregated per-model score; derived rates are computed lazily. Its semantics are unchanged by
-    /// the prompt-surface split: <c>GoldPromptSurfaces.Aggregate</c> over the FULL per-case record set
-    /// produces exactly what the scorer's running totals used to. It is <c>internal</c> (not private)
+    /// Aggregated per-model score; derived rates are computed lazily.
+    /// <c>GoldPromptSurfaces.Aggregate</c> over the FULL per-case record set
+    /// produces exactly the scorer's running totals. It is <c>internal</c> (not private)
     /// only so the surface aggregation, and its deterministic tests, can build and read one.
     /// Every derived rate guards its denominator, so an EMPTY subset yields 0.0 / "n/a", never NaN.
     /// </summary>
@@ -1048,7 +968,7 @@ public class ProofreadQualityTests
         long TotalMs, double MsPerCase, string Status, bool Ok,
         double RankPrecision, double RankRecall);
 
-    // ─── Cloud-model pricing (USD per 1M tokens, input/output) for the bake-off $cost column ───
+    // Cloud-model pricing (USD per 1M tokens, input/output) for the bake-off $cost column.
     // Ollama (local) and unknown models have no entry -> cost prints blank/0. OpenRouter ids are keyed by
     // their full id (provider/model). The gemma-4-31b-it rate is an APPROXIMATE OpenRouter list price for
     // a sanity-check magnitude only (the subset run is ~13 short cases, so the true spend is sub-cent
@@ -1064,12 +984,9 @@ public class ProofreadQualityTests
             ["gpt-5.4"] = (2.5m, 15m),
             ["gpt-5"] = (0.625m, 5m),
             ["gpt-5.4-nano"] = (0.20m, 1.25m),
-            // VERIFIED 2026-07-29 (p2-2) against the live OpenRouter catalog (GET /api/v1/models):
-            // google/gemma-4-31b-it reports pricing.prompt 0.00000014 and pricing.completion 0.0000004
-            // per token, i.e. $0.14 / $0.40 per 1M, with context_length 262144. The previous 0.20m input
-            // rate was the 2026-06-20 UNVERIFIED placeholder and over-stated input cost by ~43%; the
-            // $cost column is now a real figure rather than a magnitude check. Re-verify if the sweep
-            // ever ranks models on cost — list prices move.
+            // From the OpenRouter catalog (GET /api/v1/models): google/gemma-4-31b-it prices
+            // prompt 0.00000014 and completion 0.0000004 per token, i.e. $0.14 / $0.40 per 1M.
+            // Re-verify if the sweep ever ranks models on cost: list prices move.
             ["google/gemma-4-31b-it"] = (0.14m, 0.40m)
         };
 
@@ -1080,7 +997,6 @@ public class ProofreadQualityTests
         return (inputTokens / 1_000_000m) * price.InputPerM + (outputTokens / 1_000_000m) * price.OutputPerM;
     }
 
-    // ─── Match normalization: trim + collapse whitespace ───
 
     internal static string NormalizeForMatch(string? s)
     {
@@ -1115,60 +1031,18 @@ public class ProofreadQualityTests
     }
 
     /// <summary>
-    /// True when a produced correction (origP→sugP) is the forbidden/overreach edit (origF→sugF).
-    /// A forbidden edit is identified by its ORIGINAL span: the model touched the span it must not have
-    /// rewritten (or must only have ktiv-fixed, never meaning-changed). Span alignment is the same
-    /// niqqud-/whitespace-tolerant origin test CorrectionsMatch uses (equal OR one contains the other).
-    /// When the forbidden entry's SUGGESTED is non-empty, the produced replacement must ALSO line up with
-    /// it (so only the specific meaning-changing rewrite trips, e.g. עתון→עתונות); when the forbidden
-    /// SUGGESTED is empty, ANY produced replacement at that span trips it ("must not touch this span").
+    /// True when a produced correction (origP→sugP) is the forbidden/overreach edit (origF→sugF). The
+    /// original spans must align as in CorrectionsMatch (equal OR one contains the other). A non-empty
+    /// forbidden SUGGESTED must also line up with the replacement (only that rewrite trips, e.g.
+    /// עתון→עתונות); an empty one trips on ANY edit at the span.
     /// </summary>
     /// <remarks>
-    /// SPAN DISTINCTIVENESS INVARIANT. Both endpoint tests below are substring-tolerant
-    /// (<c>origF.Contains(origP) || origP.Contains(origF)</c> for the original span, and the same
-    /// containment test for the suggested one), so a forbidden entry can fire on an edit the model made
-    /// SOMEWHERE ELSE in the same input whenever that other span's text happens to be a substring of
-    /// (or to contain) the forbidden span. On a recall case that legitimate correction is then pulled
-    /// out of the pool as overreach BEFORE recall matching runs, silently under-counting recall.
-    ///
-    /// THE INVARIANT a forbidden entry must satisfy, stated so it can be checked rather than believed:
-    ///  (1) its <c>original</c> occurs in its own case's input at all (an absent span is inert: nothing
-    ///      the model can produce will ever trip it);
-    ///  (2) EVERY occurrence of it is a whole WORD - it must end at a non-letter and start a word,
-    ///      allowing a Hebrew proclitic prefix (ו/ה/ב/כ/ל/מ/ש), which is why the pre-existing
-    ///      <c>עתון</c> inside <c>בעתון</c> is legitimate and an arbitrary infix is not. "Every", not
-    ///      "some": an occurrence sitting inside a longer word IS another word of the input containing
-    ///      the span, and a legitimate correction of that word then aligns the origin test. The
-    ///      proclitic exemption is a DELIBERATE HOLE in exactly that reasoning and not an oversight:
-    ///      <c>בעתון</c> is a longer word containing <c>עתון</c>, so a legitimate correction of
-    ///      <c>בעתון</c> does align the origin test. It is allowed because catching a model that
-    ///      returns the whole clitic-carrying orthographic token is the REASON this matcher is
-    ///      substring-tolerant in the first place; the hole is one clitic wide and is the price of that
-    ///      capability, not a gap the data rule can close; and
-    ///  (3) a forbidden with an EMPTY <c>suggested</c> forbids ANY edit at its span, so it has no second
-    ///      endpoint to lock on and must additionally not CONTAIN a word the input uses elsewhere.
-    ///
-    /// DO NOT MAINTAIN THIS BY HAND AND DO NOT WRITE A POPULATION COUNT HERE - the previous version of
-    /// this block named two forbidden cases when there were four, and was still saying two when there
-    /// were 27. All three clauses are now enforced mechanically over EVERY forbidden entry of EVERY
-    /// proofread gold file by <c>ProofreadAgreementGoldTests.ForbiddenSpans_*</c>, which run in the
-    /// standing deterministic suite; <c>TestData/README.md</c> carries the same rule for the author.
-    ///
-    /// KNOWN RESIDUAL, deliberately not asserted. A MULTI-WORD forbidden span can contain a short word
-    /// that also occurs elsewhere in the input (<c>agree-preserve-04</c>'s <c>מצאתי אותה</c> contains
-    /// <c>את</c>, which that input also uses as a standalone object marker). That is a property of
-    /// Hebrew orthography and cannot be authored away by choosing a different span, so it is bounded by
-    /// the SECOND endpoint instead: the entry's non-empty <c>suggested</c> must also align with the
-    /// produced replacement, and no plausible correction of <c>את</c> yields a string that relates to
-    /// <c>מצאתיה</c>. Clause (3) is exactly the sub-case where that bound does not exist.
-    ///
-    /// WHEN TO CHANGE THE MATCHER INSTEAD. The data-side invariant holds only while produced correction
-    /// spans stay TOKEN-scoped, which is what the measured runs show. A model that emits clause- or
-    /// sentence-level rewrite spans would satisfy <c>origP.Contains(origF)</c> for almost any short
-    /// forbidden span, and no authoring rule could prevent it; that is the trigger for tightening this
-    /// method to token-boundary comparison. Know the cost first: it moves the overreach metric for the
-    /// whole gold file and invalidates every overreach figure ever recorded against it, all of which
-    /// were measured under the substring semantics here.
+    /// Substring tolerance lets a badly chosen forbidden span fire on a legitimate edit elsewhere in the
+    /// input and silently under-count recall. The span rules that prevent it are in TestData/README.md
+    /// ("The forbidden-span rules"), enforced over every gold file by
+    /// <c>ProofreadAgreementGoldTests.ForbiddenSpans*</c>. They hold only while produced spans stay
+    /// token-scoped: if a model emits clause-level spans, tighten this to token-boundary comparison,
+    /// knowing it invalidates every overreach figure recorded under the substring semantics.
     /// </remarks>
     internal static bool ForbiddenMatch(string origP, string sugP, string origF, string sugF)
     {
@@ -1188,7 +1062,6 @@ public class ProofreadQualityTests
             (sugP == sugF || sugF.Contains(sugP, StringComparison.Ordinal) || sugP.Contains(sugF, StringComparison.Ordinal));
     }
 
-    // ─── Gold loading ───
 
     /// <summary>
     /// Load + deserialize a proofread gold file from <c>TestData/{fileName}</c>. Defaults to the Hebrew
@@ -1207,10 +1080,9 @@ public class ProofreadQualityTests
         return cases ?? Array.Empty<HebrewRegressionCase>();
     }
 
-    // ─── Ollama reachability probe (skip-gate) ───
 
     /// <summary>
-    /// The reachability skip-gate, shared with the other live harnesses in this namespace (g1's
+    /// The reachability skip-gate, shared with the other live harnesses in this namespace (
     /// <c>ChunkedAgreementLiveTests</c>) so every live test skips on the SAME probe rather than on a
     /// look-alike that could disagree about whether the server is up.
     /// </summary>
@@ -1240,10 +1112,6 @@ public class ProofreadQualityTests
             return false;
         }
     }
-
-    // ─── Router DI (mirrors HebrewRegressionTests.CreateLanguageEngine's Ai wiring) ───
-
-    // ─── Provider:model parsing for bake-off candidates ───
 
     // Known provider prefixes. We only treat a candidate as provider-prefixed when it begins with one
     // of these (case-insensitive) so Ollama tags that contain a colon (e.g. "qwen3.5:9b") are NEVER
@@ -1286,23 +1154,14 @@ public class ProofreadQualityTests
         => provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ? model : $"{provider}:{model}";
 
     /// <summary>
-    /// THE SUGGESTION DIFF EVERY GOLD SCORE IS EXTRACTED WITH, and the ONE place its shape-guard
-    /// posture is decided. Deliberately NOT <c>new SuggestionDiffService()</c>: that takes the
-    /// <c>HebrewStyleOptions</c> CLASS DEFAULT, which ships
-    /// <c>DropOrthographicallyImpossibleSuggestions = true</c>.
-    ///
-    /// GUARD OFF, ON PURPOSE - this harness measures the MODEL, not the product. Precision, recall,
-    /// fp-rate, overreach and F0.5 are all read off what the model proposed, and a bake-off compares
-    /// those numbers ACROSS models and against bars measured before the guard existed; a layer that
-    /// deletes a model's most obviously wrong output would flatter whichever candidate produces the
-    /// most mechanically impossible Hebrew, and it would do so invisibly.
-    ///
-    /// NOTE WHAT THIS IS NOT: <c>HebrewOrthographyShapeGuardTests.TheGuard_DropsNothingOnEitherGoldCorpusIdealOutput</c>
-    /// and <c>.TheGuard_DropsNoDeclaredGoldCorrection</c> prove the guard is inert on the corpus's own
-    /// inputs and IDEAL outputs, so switching it off here cannot change what the gold DECLARES. They
-    /// say nothing about a live model's actual response, which is exactly the text this diff is run
-    /// against and the only place the guard could fire. Posture pinned by
-    /// <c>MeasurementHarnessGuardPostureTests</c>.
+    /// The suggestion diff every gold score is extracted with, and the one place its shape-guard posture
+    /// is decided. Not <c>new SuggestionDiffService()</c>: the <c>HebrewStyleOptions</c> class default
+    /// ships <c>DropOrthographicallyImpossibleSuggestions = true</c>.
+    /// Guard OFF on purpose: this harness measures the MODEL. Every score is read off what the model
+    /// proposed and compared across models and against bars set before the guard existed; a layer that
+    /// deletes a model's most impossible output would invisibly flatter the worst candidate.
+    /// <c>HebrewOrthographyShapeGuardTests</c> prove the guard inert only on the gold's IDEAL outputs,
+    /// never on a live response. Posture pinned by <c>MeasurementHarnessGuardPostureTests</c>.
     /// </summary>
     internal static SuggestionDiffService GoldScoringDiffService() =>
         new(new Pagedraft.Api.Services.Analysis.Hebrew.HebrewStyleOptions
@@ -1310,7 +1169,6 @@ public class ProofreadQualityTests
             DropOrthographicallyImpossibleSuggestions = false
         });
 
-    // ─── Router DI (mirrors HebrewRegressionTests.CreateLanguageEngine's Ai wiring) ───
 
     private static IAiRouter CreateRouter(string entry)
     {
@@ -1319,29 +1177,12 @@ public class ProofreadQualityTests
     }
 
     /// <summary>
-    /// The <c>Ai:ProviderSettings</c> map the bake-off DI installs. Factored out of
-    /// <see cref="CreateRouter(string,string)"/> and made <c>internal</c> so
-    /// <c>HarnessConfigParityTests</c> can pin it against the SHIPPED appsettings entries by resolving the
-    /// very dictionary the harness uses, instead of restating its values in a second place (which would
-    /// bind a look-alike and drift with the real one still unwatched).
-    ///
-    /// PRODUCTION TUNING PARITY (p2-3). Until this todo the harness wired NO ProviderSettings at
-    /// all, so EVERY candidate — local and cloud — ran at the ProviderTuningOptions class defaults
-    /// (Temperature 0.2, NumPredict/MaxTokens 2048, NumCtx 4096, RepeatPenalty 1.1) instead of the
-    /// shipped Ollama_Proofread / OpenRouter_Proofread entries. That was SYMMETRIC (so p2-2's
-    /// local-vs-cloud comparison stayed valid) but NOT production-faithful. Mirror the shipped
-    /// appsettings values here, using each family's own output knob (NumPredict for Ollama,
-    /// MaxTokens for the OpenAI-compatible/cloud families — ProviderTuningResolver.ResolveOutputTokens,
-    /// p1-2).
-    ///
-    /// ONLY ONE RESOLVED VALUE MOVES: the output cap 2048 -> 4096. Shipped Ollama_Proofread is
-    /// { Temperature 0.2, NumPredict 4096 } — it sets no NumCtx and no RepeatPenalty, so both bind
-    /// the class defaults (4096 / 1.1) that the un-wired harness already used, and Temperature 0.2
-    /// equals the class default too. num_predict is a STOP CONDITION, so raising it can only change
-    /// a generation that would otherwise have been truncated at 2048 tokens. It matters for exactly
-    /// one case class, which is why production fidelity was chosen: a repetition loop (the
-    /// DictaLM-3.0 failure mode that first set Ollama_LineEdit's RepeatPenalty 1.3) runs to 4096 in production, so
-    /// measuring at 2048 would UNDER-report that instability.
+    /// The <c>Ai:ProviderSettings</c> map the bake-off DI installs: the shipped <c>Ollama_Proofread</c> /
+    /// <c>OpenRouter_Proofread</c> values, each family on its own output knob (NumPredict for Ollama,
+    /// MaxTokens for the OpenAI-compatible families). <c>internal</c> so <c>HarnessConfigParityTests</c>
+    /// pins this very dictionary against appsettings instead of a restated copy that could drift.
+    /// Keep the output cap at production's 4096: num_predict is a stop condition, and a repetition loop
+    /// runs to 4096 in production, so a lower cap would under-report that instability.
     /// </summary>
     internal static Dictionary<string, ProviderTuningOptions> BuildHarnessProviderSettings(string provider)
     {
@@ -1355,9 +1196,9 @@ public class ProofreadQualityTests
             // Shipped OpenRouter_Proofread is { Temperature 0.2, MaxTokens 4096, NumCtx 4096 } —
             // byte-identical to what is written here, so this is production fidelity, not a thumb on
             // the scale. RepeatPenalty is deliberately NOT mirrored: the OpenAI-compatible payload has
-            // no such field (p1-3), so writing one would be dead config that reads as configured. Both
+            // no such field, so writing one would be dead config that reads as configured. Both
             // halves of that claim — the identity AND the deliberate omission — are pinned by
-            // HarnessConfigParityTests; this comment no longer asserts them on its own authority.
+            // HarnessConfigParityTests.
             settings[$"{provider}_Proofread"] = new ProviderTuningOptions
             {
                 Temperature = proofreadTuning.Temperature,
@@ -1369,11 +1210,11 @@ public class ProofreadQualityTests
     }
 
     /// <summary>
-    /// The live router wiring, shared with g1's <c>ChunkedAgreementLiveTests</c>. It is
+    /// The live router wiring, shared with <c>ChunkedAgreementLiveTests</c>. It is
     /// <c>internal</c> for the same reason <see cref="BuildHarnessProviderSettings"/> is: a second
     /// harness that re-wired its own DI would be measuring a DIFFERENT provider tuning than the gold
     /// numbers it is being compared against, and the divergence would be invisible. One wiring, one
-    /// tuning, both scopes of the g1 session.
+    /// tuning.
     /// </summary>
     internal static IAiRouter CreateRouter(string provider, string model)
     {
@@ -1404,8 +1245,8 @@ public class ProofreadQualityTests
         // _httpFactory.CreateClient("Ollama") and uses whatever Timeout this named client carries.
         // Production reads it from Ai:Providers:Ollama:TimeoutMinutes (Program.cs), but this harness builds
         // its own ServiceCollection and does NOT bind that key, so the timeout must be set here directly.
-        // The default 2-minute timeout caused cold-start/CPU-spill models (DictaLM-12B, qwen2.5:14b) to hit
-        // HttpClient.Timeout on a single slow case and fail the whole model row. Raise to 10 minutes
+        // The default 2-minute timeout lets a single slow cold-start/CPU-spill case fail the whole model
+        // row. Raise to 10 minutes
         // for the test harness ONLY (production wiring in Program.cs is untouched).
         services.AddHarnessHttpClients(TimeSpan.FromMinutes(10));
         services.Configure<AiOptions>(opts =>

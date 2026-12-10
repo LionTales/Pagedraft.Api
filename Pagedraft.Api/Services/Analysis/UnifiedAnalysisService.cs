@@ -79,32 +79,14 @@ public class UnifiedAnalysisService
     private const int MaxProofreadInputLength = 10_000;
 
     /// <summary>
-    /// THE BOOK -> TIER LOOKUP (model-tier-fast-thinking plan, p3-2). The tier is stored per BOOK, and
-    /// <see cref="AiRequest.Tier"/> is a stamped value rather than something the router derives, so exactly
-    /// one place in this service turns a book id into a tier and every AiRequest it builds carries the
-    /// result.
-    ///
-    /// p3-3 moved the implementation to the shared <see cref="BookAiTierResolver"/>, because
-    /// <see cref="AnalysisContextService"/> and <see cref="StyleBaselineService"/> now need the SAME answer
-    /// for the same book: they resolve the ACTIVE model that <c>BuiltWithModel</c> is compared against, and a
-    /// disagreement between "the tier that ran" and "the tier the freshness gate assumes" makes every profile
-    /// read permanently stale. Fail-safe posture (everything unknown -> Fast) is documented there.
-    ///
-    /// Resolved ONCE per run rather than per request, so a 40-chunk proofread costs one query, not forty.
-    /// be-c03 made that literally true for the CHUNKED runs: <see cref="RunAsync"/> reads the tier once and
-    /// PASSES it to <c>RunProofreadChunkedAsync</c> / <c>RunLineEditChunkedAsync</c>, which are private and
-    /// have no other caller. Before that each chunked runner re-read it, and the two reads decided different
-    /// things - the first the chunk SIZE (whose bound reads the routed provider's num_ctx), the second the
-    /// ROUTE - so a flip between them could size for one provider and send to another. That was INERT at the
-    /// shipped values (both tiers resolve Proofread at num_ctx 4096) and the fix is structural.
-    ///
-    /// The other entry points - <c>RunWithInputAsync</c> and <c>RunStreamingAsync</c> - each build a single
-    /// request and so read once by construction.
-    ///
-    /// tier-ux-rework c1: the lookup is PER TASK, and the task passed here is the same
-    /// <see cref="AiTaskType"/> the request is stamped with (<c>MapToTaskType</c>), never the user-facing
-    /// <c>AnalysisType</c> - so the tier that sized the chunks, the tier stamped on the request, and the tier
-    /// the router keys its <c>{task}_{tier}</c> rung on are one value about one task.
+    /// The book -> tier lookup. The tier is stored per BOOK and <see cref="AiRequest.Tier"/> is stamped, not
+    /// derived by the router, so this is the one place this service turns a book id into a tier. It delegates to
+    /// the shared <see cref="BookAiTierResolver"/> (fail-safe: unknown -> Fast) because
+    /// <see cref="AnalysisContextService"/> and <see cref="StyleBaselineService"/> must get the SAME answer for the
+    /// same book, or every profile read compares against the wrong active model and stays stale. Resolved ONCE per
+    /// run: <see cref="RunAsync"/> passes it to the chunked runners rather than letting them re-read. The task is
+    /// the <see cref="AiTaskType"/> the request is stamped with (<c>MapToTaskType</c>), never the user-facing
+    /// <c>AnalysisType</c>, so the tier that sizes, stamps and routes is one value about one task.
     /// </summary>
     private Task<AiTier> ResolveBookTierAsync(Guid? bookId, AiTaskType task, CancellationToken ct)
         => BookAiTierResolver.ResolveAsync(_db, bookId, task, _logger, ct);
@@ -309,40 +291,24 @@ public class UnifiedAnalysisService
         => chunkOutcomes.Count(c => c.ChunkIndex != RunNoteChunkIndex && c.Outcome != "Succeeded");
 
     /// <summary>
-    /// THE chunked-Proofread reliability rule (be-c01): a chunked Proofread result is UNRELIABLE when ANY chunk
-    /// fell back (<see cref="CountFallbackChunks"/> &gt; 0) or the merged output dropped a span of the input
-    /// (<see cref="ProofreadDroppedContent"/>).
-    ///
-    /// <para>WHY ANY CHUNK. A fallback chunk keeps its SOURCE text, so the merged result reads as "the model found
-    /// nothing to fix there" when the model never read it. Since c19 every chunk whose model call FAILS is such a
-    /// chunk: a cloud timeout, 5xx or transport error after <see cref="ModelCallRetry"/>'s one retry, and a LOCAL
-    /// timeout or an Ollama 500 after its ONE attempt (never retried, be-c03). So a provider that is down or slow on
-    /// every chunk persisted ResultText == source, 0 suggestions, Succeeded and not flagged: the whole-book run
-    /// counted the chapter proofread, <c>Plan</c> counted it fresh, the retry-failed record never listed it, and the
-    /// export did not skip it. A flagged result reaches every one of those consumers through the flag they already
-    /// read. It does NOT undo the supersede: <c>ArchivePreviousActiveAsync</c> still archives the previous Active
-    /// result and marks its pending suggestions Superseded before this result is saved, and they stay Superseded
-    /// (recorded open gap; the chapter is visibly failed and retryable, but the old suggestions are not restored).</para>
-    ///
-    /// <para>WHY NOT A FRACTION. Measured on the dev DB (2026-10-13, every chunked Proofread run log): 179 runs,
-    /// 1,284 chunks, 15 fallback chunks in 5 runs. All 5 were real failures (a repetition loop 89% longer than its
-    /// input, two unrelated outputs at word similarity 0.00, an Ollama 500 run with 5 of 7 chunks lost, one with 7
-    /// of 7 lost and persisted reliable), so "any" flags 5 of 179 (2.8%) with no false positive seen, and any
-    /// threshold above one chunk would have passed the three runs that lost exactly one chunk (1 of 8, 1 of 3,
-    /// 1 of 2). A chapter that is only partly proofread is not proofread: the author is told so and can retry it.</para>
-    ///
-    /// <para>NOT a fallback: a whitespace-only chunk (Succeeded, nothing to proofread), and the merge fail-safe
-    /// (<see cref="MergeFallbackOutcome"/>): it keeps every chunk's output and only re-joins them, so it is
-    /// recorded as a run-log note, not as unreliability.</para>
+    /// THE chunked-Proofread reliability rule: a chunked Proofread result is UNRELIABLE when ANY chunk fell back
+    /// (<see cref="CountFallbackChunks"/> &gt; 0) or the merged output dropped a span of the input
+    /// (<see cref="ProofreadDroppedContent"/>). A fallback chunk keeps its SOURCE text, which reads as "nothing to
+    /// fix" though the model never read it, and every chunk whose model call fails is one. The flag is what the
+    /// whole-book run, <c>Plan</c>, the retry-failed record and the export read. Any, not a fraction: a partly
+    /// proofread chapter is not proofread, and a threshold above one chunk passes real failures that lost exactly
+    /// one. NOT a fallback: a whitespace-only chunk, and the merge fail-safe (<see cref="MergeFallbackOutcome"/>),
+    /// which keeps every output and is a run-log note. The flag does not undo the supersede: the previous result's
+    /// pending suggestions stay Superseded.
     /// </summary>
     internal static bool ChunkedProofreadIsUnreliable(int fallbackChunks, bool droppedContent)
         => fallbackChunks > 0 || droppedContent;
 
     /// <summary>
     /// The run-level note recorded in <see cref="AnalysisRunLog.ChunkDetailsJson"/> when
-    /// <see cref="ProofreadChunkMerge"/> fell back to joining the chunk outputs with their separators (be-c01);
-    /// null when the merge aligned to the source. Before this the fail-safe only logged a Warning to stdout, so a
-    /// run log could not tell a merged-by-replay result from a merged-by-join one.
+    /// <see cref="ProofreadChunkMerge"/> fell back to joining the chunk outputs with their separators;
+    /// null when the merge aligned to the source. It lets a run log tell a merged-by-replay result from a
+    /// merged-by-join one.
     /// </summary>
     internal static AnalysisChunkOutcome? MergeFailSafeNote(bool alignedToSource, int chunkCount)
         => alignedToSource
@@ -355,7 +321,7 @@ public class UnifiedAnalysisService
             };
 
     /// <summary>
-    /// TEST-ONLY seam (be-c01): replaces <see cref="ProofreadChunkMerge.Merge"/>'s result in
+    /// TEST-ONLY seam: replaces <see cref="ProofreadChunkMerge.Merge"/>'s result in
     /// <see cref="RunProofreadChunkedAsync"/>. The fail-safe is unreachable from the real chunker (its chunks are
     /// always the source's characters), so this is the only way a test can drive the fail-safe's run-log note
     /// through the runner. Null in production; nothing outside the test assembly sets it.
@@ -363,21 +329,12 @@ public class UnifiedAnalysisService
     internal Func<ProofreadChunkMerge.Result, ProofreadChunkMerge.Result>? ProofreadMergeResultForTest { get; set; }
 
     /// <summary>
-    /// PERSIST, THEN SIGNAL — the read-after-write contract for every async-job seam, as ONE call so it
-    /// cannot be split again (be-c01).
-    ///
-    /// The FE polls <c>analysis-progress</c> and, the moment it sees <see cref="AnalysisProgressStatus.Succeeded"/>,
-    /// GETs <c>analysis-jobs/{jobId}</c> — <c>AnalysisController.GetAnalysisByJobId</c>, which queries
-    /// <c>AnalysisResults</c> by (ChapterId, BookId, JobId) on a DIFFERENT DbContext. So the row must be
-    /// COMMITTED before the status flips, or that GET 404s and the run is reported as failed even though it
-    /// succeeded. That is not theoretical: both chunked paths used to signal Succeeded and only then run
-    /// <c>ArchivePreviousActiveAsync</c> + <c>ApplyAnalysisRepairAsync</c> (LLM-backed) before saving, a window
-    /// SECONDS wide, and a user hit the 404 on a 10-chunk Hebrew Proofread.
-    ///
-    /// The previous defence was a comment on the generic path stating the ordering; the two chunked paths
-    /// broke it anyway. Hence a mechanism: call THIS instead of <c>SaveChangesAsync</c> at any seam that
-    /// stamps <see cref="AnalysisResult.JobId"/>. No-op on the signal half when <paramref name="jobId"/> is
-    /// null (the synchronous /analyze path, which returns the row directly and never polls).
+    /// PERSIST, THEN SIGNAL: the read-after-write contract for every async-job seam, as ONE call so it cannot be
+    /// split. The FE GETs <c>analysis-jobs/{jobId}</c> (<c>AnalysisController.GetAnalysisByJobId</c>, on a
+    /// DIFFERENT DbContext) the moment it sees <see cref="AnalysisProgressStatus.Succeeded"/>, so the row must be
+    /// COMMITTED before the status flips, or that GET 404s and a successful run is reported failed. Call this
+    /// instead of <c>SaveChangesAsync</c> at any seam that stamps <see cref="AnalysisResult.JobId"/>. The signal
+    /// half is a no-op when <paramref name="jobId"/> is null (the synchronous /analyze path, which never polls).
     /// </summary>
     private async Task PersistThenMarkJobSucceededAsync(
         Guid? jobId, string succeededMessage, CancellationToken ct)
@@ -456,7 +413,7 @@ public class UnifiedAnalysisService
         var bookId = context.BookId;
         var chapterId = context.ChapterId;
         var sceneId = context.SceneId;
-        // The BOOK's model tier for THIS task (p3-2; per-task since tier-ux-rework c1), resolved ONCE and used
+        // The BOOK's model tier for THIS task, resolved ONCE and used
         // for both the chunk sizing below (the target depends on the routed provider's window) and the
         // AiRequest stamp further down.
         var tier = await ResolveBookTierAsync(bookId, MapToTaskType(analysisType), ct);
@@ -468,7 +425,7 @@ public class UnifiedAnalysisService
             // stays inside the model's reliable window. The configured EffectiveProofreadChunkTargetWords is the
             // CEILING (English keeps today's 500); dense scripts shrink from the token math (see helper).
             // Goes through the SHARED accessor so /api/config/analysis-chunk-thresholds cannot drift from what
-            // is chunked here — the client picks async-vs-sync off that endpoint (p1-4).
+            // is chunked here — the client picks async-vs-sync off that endpoint.
             var chunkTargetWords = ProofreadChunkTargetWordsFor(opts, language, tier);
             var maxParallel = Math.Max(1, opts.MaxParallelProofreadChunks);
             var wordCount = WordCount(inputText);
@@ -489,7 +446,7 @@ public class UnifiedAnalysisService
             var opts = _aiOptions.Value;
             // Same language-aware sizing as Proofread: EffectiveLineEditChunkTargetWords is the Latin ceiling,
             // dense scripts shrink from the token math so a Hebrew chunk stays within the model window. Same
-            // shared accessor, same lockstep with the client-facing thresholds endpoint (p1-4).
+            // shared accessor, same lockstep with the client-facing thresholds endpoint.
             var chunkTargetWords = LineEditChunkTargetWordsFor(opts, language, tier);
             var maxParallel = Math.Max(1, opts.MaxParallelLineEditChunks);
             var wordCount = WordCount(inputText);
@@ -531,13 +488,13 @@ public class UnifiedAnalysisService
             _progress.SetStatus(jobId.Value, AnalysisProgressStatus.Running, $"Running {analysisType}…");
 
         var llmSw = Stopwatch.StartNew();
-        // be-c03, scoped by final-r02: ONLY Proofread and LineEdit are WRAPPED by ModelCallRetry, the same policy as
+        // ONLY Proofread and LineEdit are WRAPPED by ModelCallRetry, the same policy as
         // one chunk of their chunked loops, so a chapter short enough to run single-shot and a long one that chunks
         // meet a cloud timeout, a 5xx or a 429 the same way (one retry where the policy allows it; a local timeout or
         // an Ollama 500 never retried). A failure that survives the retry still throws here and fails the job, as
         // before. The retry touches the job first so a second full timeout cannot outlive the tracker's 30-minute
         // expiry. Every OTHER type (Linguistic, Literary, Summarization, Custom, chapter QA, the book-level types)
-        // calls the router directly, as before be-c03: none of them chunks, so there is no chunk policy to match, and
+        // calls the router directly: none of them chunks, so there is no chunk policy to match, and
         // on sync /analyze an author is waiting (the reason Q&A and Explain stay unwrapped), where one retry would
         // double a 300 s cloud timeout.
         var response = analysisType is AnalysisType.Proofread or AnalysisType.LineEdit
@@ -679,7 +636,7 @@ public class UnifiedAnalysisService
         // Persist, THEN signal Succeeded — see PersistThenMarkJobSucceededAsync for why the two are one call.
         await PersistThenMarkJobSucceededAsync(jobId, $"{analysisType} finished", ct);
 
-        // be-c03: a persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
+        // A persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
         // Deliberately AFTER the signal: it feeds the repair layer of LATER runs, not this row's readability,
         // and CharacterAnalysis is not an async-dispatchable type (see AnalysisController's asyncSupported
         // allowlist), so on any run that signals a job this call is already a no-op.
@@ -719,7 +676,7 @@ public class UnifiedAnalysisService
 
         _logger.LogInformation("Running {Scope}/{Type} with provided input", scope, analysisType);
         var llmSw = Stopwatch.StartNew();
-        // be-c03: NOT wrapped by ModelCallRetry. Its one caller is Book-scope Q&A (BookIntelligenceService.AskAsync),
+        // NOT wrapped by ModelCallRetry. Its one caller is Book-scope Q&A (BookIntelligenceService.AskAsync),
         // an author waiting on a question with no chunked twin, so there is no short/long inconsistency to remove,
         // and a retry would double the wait behind the spinner; the author re-asks instead.
         var response = await _router.CompleteAsync(request, ct);
@@ -821,7 +778,7 @@ public class UnifiedAnalysisService
 
         await _db.SaveChangesAsync(ct);
 
-        // be-c03: a persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
+        // A persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
         InvalidateBookEntitiesIfNameSource(analysisType, bookId);
 
         _logger.LogInformation("Analysis {Id} persisted ({Scope}/{Type})", result.Id, scope, analysisType);
@@ -829,7 +786,7 @@ public class UnifiedAnalysisService
     }
 
     /// <summary>
-    /// be-c03 cache-refresh trigger: <see cref="IBookEntityProvider"/> harvests its per-book proper-noun LEAVE
+    /// Cache-refresh trigger: <see cref="IBookEntityProvider"/> harvests its per-book proper-noun LEAVE
     /// set partly from the book's stored ACTIVE <see cref="AnalysisType.CharacterAnalysis"/> results, so every
     /// seam that PERSISTS one (and archives the previous one) has just changed a harvest source. Drop the cached
     /// set here so the next analysis rebuilds it with the new names — a stale set that MISSES a name is not
@@ -897,7 +854,7 @@ public class UnifiedAnalysisService
 
         var sb = new StringBuilder();
         var streamSw = new Stopwatch();
-        // be-c03: NOT wrapped by ModelCallRetry: tokens are yielded to the client as they arrive, so a failure after
+        // NOT wrapped by ModelCallRetry: tokens are yielded to the client as they arrive, so a failure after
         // the first token cannot be re-sent without duplicating text the author already saw.
         await using (var streamEnumerator = _router.StreamCompleteAsync(request, ct).GetAsyncEnumerator(ct))
         {
@@ -1029,7 +986,7 @@ public class UnifiedAnalysisService
 
         await _db.SaveChangesAsync(ct);
 
-        // be-c03: a persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
+        // A persisted CharacterAnalysis is a harvest source for the per-book proper-noun LEAVE set.
         InvalidateBookEntitiesIfNameSource(analysisType, bookId);
     }
 
@@ -1041,7 +998,7 @@ public class UnifiedAnalysisService
     /// The book this raw run belongs to, threaded from the caller (BookIntelligenceService knows it) so the
     /// repair layer can fetch the per-book proper-noun LEAVE set — the SAME id the persisted seams pass. It is
     /// optional ONLY as the fail-safe for a caller with genuinely no book context: null degrades to Guid.Empty,
-    /// i.e. an empty entity set (the pre-e3 behaviour), never a crash.
+    /// i.e. an empty entity set, never a crash.
     /// </param>
     public async Task<string> RunRawAsync(
         string inputText,
@@ -1053,9 +1010,8 @@ public class UnifiedAnalysisService
     {
         // COMPOSITION, not a copy: the public seam is literally "generate, then repair". Splitting the body
         // into the two internal halves below is what lets the ONE batching caller
-        // (BookIntelligenceService.SummarizeChaptersAsync) defer the repair half without any second code path
-        // — so this seam and the batched seam cannot drift apart (the exact bug class that shipped twice on
-        // this feature: the glossary skipped RunRawAsync, then the entity lever skipped it).
+        // (BookIntelligenceService.SummarizeChaptersAsync) defer the repair half without any second code path,
+        // so this seam and the batched seam cannot drift apart (a repair stage added to one would skip the other).
         var pending = await RunRawDeferredRepairAsync(inputText, analysisType, instruction, language, bookId, ct);
         return await CompleteDeferredRepairAsync(pending, ct);
     }
@@ -1105,7 +1061,7 @@ public class UnifiedAnalysisService
             JsonMode = analysisType is AnalysisType.LineEdit or AnalysisType.LinguisticAnalysis
         };
 
-        // be-c03: NOT wrapped by ModelCallRetry (this is also RunRawAsync's model call). The callers are
+        // NOT wrapped by ModelCallRetry (this is also RunRawAsync's model call). The callers are
         // BookIntelligenceService's summarization and book-profile builds, never Proofread / LineEdit, so no
         // chunked twin exists to be consistent with; they own their failure semantics (a failed summarize call
         // aborts its window while windows already committed stay committed and are skipped as fresh next time;
@@ -1129,35 +1085,19 @@ public class UnifiedAnalysisService
         DeferredRepairRawRun pending,
         CancellationToken ct = default)
     {
-        // Apply the SAME analysis-output repair layer the persisted seams (RunAsync / RunWithInputAsync /
-        // streaming / chunked LineEdit) run. Without this, a Hebrew Summarization routed through this raw
-        // path — which BookIntelligenceService.SummarizeChaptersAsync persists into ChunkSummary.SummaryText
-        // — would skip the shipped glossary repair and leak English that every other summarization run has
-        // cleaned. The repair layer is type-aware and fail-safe: for the non-target types RunRawAsync also
-        // serves (BookOverview / CharacterAnalysis / StoryAnalysis) it is a strict no-op that returns the
-        // text byte-identical. Summarization and Synopsis are the two plain-text types this seam repairs
-        // (structuredJson null for both), while BookOverview / CharacterAnalysis / StoryAnalysis stay strict
-        // no-ops here because their structured arms blank-guard on a null structuredJson.
-        // SEAM PARITY (be-c02): the bookId is THREADED FROM THE CALLER, exactly like the persisted seams
-        // (RunAsync / RunWithInputAsync / streaming / chunked LineEdit) do — RunRawAsync takes raw inputText
-        // rather than a book/chapter target, but every real caller (BookIntelligenceService's
-        // SummarizeChaptersAsync + BuildBookProfileAsync) HAS the book in scope and passes it. That gives the
-        // dynamic stage the per-book proper-noun LEAVE set, so a character/place name of THIS book is spared
-        // here too. It matters most for Summarization — the one type this seam actually repairs, whose output
-        // is persisted to ChunkSummary.SummaryText and names characters constantly (a sentence-initial Latin
-        // name is NOT spared by the classifier's Title-Case-mid-sentence proper-noun rule, so the entity set is
-        // the only thing standing between it and a rewrite).
-        // A null bookId is the FAIL-SAFE for a caller with no book context: it degrades to Guid.Empty, and
-        // BookEntityProvider.GetEntitiesAsync(Guid.Empty) returns an empty set — the pre-e3 behaviour, byte-
-        // identical to what this seam did before. Under the rollback Mode=Glossary/Off the dynamic stage does
-        // not run here at all (and the provider is never consulted).
+        // Apply the SAME repair layer the persisted seams run, so a Hebrew Summarization through this raw path
+        // (persisted into ChunkSummary.SummaryText) is cleaned like every other. Summarization and Synopsis are
+        // the plain-text types this seam repairs (structuredJson null); BookOverview / CharacterAnalysis /
+        // StoryAnalysis stay strict no-ops because their structured arms blank-guard on a null structuredJson.
+        // The bookId is threaded from the caller so the dynamic stage gets the per-book proper-noun LEAVE set:
+        // the classifier does not spare a sentence-initial Latin name, so the entity set is what keeps a
+        // character's name in a summary from being rewritten. A null bookId (no book context) degrades to
+        // Guid.Empty, an empty entity set.
         var (_, repaired) = await ApplyAnalysisRepairAsync(
             structuredJson: null, cleanContent: pending.UnrepairedText, pending.AnalysisType,
             pending.Language, pending.BookId, ct);
         return repaired;
     }
-
-    // ─── Proofread chunking (paragraph/sentence aware) ───────────────
 
     /// <summary>Structured chunk for proofread with merge separator and soft overlap context (prefix only).</summary>
     private sealed record ProofreadChunk(string Text, string SeparatorAfter, string? OverlapPrefix);
@@ -1165,7 +1105,6 @@ public class UnifiedAnalysisService
     /// <summary>
     /// Structured chunk for LineEdit with merge separator and soft overlap context
     /// (both prefix from previous chunk and suffix from next chunk).
-    /// This will be used by the LineEdit chunking pipeline.
     /// </summary>
     private sealed record LineEditChunk(
         string Text,
@@ -1301,7 +1240,7 @@ public class UnifiedAnalysisService
     ///   <see cref="ProofreadChunkMerge"/>'s fail-safe; the merge copies the source's own whitespace instead)
     /// - OverlapPrefix: trailing sentences from previous chunk (read-only [CONTEXT_BEFORE])
     /// The pieces are trimmed and re-joined with canonical separators, so a chunk's whitespace is NOT the source's;
-    /// the merge maps it back (c17). Never merge chunk outputs by joining them with SeparatorAfter.
+    /// the merge maps it back. Never merge chunk outputs by joining them with SeparatorAfter.
     /// </summary>
     private static List<ProofreadChunk> ChunkForProofread(string fullText, int targetWordsPerChunk)
     {
@@ -1359,7 +1298,7 @@ public class UnifiedAnalysisService
         return result;
     }
 
-    // ─── Test seams (InternalsVisibleTo Pagedraft.Api.Tests) ──────────────────────────────────────────────
+    // Test seams (InternalsVisibleTo Pagedraft.Api.Tests).
     // The chunk records above are private, so tests observe the chunker through these plain-tuple projections
     // rather than reflecting on the private return types. They call the real chunkers, so a test on chunk count
     // / boundaries / OverlapPrefix exercises the production path exactly.
@@ -1398,40 +1337,16 @@ public class UnifiedAnalysisService
 
     /// <summary>
     /// Language-aware effective per-chunk WORD target for the proofread / LineEdit chunker. Sizes each chunk by
-    /// an ESTIMATED-TOKEN footprint rather than a raw word count, so a dense-script (Hebrew/Arabic) chunk gets
-    /// FEWER words than an English chunk for the SAME token footprint and therefore stays inside the model's
-    /// reliable context window (Ollama silently TRUNCATES past num_ctx, which is what makes an over-long Hebrew
-    /// chunk trip the proofread reliability guard).
-    ///
-    /// Two bounds, both derived from the SHARED estimator helpers (no duplicated char/token constants):
-    ///
-    ///  (A) LANGUAGE-NORMALIZED CEILING. The configured ceiling (<paramref name="configuredCeiling"/>, the
-    ///      effective 500) is defined in LATIN words; its token footprint is
-    ///      <c>ceiling * AvgCharsPerWord / charsPerToken("en")</c>. Re-expressing that SAME token footprint in
-    ///      THIS language's words gives
-    ///          <c>ceiling * charsPerToken(lang) / charsPerToken("en")</c>
-    ///      (AvgCharsPerWord cancels). charsPerToken is 4.0 for Latin and 2.0 for Hebrew/Arabic
-    ///      (<see cref="BookContextAssembler.CharsPerTokenForLanguage"/>), so Latin keeps the full 500 while
-    ///      Hebrew resolves to ~250 — the "~half" falls out of the density ratio, it is not hardcoded.
-    ///
-    ///  (B) WINDOW FIT. Independently, the chunk INPUT plus its generated OUTPUT plus the prompt/system overhead
-    ///      plus a safety margin must fit the model's context window (num_ctx). Unlike the whole-book review
-    ///      (where a small generation coexists with a large context, the model
-    ///      <see cref="AiOptions.EffectiveBookContextTokenBudget"/> assumes), a proofread/LineEdit response is a
-    ///      CORRECTED COPY of the input, so OUTPUT ≈ INPUT. We therefore split the generation window in HALF for
-    ///      input vs output, after subtracting the SAME prompt-overhead + safety-margin reserves the book-context
-    ///      budget uses (reused from <see cref="AiOptions"/> so the accounting is single-sourced):
-    ///          generationWindow = numCtx - BookContextPromptReserveTokens - BookContextSafetyMarginTokens
-    ///          availableInputTokens = generationWindow / 2   (output ≈ input)
-    ///      num_ctx is resolved through the SAME provider/task tuning precedence the model uses at request time
-    ///      (<see cref="BookContextAssembler.ResolveNumCtxForTask"/>). Converting to words for this language:
-    ///          wordsThatFitWindow = availableInputTokens * charsPerToken(lang) / AvgCharsPerWord.
-    ///      This only bites when the window is tighter than the language ceiling footprint.
-    ///
-    /// The result is <c>min(A, B)</c>, floored at 1 so a chunk is always made. Latin is unchanged at the
-    /// production config (500); Hebrew halves via (A) and shrinks further via (B) on a tight window. This only
-    /// changes HOW OFTEN the reliability guard LEGITIMATELY trips; the <c>ProofreadResultUnreliable</c> semantics
-    /// are untouched.
+    /// its ESTIMATED-TOKEN footprint, so a dense-script (Hebrew/Arabic) chunk gets FEWER words for the same
+    /// footprint and stays inside the model's context window (Ollama silently TRUNCATES past num_ctx). Both
+    /// bounds use the shared estimator (<see cref="BookContextAssembler.CharsPerTokenForLanguage"/>):
+    ///  (A) The configured ceiling (<paramref name="configuredCeiling"/>) is in LATIN words; re-expressed in this
+    ///      language's words it is <c>ceiling * charsPerToken(lang) / charsPerToken("en")</c>, so Hebrew gets
+    ///      about half from the density ratio, not from a hardcoded half.
+    ///  (B) A proofread/LineEdit response is a CORRECTED COPY of its input (output ≈ input), so the input gets HALF
+    ///      of num_ctx minus the same prompt reserve and safety margin the book-context budget uses, with num_ctx
+    ///      resolved as the request will be (<see cref="BookContextAssembler.ResolveNumCtxForTask"/>).
+    /// Returns <c>min(A, B)</c>, floored at 1 so a chunk is always made.
     /// </summary>
     internal static int EffectiveChunkTargetWords(
         AiOptions opts, AiTaskType task, string? language, int configuredCeiling, AiTier tier = AiTier.Fast)
@@ -1456,11 +1371,9 @@ public class UnifiedAnalysisService
         // margin, so overlap tokens do not push any chunk past the window. It is a latent coupling: if the
         // proofread num_ctx were ever dropped well below the current 4096, bound (B) could tighten enough
         // that the uncharged overlap causes actual window overflow.
-        // LANGUAGE- and TIER-aware since p3-2: the window belongs to the provider this (task, language, tier)
-        // actually ROUTES to, not to the bare task key. Before p3-2 the sizer passed neither, so an English
-        // Proofread was sized against the bare "Proofread" entry while the router ran "Proofread_en" - a
-        // divergence that was harmless only because both name the same provider (pinned by p1-4's
-        // ChunkSizerAndRouter_ResolveTheSameWindow_ForAnEnglishProofreadAndLineEdit).
+        // LANGUAGE- and TIER-aware: the window belongs to the provider this (task, language, tier) actually
+        // ROUTES to (e.g. "Proofread_en" for English), never the bare task key, which can name a different
+        // provider (pinned by ChunkSizerAndRouter_ResolveTheSameWindow_ForAnEnglishProofreadAndLineEdit).
         var numCtx = BookContextAssembler.ResolveNumCtxForTask(opts, task, language, tier);
         var generationWindow = numCtx
             - Math.Max(0, opts.BookContextPromptReserveTokens)
@@ -1476,22 +1389,13 @@ public class UnifiedAnalysisService
 
     /// <summary>
     /// THE per-chunk word target Proofread will actually be chunked at, for this language and the CURRENTLY
-    /// ROUTED model's window. Call this rather than <see cref="EffectiveChunkTargetWords"/> directly.
-    ///
-    /// WHY IT EXISTS (model-tier plan, p1-4). Exactly two surfaces must produce this number and they must
-    /// never disagree: <see cref="RunAsync"/>, which decides whether to chunk and at what size, and
-    /// <c>GET /api/config/analysis-chunk-thresholds</c>
-    /// (<see cref="Controllers.ConfigController.GetAnalysisChunkThresholds"/>), which the CLIENT uses to pick
-    /// the async analysis-jobs flow over sync <c>/analyze</c>. If the endpoint returns a larger target than
-    /// RunAsync sizes at, the client picks sync for a chapter the server then chunks, and a long chapter
-    /// mis-routes. Both used to spell out the same three arguments (task + language + the task's configured
-    /// ceiling) at their own call site, so the two could drift apart one argument at a time; now the tuple
-    /// exists once and "in lockstep" is structural rather than a convention.
-    ///
-    /// TIER-SENSITIVE: the target's bound (B) reads
-    /// <see cref="BookContextAssembler.ResolveNumCtxForTask"/>, so anything that changes which provider (and
-    /// therefore which <c>Ai:ProviderSettings</c> entry) Proofread routes to can move this number — see the
-    /// crossover pinned in <c>ChunkThresholdBoundDominanceTests</c>.
+    /// ROUTED model's window. Call this rather than <see cref="EffectiveChunkTargetWords"/> directly: it is the
+    /// one tuple both <see cref="RunAsync"/> (whether and how to chunk) and
+    /// <see cref="Controllers.ConfigController.GetAnalysisChunkThresholds"/> (which the CLIENT uses to pick the
+    /// async jobs flow over sync <c>/analyze</c>) read. If the endpoint returned a larger target than RunAsync
+    /// sizes at, the client would pick sync for a chapter the server then chunks. Tier-sensitive: bound (B)
+    /// reads <see cref="BookContextAssembler.ResolveNumCtxForTask"/>, so a change in which provider Proofread
+    /// routes to can move it (<c>ChunkThresholdBoundDominanceTests</c>).
     /// </summary>
     internal static int ProofreadChunkTargetWordsFor(AiOptions opts, string? language, AiTier tier = AiTier.Fast)
         => EffectiveChunkTargetWords(opts, AiTaskType.Proofread, language, opts.EffectiveProofreadChunkTargetWords, tier);
@@ -1522,8 +1426,6 @@ public class UnifiedAnalysisService
         }
         return result;
     }
-
-    // ─── Dialogue-aware chunking rules ─────────────────────────────
 
     /// <summary>When inside a dialogue block and a chunk would exceed the target, allow up to 30% overflow to keep the block intact.</summary>
     internal const double DialogueOverflowMultiplier = 1.3;
@@ -1602,8 +1504,6 @@ public class UnifiedAnalysisService
         if (parts.Count == 0) return "";
         return string.Join(" ", parts.Take(count)).Trim();
     }
-
-    // ─── LineEdit chunk merging ──────────────────────────────────────
 
     /// <summary>
     /// Merge per-chunk LineEdit results into a single <see cref="LineEditResult"/>.
@@ -1740,22 +1640,15 @@ public class UnifiedAnalysisService
     }
 
     /// <summary>
-    /// Post-parse normalization for LineEdit suggestions, applied to every successful parse/salvage
-    /// path so the persisted StructuredResult is clean — not only the derived cards. Three
-    /// deterministic passes, in order (OverallFeedback and every surviving suggestion's fields —
-    /// Reason, Category, ... — are preserved verbatim):
-    ///  1. DROP no-op suggestions. Two cases are treated as no-ops: (a) Original == Suggested after
-    ///     trimming + Unicode normalization (reuses <see cref="IsNoOpSuggestion"/>); and (b)
-    ///     suggestions that differ ONLY by SURROUNDING (leading/trailing) punctuation or whitespace,
-    ///     e.g. the real "לא," -> "לא" repetition-loop noise the diagnostic flagged. "Surrounding"
-    ///     is deliberately conservative — internal punctuation changes (e.g. "טוב, מאוד" -> "טוב מאוד")
-    ///     are a REAL edit and are kept.
-    ///  2. DEDUPE on the (Original, Suggested) pair (trimmed + normalized, ordinal), keeping the
-    ///     FIRST occurrence and preserving order — the live run emitted ~10 identical cards.
-    ///  3. CAP the survivors at <see cref="MaxLineEditSuggestions"/> as a backstop against a
-    ///     pathological run whose near-identical entries slipped past the exact-pair dedupe.
-    /// An optional <paramref name="logger"/> gets a single LogWarning ONLY when the cap actually
-    /// truncates (i.e. raw suggestions beyond the cap were left unevaluated) — not on every call.
+    /// Post-parse normalization for LineEdit suggestions, applied on every successful parse/salvage path so
+    /// the persisted StructuredResult is clean, not only the derived cards. Three passes, in order, keeping
+    /// OverallFeedback and every surviving suggestion's fields verbatim:
+    ///  1. DROP no-ops: Original == Suggested after trim + normalization (<see cref="IsNoOpSuggestion"/>), or a
+    ///     difference only in SURROUNDING punctuation/whitespace ("לא," -> "לא", repetition-loop noise). An
+    ///     internal punctuation change ("טוב, מאוד" -> "טוב מאוד") is a REAL edit and stays.
+    ///  2. DEDUPE on the normalized (Original, Suggested) pair; the first occurrence wins, order is kept.
+    ///  3. CAP at <see cref="MaxLineEditSuggestions"/>, a backstop for near-identical entries the dedupe misses.
+    /// <paramref name="logger"/> gets one warning ONLY when the cap leaves raw suggestions unevaluated.
     /// </summary>
     internal static LineEditResult NormalizeLineEditSuggestions(LineEditResult result, ILogger? logger = null)
     {
@@ -1857,22 +1750,13 @@ public class UnifiedAnalysisService
     private static readonly char[] WhitespaceSeparators = [' ', '\t', '\n', '\r', ' '];
 
     /// <summary>
-    /// True when a suggestion collapses a MULTI-WORD span down to bare, NON-EMPTY punctuation — e.g. a whole
-    /// clause "-> ,". Anchored verbatim, this deletes the entire clause while presenting as a trivial
-    /// punctuation change ("change a comma but remove a full line"), the signature garbage a repetition loop
-    /// emits (observed live as an over-broad "replace a clause with a comma" edit, never as an empty Suggested).
-    /// A coherent line edit that shortens text still leaves real words, so a Suggested containing ANY letter or
-    /// digit is always kept. Only a Suggested that is non-empty yet has no alphanumeric content is suspect, and
-    /// even then only when the Original is a multi-word span (&gt;= 3 whitespace-separated tokens) — a small
-    /// stray-word or doubled-word deletion is legitimate copyediting and is preserved.
-    /// <para>
-    /// An EMPTY Suggested (a clean full-clause DELETION, e.g. Original "בסופו של דבר" -> "") is deliberately
-    /// PRESERVED: it is a legitimate conciseness edit, not the "clause -> comma" garbage, and no observed loop
-    /// emits an empty Suggested for a multi-word Original. A genuinely runaway deletion is already backstopped
-    /// upstream by the chunk-level <see cref="IsLikelyLineEditRepetitionLoop"/> guard, which discards the whole
-    /// ballooned chunk before its suggestions are ever parsed — so this secondary guard need not (and must not)
-    /// catch empty deletions.
-    /// </para>
+    /// True when a suggestion collapses a MULTI-WORD Original (&gt;= 3 whitespace-separated tokens) to NON-EMPTY
+    /// punctuation with no letter or digit, e.g. a whole clause "-> ,". Anchored verbatim it deletes the clause
+    /// while presenting as a punctuation change: repetition-loop garbage. A Suggested with any letter or digit is
+    /// a real rewrite, and a shorter Original is a legitimate stray-word deletion; both are kept. An EMPTY
+    /// Suggested (a clean full-clause deletion) is kept on purpose too: it is a legitimate conciseness edit, and a
+    /// runaway deletion is already discarded upstream by <see cref="IsLikelyLineEditRepetitionLoop"/>, so this
+    /// guard must not catch empty deletions.
     /// </summary>
     private static bool IsIncoherentCollapseSuggestion(LineEditSuggestion suggestion)
     {
@@ -1913,14 +1797,10 @@ public class UnifiedAnalysisService
     /// Updates AnalysisProgressTracker for live progress polling.
     /// </summary>
     /// <param name="tier">
-    /// The book's tier, PASSED IN rather than resolved here (be-c03). Private, and <see cref="RunAsync"/> is
-    /// its only PRODUCTION caller, so the value is always the same one that sized the chunks - see the note
-    /// below.
-    /// BEFORE CHANGING THIS SIGNATURE AGAIN (final-r02): it also has REFLECTIVE callers -
-    /// <c>AnalysisRunLogTests.RunLineEditChunkedAsync_*</c> builds the argument array by POSITION through
-    /// <c>GetMethod(...).Invoke(...)</c>, so a reordered or inserted parameter does NOT fail the build; it
-    /// fails at run time as an argument-count/type mismatch, or worse, binds silently. Grep the test
-    /// assembly for the method name whenever this list changes.
+    /// The book's tier, PASSED IN from <see cref="RunAsync"/>, the only production caller, so it is the value
+    /// that sized the chunks. <c>AnalysisRunLogTests.RunLineEditChunkedAsync_*</c> also call this by reflection
+    /// with a POSITIONAL argument array: a reordered or inserted parameter still builds, then fails or binds
+    /// silently at run time, so grep the test assembly for the method name whenever this list changes.
     /// </param>
     private async Task<AnalysisResult> RunLineEditChunkedAsync(
         string inputText,
@@ -1939,7 +1819,7 @@ public class UnifiedAnalysisService
         CancellationToken ct)
     {
         var taskType = MapToTaskType(AnalysisType.LineEdit);
-        // The book's tier arrives from RunAsync's single read (be-c03) and is stamped on every chunk below.
+        // The book's tier arrives from RunAsync's single read and is stamped on every chunk below.
         // A long chapter never reaches RunAsync's single-shot request, so a tier stamped only there would
         // leave every chunked run on the local tier while the UI said otherwise. LineEdit is NOT in
         // AiTierPolicy.TieredTasks, so the value is inert here today - stamped anyway so the two chunked
@@ -2009,7 +1889,7 @@ public class UnifiedAnalysisService
 
             await semaphore.WaitAsync(ct);
             var chunkSw = Stopwatch.StartNew();
-            string? retryNote = null; // c19: set when the model call was retried once after a transient failure
+            string? retryNote = null; // set when the model call was retried once after a transient failure
             try
             {
                 var chunkNumber = index + 1;
@@ -2038,7 +1918,7 @@ public class UnifiedAnalysisService
                     JsonMode = true
                 };
 
-                // be-c03: the retry re-marks the chunk started, which touches the job, so a retried cloud timeout
+                // The retry re-marks the chunk started, which touches the job, so a retried cloud timeout
                 // cannot run the child past the tracker's expiry with no update in between.
                 var response = await ModelCallRetry.CompleteWithOneRetryAsync(
                     _router, request, _logger, "LineEdit", chunkNumber, chunks.Count,
@@ -2113,10 +1993,10 @@ public class UnifiedAnalysisService
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // ONLY the caller's cancellation aborts the run (c19). An HttpClient timeout is also an
+                // ONLY the caller's cancellation aborts the run. An HttpClient timeout is also an
                 // OperationCanceledException, but with OUR token live it is a failed call: it falls through to the
                 // fail-safe below so this chunk degrades, not the whole chapter (a cloud timeout after
-                // ModelCallRetry's one retry; a LOCAL timeout after its one attempt, never retried since be-c03).
+                // ModelCallRetry's one retry; a LOCAL timeout after its one attempt, never retried).
                 throw;
             }
             catch (Exception ex)
@@ -2158,10 +2038,8 @@ public class UnifiedAnalysisService
 
         var cleanContent = MaybeReplaceLineEditResultText(AnalysisType.LineEdit, mergedJson, merged.OverallFeedback ?? string.Empty);
 
-        // Analysis-output repair (chunked LineEdit seam) — mirror the three non-chunked seams (:435, :560,
-        // :725) so LONG Hebrew chapters (which route here) get the same glossary/repair layer as short ones.
-        // Gated by Ai:AnalysisRepair (shipped default { Enabled:true, GuardOnly:true, Mode:GlossaryThenDynamic }
-        // = glossary fast-path THEN dynamic span-scoped repair, value-scoped LLM off). ApplyAnalysisRepairAsync re-derives ResultText from the repaired
+        // Analysis-output repair on the chunked LineEdit seam, so LONG Hebrew chapters (which route here) get the
+        // same repair layer as short ones. ApplyAnalysisRepairAsync re-derives ResultText from the repaired
         // overallFeedback for LineEdit, preserving the MaybeReplaceLineEditResultText behaviour above.
         var (repairedJson, repairedText) = await ApplyAnalysisRepairAsync(
             mergedJson, cleanContent, AnalysisType.LineEdit, language, bookId ?? Guid.Empty, ct);
@@ -2192,7 +2070,7 @@ public class UnifiedAnalysisService
 
         AttachSuggestions(result, inputText, AnalysisType.LineEdit, mergedJson, cleanContent, isStreaming: false, isRunWithInput: false, applyProofreadHeuristics: false);
 
-        // be-c01 decision: NO LineEdit twin of ChunkedProofreadIsUnreliable, and no new persisted field. A fallback
+        // NO LineEdit twin of ChunkedProofreadIsUnreliable, and no new persisted field. A fallback
         // LineEdit chunk contributes no suggestions, but LineEdit is a discretionary suggestion list: no
         // whole-book run, freshness plan, retry-failed record or export skip reads a LineEdit result as "done",
         // so there is no consumer a flag would correct. The lost chunks stay visible in the run log
@@ -2225,14 +2103,10 @@ public class UnifiedAnalysisService
 
     /// <summary>Run proofread in chunks with limited parallelism, then merge into one AnalysisResult. Updates AnalysisProgressTracker for live progress polling.</summary>
     /// <param name="tier">
-    /// The book's tier, PASSED IN rather than resolved here (be-c03). Private, and <see cref="RunAsync"/> is
-    /// its only PRODUCTION caller, so the value is always the same one that sized the chunks - see the note
-    /// below.
-    /// BEFORE CHANGING THIS SIGNATURE AGAIN (final-r02): it also has REFLECTIVE callers -
-    /// <c>AnalysisRunLogTests.RunProofreadChunkedAsync_*</c> builds the argument array by POSITION through
-    /// <c>GetMethod(...).Invoke(...)</c>, so a reordered or inserted parameter does NOT fail the build; it
-    /// fails at run time as an argument-count/type mismatch, or worse, binds silently. Grep the test
-    /// assembly for the method name whenever this list changes.
+    /// The book's tier, PASSED IN from <see cref="RunAsync"/>, the only production caller, so it is the value
+    /// that sized the chunks. <c>AnalysisRunLogTests.RunProofreadChunkedAsync_*</c> also call this by reflection
+    /// with a POSITIONAL argument array: a reordered or inserted parameter still builds, then fails or binds
+    /// silently at run time, so grep the test assembly for the method name whenever this list changes.
     /// </param>
     private async Task<AnalysisResult> RunProofreadChunkedAsync(
         string inputText,
@@ -2251,18 +2125,11 @@ public class UnifiedAnalysisService
         CancellationToken ct)
     {
         var taskType = MapToTaskType(AnalysisType.Proofread);
-        // The book's tier arrives from RunAsync's single read (be-c03) and is stamped on every chunk below.
-        // THE load-bearing stamp of the two chunked paths: Proofread IS allowlisted, and a long chapter routes
-        // here instead of through RunAsync's single-shot request, so without this a "thinking" book would
-        // silently proofread on the local model for exactly the chapters long enough to matter.
-        //
-        // WHY IT IS A PARAMETER AND NOT A SECOND READ (be-c03). chunkTargetWords was computed from the tier
-        // too - the sizing's bound (B) reads the ROUTED provider's num_ctx - so a re-read here could observe a
-        // tier flipped between the two and size the chunks for one provider while sending them to another.
-        // INERT AT THE SHIPPED VALUES: both tiers resolve Proofread at num_ctx 4096, so the chunk target does
-        // not move with the tier at all (pinned by ChunkThresholdTierParityTests
-        // .TheShippedThinkingTier_DoesNotMoveTheClientFacingThresholds). This is a structural guarantee that
-        // the two decisions cannot disagree, not the repair of a live defect.
+        // The book's tier arrives from RunAsync's single read and is stamped on every chunk below. Proofread IS
+        // tiered, and a long chapter routes here instead of RunAsync's single-shot request, so without the stamp
+        // a "thinking" book would proofread on the local model for exactly the chapters long enough to matter.
+        // A parameter, not a second read: chunkTargetWords was sized from the same tier (the ROUTED provider's
+        // num_ctx), and a re-read could see a flipped tier and send chunks sized for one provider to another.
         var chunks = ChunkForProofread(inputText, chunkTargetWords);
 
         // Representative instruction for auditing: either the custom prompt (if provided)
@@ -2327,7 +2194,7 @@ public class UnifiedAnalysisService
             }
             await semaphore.WaitAsync(ct);
             var chunkSw = Stopwatch.StartNew();
-            string? retryNote = null; // c19: set when the model call was retried once after a transient failure
+            string? retryNote = null; // set when the model call was retried once after a transient failure
             try
             {
                 var chunkNumber = index + 1;
@@ -2349,7 +2216,7 @@ public class UnifiedAnalysisService
                     SourceId = targetId.ToString(),
                     Tier = tier
                 };
-                // be-c03: the retry re-marks the chunk started, which touches the job (see the LineEdit loop).
+                // The retry re-marks the chunk started, which touches the job (see the LineEdit loop).
                 var response = await ModelCallRetry.CompleteWithOneRetryAsync(
                     _router, request, _logger, "Proofread", chunkNumber, chunks.Count,
                     ex =>
@@ -2422,12 +2289,11 @@ public class UnifiedAnalysisService
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // ONLY the caller's cancellation aborts the run (c19). Before this filter an HttpClient TIMEOUT
-                // (TaskCanceledException, our token live) was rethrown here and killed the whole chapter: 10 of 55
-                // chapters of one whole-book run. Now it reaches the fail-safe below (a cloud timeout after
-                // ModelCallRetry's one retry; a LOCAL timeout after its one attempt, never retried since be-c03) and
-                // this chunk keeps its original text (FallbackError): the chapter completes, but since be-c01 its
-                // result is flagged unreliable (ChunkedProofreadIsUnreliable), so it is a failed, retryable chapter.
+                // ONLY the caller's cancellation aborts the run. An HttpClient TIMEOUT (TaskCanceledException,
+                // our token live) is a failed call, not a cancellation: rethrowing it would kill the whole chapter.
+                // It reaches the fail-safe below (a cloud timeout after ModelCallRetry's one retry; a LOCAL timeout
+                // after its one attempt, never retried) and this chunk keeps its original text (FallbackError): the
+                // chapter completes, flagged unreliable (ChunkedProofreadIsUnreliable), a failed, retryable chapter.
                 throw;
             }
             catch (Exception ex)
@@ -2456,8 +2322,8 @@ public class UnifiedAnalysisService
 
         // Replay each chunk's edits onto the SOURCE rather than joining the outputs with the chunker's separators:
         // the chunker trims every paragraph/sentence edge (what the model is SENT is unchanged), and a plain join
-        // never put that whitespace back, so each trimmed space/NBSP became a stored whitespace-only deletion
-        // (c17; 4,007 of 4,676 rows on one book). See ProofreadChunkMerge.
+        // never puts that whitespace back, so each trimmed space/NBSP would become a stored whitespace-only
+        // deletion. See ProofreadChunkMerge.
         var merge = ProofreadChunkMerge.Merge(
             inputText,
             chunks.Select(c => c.Text).ToList(),
@@ -2465,7 +2331,7 @@ public class UnifiedAnalysisService
             corrected);
         if (ProofreadMergeResultForTest is { } overrideMerge)
             merge = overrideMerge(merge);
-        // be-c01: the fail-safe is ALSO recorded in the run log (a structured ChunkIndex -1 note), not only logged.
+        // The fail-safe is ALSO recorded in the run log (a structured ChunkIndex -1 note), not only logged.
         var mergeNote = MergeFailSafeNote(merge.AlignedToSource, chunks.Count);
         if (!merge.AlignedToSource)
             _logger.LogWarning(
@@ -2510,7 +2376,7 @@ public class UnifiedAnalysisService
 
         AttachSuggestions(result, inputText, AnalysisType.Proofread, structuredJson: null, cleanContent: mergedResultText, isStreaming: false, isRunWithInput: false, applyProofreadHeuristics: false, language: language);
 
-        // Chunked-path unreliable signal (be-c01, see ChunkedProofreadIsUnreliable for the rule and its data):
+        // Chunked-path unreliable signal (see ChunkedProofreadIsUnreliable for the rule and its data):
         // ANY chunk that fell back to its source text (error/timeout, empty, unrelated, repetition), or a merged
         // output that DROPPED a span of the input. Suggestions are populated (AttachSuggestions ran), so the
         // dropped-content check sees them. A nearly-identical / clean merged output is NOT unreliable.
@@ -2545,8 +2411,6 @@ public class UnifiedAnalysisService
         return result;
     }
 
-    // ─── Target Resolution ──────────────────────────────────────────
-
     private Task<(string InputText, Guid? BookId, Guid? ChapterId, Guid? SceneId)> ResolveTarget(
         AnalysisScope scope, Guid targetId, CancellationToken ct)
     {
@@ -2567,8 +2431,6 @@ public class UnifiedAnalysisService
     {
         throw new NotSupportedException("ResolveBook is obsolete. Use IAnalysisContextService.BuildContextAsync instead.");
     }
-
-    // ─── Structured Output Parsing ──────────────────────────────────
 
     private string? TryParseStructured(AnalysisType type, string content)
     {
@@ -2768,11 +2630,10 @@ public class UnifiedAnalysisService
 
             // Tolerate a single model typo in a KNOWN top-level key (e.g. "narriceVoiceDescription"
             // -> "narrativeVoiceDescription") so a field is not silently dropped in the FE.
-            // KEY NAMES only, never values/enum values; fail-safe (bad input -> unchanged). See
-            // p4-key-tolerance in analysis-output-repair-2026-07-03.plan.md.
+            // KEY NAMES only, never values/enum values; fail-safe (bad input -> unchanged).
             json = RepairNearMissKeys<T>(json, logger);
 
-            // An expected array delivered as a STRING holding the array (JSON-mode replies, be-c08).
+            // An expected array delivered as a STRING holding the array (JSON-mode replies).
             json = StringifiedArrayFields.Unwrap<T>(json, logger);
 
             var parsed = JsonSerializer.Deserialize<T>(json, JsonOpts);
@@ -2807,24 +2668,15 @@ public class UnifiedAnalysisService
     }
 
     /// <summary>
-    /// Bounded, fail-safe repair of a single model typo in a KNOWN top-level JSON key so a field is
-    /// not silently lost (real case: "narriceVoiceDescription" -> "narrativeVoiceDescription", which
-    /// left the FE reading blank). For each known schema key that is ABSENT from the top-level object,
-    /// if EXACTLY ONE present, not-already-known, not-yet-claimed key is a near-match
-    /// (Levenshtein &lt;= 3 AND length within 2), it is renamed to the known key. Zero or more-than-one
-    /// candidate = ambiguous = left untouched. Symmetrically, a present typo key that is a near-miss to
-    /// TWO OR MORE absent known keys is ALSO ambiguous and left untouched (else it would silently bind to
-    /// whichever known key is first in reflection order). A key already present (case-insensitively,
-    /// matching the deserializer) is never overwritten (no clobber).
-    /// NOTE: the real "narriceVoiceDescription" vs "narrativeVoiceDescription" typo is Levenshtein
-    /// distance 3 (length diff 2), NOT 2 as the p4-key-tolerance plan text states; the bound is 3 so the
-    /// documented real fixture actually binds. Still tiny/bounded, paired with the length window +
-    /// ambiguity + no-clobber + not-a-known-key guards.
-    /// Only KEY NAMES are touched — never values, never enum values (e.g. significance "majr" is left
-    /// as-is). Nested objects/arrays are OUT OF SCOPE (top-level keys only); the real failure was a
-    /// top-level key, and nested-key repair is future work. Any parse issue / non-object JSON returns
-    /// the input unchanged (never throws). Re-serializes only when a rename actually fires, so clean
-    /// JSON passes through byte-identical.
+    /// Bounded, fail-safe repair of a single model typo in a KNOWN top-level JSON key so a field is not
+    /// silently lost (e.g. "narriceVoiceDescription" for "narrativeVoiceDescription"). For each known key
+    /// ABSENT from the top-level object, EXACTLY ONE present, unknown, unclaimed near-match (Levenshtein
+    /// &lt;= 3 AND length within 2; that example is distance 3) is renamed to it. Zero or several candidates,
+    /// or a typo near two or more absent known keys, is ambiguous and left untouched; a key already present
+    /// (case-insensitively, as the deserializer reads) is never overwritten. Only top-level KEY NAMES change,
+    /// never values or enum values. Unparseable or non-object JSON returns unchanged; clean JSON passes
+    /// through byte-identical. NOT throw-free: a repeated top-level key parses, then throws ArgumentException
+    /// when the object is enumerated, and <see cref="TryExtractAndReserialize{T}"/> catches only JsonException.
     /// </summary>
     internal static string RepairNearMissKeys<T>(string json, ILogger? logger = null) where T : class
     {
@@ -2853,14 +2705,10 @@ public class UnifiedAnalysisService
         var renames = new List<(string From, string To)>();
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Symmetric ambiguity guard (be-c03 / P3-4): the matchCount>1 bail in the loop below covers
-        // "one ABSENT known key matched by MULTIPLE present typos". This guards the MIRROR case — ONE
-        // present non-known key that is a near-miss (Levenshtein <=3 AND length window <=2, the SAME
-        // bounds as below) to TWO OR MORE ABSENT known keys. Without it such a key silently binds to
-        // whichever known key is first in reflection order (GetKnownJsonKeys -> GetProperties), which
-        // could land the value under the WRONG field. A candidate ambiguous across >1 absent known key
-        // is excluded up-front and left untouched. A key that is a near-miss to EXACTLY ONE absent
-        // known key still renames (the real narriceVoiceDescription -> narrativeVoiceDescription case).
+        // Symmetric ambiguity guard: the matchCount>1 bail below covers one absent known key matched by
+        // several present typos; this excludes the MIRROR case, one present unknown key near (same bounds)
+        // two or more absent known keys, which would otherwise bind to whichever known key comes first in
+        // reflection order and land the value under the WRONG field.
         var ambiguousCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var kvp in obj)
         {
@@ -2999,7 +2847,7 @@ public class UnifiedAnalysisService
 
             preview = TruncateForAudit(json, 200);
 
-            // `{"suggestions":"[...]"}`: 2 of 6 JSON-mode replies in the 2026-09-10 spot-check (be-c08).
+            // JSON-mode replies can deliver `{"suggestions":"[...]"}`, the expected array as a string.
             json = StringifiedArrayFields.Unwrap<T>(json, _logger);
 
             var parsed = JsonSerializer.Deserialize<T>(json, JsonOpts);
@@ -3149,8 +2997,6 @@ public class UnifiedAnalysisService
         return Regex.Replace(text, @"[\u200E\u200F\u200B-\u200D\u202A-\u202E\u2066-\u2069\uFEFF]", "");
     }
 
-    // ─── Mapping helpers ────────────────────────────────────────────
-
     // Delegates to the shared AnalysisTaskMapping so this and the budget-aware BookContextAssembler resolve
     // the same AnalysisType → AiTaskType routing (single source of truth).
     private static AiTaskType MapToTaskType(AnalysisType analysisType) =>
@@ -3179,37 +3025,15 @@ public class UnifiedAnalysisService
     }
 
     /// <summary>
-    /// The single, shared insertion point for the analysis-output repair layer. Called at all three
-    /// non-Proofread seams (RunAsync, RunWithInputAsync, streaming) right after structuredJson +
-    /// cleanContent are finalised and before the <see cref="AnalysisResult"/> is built. Governed end-to-end
-    /// by <c>Ai:AnalysisRepair</c> (<see cref="Ai.AnalysisRepairOptions"/>):
-    ///
-    ///   • block null OR <c>Enabled=false</c> → FULL no-op: NO stage runs; inputs returned unchanged.
-    ///   • <c>Enabled=true</c> + a <c>PerType</c> gate that excludes this type → skipped (every stage).
-    ///   • <c>Enabled=true</c> + type allowed → <see cref="Ai.AnalysisRepairOptions.Mode"/> (d4) then selects
-    ///     WHICH of the glossary / dynamic stages run (see <see cref="Ai.AnalysisRepairMode"/>); the
-    ///     value-scoped LLM stage below is a further, orthogonal knob (<c>GuardOnly</c>).
-    ///
-    ///   Glossary stage — DETERMINISTIC glossary pass (<see cref="GlossaryRepairPass"/>): English-&gt;Hebrew
-    ///   substitution over the whitelisted PROSE fields, itself guard-gated + fail-safe (a no-op for
-    ///   Proofread, a non-Hebrew book, or any term the closed glossary does not cover). Runs when
-    ///   Mode is <c>Glossary</c> or <c>GlossaryThenDynamic</c>.
-    ///   Dynamic stage (d4) — SPAN-SCOPED dynamic repair (<see cref="DynamicTermRepairService.ApplyAsync"/>):
-    ///   bidirectional detect-classify-repair, itself fail-safe. Runs when Mode is <c>Dynamic</c> or
-    ///   <c>GlossaryThenDynamic</c> (in which case it runs AFTER the glossary, over whatever residual it left).
-    ///   Value-scoped LLM stage — <see cref="AnalysisRepairService.RepairAnalysisAsync"/>: runs ONLY when
-    ///   <c>GuardOnly=false</c>, independent of Mode. Guard-gated inside the service (a clean field makes
-    ///   ZERO model calls) and fail-safe (can only ever leave a field cleaner). Never runs for Proofread.
-    ///
-    /// The SHIPPED appsettings default is { Enabled:true, GuardOnly:true, Mode:GlossaryThenDynamic } - the
-    /// glossary fast-path THEN the dynamic span-scoped stage (the p3-gate GUARD-ONLY decision keeps the
-    /// value-scoped LLM off; the d4 Mode default now layers the dynamic stage on). Mode=Glossary (or Off) is
-    /// the rollback/kill-switch that reproduces the pre-d4/pre-p6 glossary-only behaviour. Setting Enabled=false, or Mode=Off,
-    /// makes the whole layer (or just the glossary/dynamic half) a strict no-op per the plan.
-    ///
-    /// For LineEdit the prose-primary ResultText is refreshed from the repaired overallFeedback AFTER every
-    /// stage; for Literary/Linguistic only StructuredResult changes (the FE renders it); for Summarization
-    /// the passes return the repaired whole text.
+    /// The single, shared insertion point for the analysis-output repair layer, called by every non-Proofread
+    /// seam after structuredJson and cleanContent are final and before the <see cref="AnalysisResult"/> is built.
+    /// <see cref="Ai.AnalysisRepairOptions"/> governs it: the Enabled/PerType gate first, then
+    /// <see cref="Ai.AnalysisRepairOptions.Mode"/> picks the glossary (<see cref="GlossaryRepairPass"/>) and
+    /// dynamic (<see cref="DynamicTermRepairService.ApplyAsync"/>) stages, and the value-scoped LLM stage
+    /// (<see cref="AnalysisRepairService.RepairAnalysisAsync"/>) runs only when <c>GuardOnly=false</c>. For
+    /// LineEdit the ResultText is refreshed from the repaired overallFeedback after every stage; for
+    /// Summarization the passes return the repaired whole text. Design and toggles: docs/ANALYSIS_OUTPUT_REPAIR.md,
+    /// sections "2. Two-stage repair architecture" and "13. Mode config + TermRepair routing".
     /// </summary>
     private async Task<(string? structuredJson, string cleanContent)> ApplyAnalysisRepairAsync(
         string? structuredJson,
@@ -3221,20 +3045,10 @@ public class UnifiedAnalysisService
     {
         var cfg = _aiOptions.Value.AnalysisRepair;
 
-        // FULL no-op when the layer is disabled. A null block (no Ai:AnalysisRepair in config) or
-        // Enabled=false BOTH mean off — no stage runs, and the inputs are returned byte-identical. The
-        // shipped appsettings block sets Enabled=true, so production runs the Mode-selected stage(s)
-        // (glossary + dynamic under the shipped Mode=GlossaryThenDynamic). Also skip when a non-empty PerType map excludes this
-        // analysis type (a type absent/false is skipped).
-        //
-        // h1-observable-gate-skip: those three reasons previously funnelled into the SAME silent return —
-        // an operator staring at a skipped type could not tell which of them (each has a different fix:
-        // bind the section / flip Enabled / add the type to PerType) closed the gate. AnalysisRepairGate is
-        // the shared predicate (also consulted by BookIntelligenceService.RepairStructuredProfileJsonAsync and
-        // BookReviewService's glossary/dynamic hooks) so this can name the reason without a divergent copy.
-        // Debug ONLY: a gated-out type is a normal steady state (Proofread is skipped on every proofread
-        // run) and must never produce INFO/WARN noise, mirroring the aggregate line's own no-noise-when-
-        // healthy convention below.
+        // FULL no-op when the gate is closed: a null block, Enabled=false, or a non-empty PerType map that
+        // excludes this type; the inputs return byte-identical. The log names the reason, since each has a
+        // different fix (bind the section, flip Enabled, add the type to PerType). Debug ONLY: a gated-out type
+        // is a normal steady state (Proofread on every proofread run) and must never produce INFO/WARN noise.
         var gateReason = AnalysisRepairGate.Evaluate(cfg, analysisType.ToString());
         if (gateReason != AnalysisRepairGateReason.Allowed)
         {
@@ -3244,38 +3058,27 @@ public class UnifiedAnalysisService
             return (structuredJson, cleanContent);
         }
 
-        // d4: Mode gates WHICH of the glossary/dynamic stages run, layered UNDER the Enabled/PerType gate
-        // above. Off is an ADDITIONAL strict no-op scoped to stage selection. The shipped default
-        // (GlossaryThenDynamic) runs the glossary fast-path THEN the dynamic stage; Mode=Glossary (or Off) is
-        // the rollback that takes the IDENTICAL code path the pre-d4 layer always took.
-        //
-        // be-c06: expressed via the SHARED stage predicates rather than a longhand `mode == Off`, so this
-        // early-out means exactly "no stage is selected -> strict no-op" and stays correct for any future
-        // mode (and for a config-bound value outside the enum, which selects nothing). For Mode=Off this is
-        // byte-identical to the previous check.
-        // cfg is guaranteed non-null here: AnalysisRepairGate.Evaluate only returns Allowed when cfg is not
-        // null (NullConfig otherwise), so the early-return above already ruled out the null case.
+        // Mode selects WHICH of the glossary/dynamic stages run, under the Enabled/PerType gate above. Through
+        // the shared stage predicates, not a longhand `mode == Off`, this early-out means "no stage selected ->
+        // strict no-op" for Off, any future mode, and a bound value outside the enum. cfg is non-null here:
+        // AnalysisRepairGate.Evaluate returns Allowed only for a non-null cfg.
         var mode = cfg!.Mode;
         if (!mode.RunsGlossary() && !mode.RunsDynamic())
         {
             return (structuredJson, cleanContent);
         }
 
-        // Observability (p6-observability, extended d4): time the whole repair layer and tally what each
+        // Observability: time the whole repair layer and tally what each
         // stage did, then emit ONE aggregate line per run. It goes out at INFO only when the layer actually
         // flagged/changed something; a clean analysis logs a single Debug no-op line so a healthy run
         // produces no INFO noise. The Stopwatch/logging is wrapped so it can never throw or alter control flow.
         var repairSw = Stopwatch.StartNew();
 
-        // Glossary stage — deterministic glossary pass. Runs when Mode is Glossary or GlossaryThenDynamic
-        // (the shipped default is GlossaryThenDynamic, so this glossary stage runs FIRST, then the dynamic stage below); fail-safe
-        // (a no-op for Proofread, a non-Hebrew book, or an out-of-glossary term). GlossaryRepairPass is
-        // itself catch-all fail-safe, but the layer's load-bearing invariant is "the repair layer can
-        // NEVER throw into RunAsync", so wrap this seam too (belt-and-braces): on ANY exception log and
-        // keep the un-repaired inputs. Without this, a fault here (e.g. a model-emitted null JSON array
-        // walked unguarded) would propagate through RunAsync and crash the entire analysis.
-        // be-c06: the stage predicate lives ONCE, on the enum (AnalysisRepairModeExtensions.RunsGlossary) — the
-        // BookReview engine hook calls the SAME predicate, so the two seams cannot drift apart.
+        // Glossary stage: deterministic, runs when Mode is Glossary or GlossaryThenDynamic (first, before the
+        // dynamic stage); a no-op for Proofread, a non-Hebrew book or an out-of-glossary term. GlossaryRepairPass
+        // is itself fail-safe, but the layer's invariant is "the repair layer NEVER throws into RunAsync", so this
+        // seam is wrapped too: on ANY exception log and keep the un-repaired inputs. The predicate is the one the
+        // BookReview engine hook calls, so the two seams cannot drift apart.
         var glossaryChanged = 0;
         if (mode.RunsGlossary())
         {
@@ -3305,31 +3108,21 @@ public class UnifiedAnalysisService
             }
         }
 
-        // Dynamic stage (d4) — span-scoped dynamic detect-and-repair. Runs when Mode is Dynamic (replacing
-        // the glossary substitution entirely) or GlossaryThenDynamic (running AFTER the glossary, over
-        // whatever residual foreign text it left). Runs under the shipped default (Mode=GlossaryThenDynamic), after the glossary; Mode=Glossary/Off is the rollback that skips it.
-        // DynamicTermRepairService.ApplyAsync is itself catch-all fail-safe; wrap again here (belt-and-braces,
-        // mirrors the glossary stage above) so a fault here can never propagate into RunAsync.
-        // be-c06: shared stage predicate (AnalysisRepairModeExtensions.RunsDynamic) — same predicate the
-        // BookReview engine hook's dynamic gate calls.
+        // Dynamic stage: span-scoped detect-and-repair. Runs when Mode is Dynamic (instead of the glossary) or
+        // GlossaryThenDynamic (after the glossary, over whatever foreign text it left). ApplyAsync is itself
+        // fail-safe; the wrap here, like the glossary stage's, keeps any fault out of RunAsync. The predicate is
+        // the one the BookReview engine hook's dynamic gate calls.
         var dynamicChanged = 0;
         if (mode.RunsDynamic())
         {
             try
             {
-                // e3: fetch the per-book proper-noun LEAVE set LAZILY, ONLY on this dynamic path — under the
-                // rollback Mode=Glossary/Off the dynamic path does not run, so it never hits the DbContext (the
-                // lazy fetch avoids a needless per-analysis read on the non-dynamic modes). BookEntityProvider is deterministic and
-                // returns an empty set on any fault / missing book / Guid.Empty (fail-safe = current behavior);
-                // it is awaited INSIDE this try/catch, so even an unforeseen throw keeps the un-repaired inputs.
-                //
-                // final-r02: pass the SAME `language` that is handed to _dynamicTermRepair.ApplyAsync one line
-                // below. The repair layer resolves the classifier's expected script from it, and the provider
-                // resolves its HARVEST direction from it through the same helper — so the script harvested is
-                // by construction the script the classifier looks up. (Keying the harvest on the book's STORED
-                // language instead let an English-language analysis of a Hebrew book harvest LATIN tokens while
-                // the classifier looked up HEBREW runs, silently disarming the entity lever; `language` here is
-                // caller-overridable via RunAnalysisRequest.Language, so the two really can differ.)
+                // Fetch the per-book proper-noun LEAVE set lazily, only on this dynamic path, so the other modes
+                // never read the DbContext. The provider returns an empty set on any fault, missing book or
+                // Guid.Empty, and is awaited inside this try/catch. Pass the SAME `language` as ApplyAsync below:
+                // both resolve their script through ExpectedScriptForLanguage, so the harvested script is the one
+                // the classifier looks up. The book's stored language can differ (RunAnalysisRequest.Language
+                // overrides it) and would silently disarm the entity lever.
                 var bookEntities = await _bookEntityProvider.GetEntitiesAsync(bookId, language, ct).ConfigureAwait(false);
                 var dynamicResult = await _dynamicTermRepair.ApplyAsync(
                     analysisType, structuredJson, cleanContent, language, JsonOpts, bookEntities, ct).ConfigureAwait(false);
@@ -3397,8 +3190,6 @@ public class UnifiedAnalysisService
 
         return (structuredJson, cleanContent);
     }
-
-    // ─── Sanitization ───────────────────────────────────────────────
 
     /// <summary>
     /// Cleans a raw model response: strips think-blocks, the Syncfusion watermark, control
@@ -3479,24 +3270,12 @@ public class UnifiedAnalysisService
     }
 
     /// <summary>
-    /// Merge the deterministic ktiv-male (full-spelling) suggestions into the LLM proofread suggestion
-    /// list, resolving same-word conflicts so the NORMATIVE deterministic spelling wins the word.
-    ///
-    /// For each ktiv suggestion <c>km</c> (a single-token haser→male hit), against the proofread
-    /// suggestions that overlap its span:
-    ///  (a) no overlap  → add km (it is a new, independent suggestion).
-    ///  (b) an overlapping proofread suggestion already agrees (same SuggestedText as km) → keep the
-    ///      proofread one, drop km (no duplicate).
-    ///  (c) the overlapping proofread suggestion(s) DIFFER from km and every one is contained within or
-    ///      equal to km's token span (same-word competition) → remove those competing proofread
-    ///      suggestions and add km (the deterministic normative spelling wins the word).
-    ///  (d) an overlapping proofread suggestion extends BEYOND km's token span (a broader multi-word
-    ///      LLM rewrite that happens to include this word) → keep the proofread suggestion, drop km (do
-    ///      not fragment a broader fix).
-    ///
-    /// Offsets are nullable; suggestions without both offsets cannot overlap and are treated as
-    /// non-overlapping. Order-stable: the returned list preserves the proofread order with any
-    /// surviving ktiv suggestions appended in their original order. The caller re-assigns OrderIndex.
+    /// Merge the deterministic ktiv-male (full-spelling) suggestions into the LLM proofread suggestion list so
+    /// the NORMATIVE deterministic spelling wins the word. For each ktiv suggestion <c>km</c>, against the
+    /// proofread suggestions overlapping its span: (a) none, add km; (b) one already has km's SuggestedText,
+    /// drop km; (d) one extends BEYOND km's token span, a broader rewrite, so keep it and drop km; (c) otherwise
+    /// all lie within km's span, so remove them and add km. A suggestion without both offsets never overlaps.
+    /// Order-stable: proofread order, then surviving ktiv suggestions in theirs; the caller re-assigns OrderIndex.
     /// </summary>
     internal static List<AnalysisSuggestion> MergeKtivMaleIntoProofread(
         List<AnalysisSuggestion> proofread,
@@ -3581,9 +3360,9 @@ public class UnifiedAnalysisService
         if (previous.Count == 0)
             return;
 
-        // Suggestions in a SECOND query (plan c14): including them on the result query repeated each result's
-        // chapter-sized columns on every suggestion row, ~2 minutes on a 1,476-suggestion chapter, paid by every
-        // re-run before its new result was saved. Tracked, so the change tracker fixes the navigations up and the
+        // Suggestions in a SECOND query: including them on the result query repeats each result's chapter-sized
+        // columns on every suggestion row, a cost every re-run pays before its new result is saved (minutes on a
+        // chapter with ~1,500 suggestions). Tracked, so the change tracker fixes the navigations up and the
         // Outcome writes below are saved with the caller's SaveChanges, exactly as through the include.
         await AnalysisSuggestionLoad.OfResults(db, previous.Select(a => a.Id).ToList()).ToListAsync(ct);
 
@@ -3603,7 +3382,7 @@ public class UnifiedAnalysisService
     /// Chapter/scene-scoped runs archive the prior active run for the SAME chapter; a book-scoped run
     /// (QA / ask, chapterId == null) archives the prior active run for the SAME book+scope+type. The
     /// nullable equality below is null-safe (EF translates a null chapterId to `ChapterId IS NULL`), so
-    /// book-scoped runs no longer accumulate unbounded Active rows (they used to early-return here).
+    /// book-scoped runs do not accumulate unbounded Active rows.
     /// </summary>
     internal static IQueryable<AnalysisResult> PreviousActiveQuery(
         AppDbContext db,
@@ -4066,7 +3845,7 @@ public class UnifiedAnalysisService
             SourceId = suggestion.Id.ToString()
         };
 
-        // be-c03: NOT wrapped by ModelCallRetry. This is the interactive "Why?" on ONE suggestion (AnalysisController,
+        // NOT wrapped by ModelCallRetry. This is the interactive "Why?" on ONE suggestion (AnalysisController,
         // the request's own token), the same call whatever the chapter's length, so there is no short/long split to
         // reconcile; a retry would double the wait in front of the author, who can simply ask again. Nothing is
         // cached on failure, so asking again re-runs it.

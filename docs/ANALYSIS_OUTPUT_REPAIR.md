@@ -106,10 +106,10 @@ value-scoped: structure is held by code (`RepairableFields` get/set accessors + 
 the pipeline's camelCase `JsonOpts`), never by a model.
 
 **The three seams.** Both stages are wired together behind one entry point,
-`UnifiedAnalysisService.ApplyAnalysisRepairAsync` (`UnifiedAnalysisService.cs:2558`), called from all
+`UnifiedAnalysisService.ApplyAnalysisRepairAsync`, called from all
 three places a structured analysis result is finalized, AFTER parse/sanitize and BEFORE persistence:
-`RunAsync` (`:307`, call at `:435`), `RunWithInputAsync` (`:514`, call at `:560`), and the streaming
-path `RunStreamingAsync` (`:631`, call at `:725`). For LineEdit, `ResultText` is re-derived from the
+`UnifiedAnalysisService.RunAsync`, `RunWithInputAsync`, and the streaming
+path `RunStreamingAsync`. For LineEdit, `ResultText` is re-derived from the
 repaired `overallFeedback` after both stages run (mirrors the pre-repair
 `MaybeReplaceLineEditResultText` call).
 
@@ -141,7 +141,7 @@ nothing else is ever exposed to either repair stage.
 "**Analysis seam**" = the three finalize points (`RunAsync` / `RunWithInputAsync` / `RunStreamingAsync`)
 that call `UnifiedAnalysisService.ApplyAnalysisRepairAsync` after parse/sanitize, before persistence.
 QA reaches the seam with a NON-null structured result because `TryParseStructured` routes
-`AnalysisType.QA` through `TryExtractAndReserialize<QAResult>` (`UnifiedAnalysisService.cs:2185`); if the
+`AnalysisType.QA` through `UnifiedAnalysisService.TryExtractAndReserialize<QAResult>`; if the
 QA output is not parseable into that shape the structured JSON is null and repair is a fail-safe no-op
 for that run.
 
@@ -280,7 +280,7 @@ switches, plus `BookReview` through its own engine hook - **and two are Delibera
 | `LineEdit` | Repaired | dispatch arm in all three switches; real producer seam confirmed |
 | `LinguisticAnalysis` | Repaired | dispatch arm in all three switches; real producer seam confirmed |
 | `LiteraryAnalysis` | Repaired | dispatch arm in all three switches; real producer seam confirmed |
-| `BookOverview` | Repaired, but a NO-OP on the profile path (f1, KEEP + document) | `"BookOverview": true` is a dispatch target in all three switches, but its only real producer (`BuildBookProfileAsync` via `RunRawAsync(structuredJson: null)`) blank-guards BOTH stages to a no-op, and its one repairable field (`Summary`) is discarded before persistence anyway - the key is not wrong, just unreachable on the product path. It is NOT dead on every path, which is why the key is KEPT rather than removed: `AnalysisController.TryParseAnalysisType` (`AnalysisController.cs:151-156`) is a bare `Enum.TryParse`, so a request carrying `analysisType:"BookOverview"` resolves at `ResolveAnalysisParamsAsync` (:131-132) and reaches `UnifiedAnalysisService.RunAsync` (`AnalysisController.cs:66`) - the PERSISTED, structured-JSON-producing seam, where `TryParseStructured` (`UnifiedAnalysisService.cs:2322`) parses a real `BookOverviewResult` and the SAME glossary arm genuinely repairs `Summary`. Removing the key would silently disable that reachable (if unadvertised) path, which is strictly worse than a documented no-op on the profile path - see the plan's `## f1 decision`. **Dead config on the profile path only**, pinned at both seams by `Pagedraft.Api.Tests/BookOverviewRepairPathAsymmetryTests.cs` (`RunAsync_BookOverview_UnderTheShippedConfig_RepairsSummary` / `RunRawAsync_BookOverview_UnderTheShippedConfig_LeavesLeakUntouched`), not a hole - a different defect with a different fix (none, since there is nothing left to repair once `Summary` is discarded). |
+| `BookOverview` | Repaired, but a NO-OP on the profile path (f1, KEEP + document) | `"BookOverview": true` is a dispatch target in all three switches, but its only real producer (`BuildBookProfileAsync` via `RunRawAsync(structuredJson: null)`) blank-guards BOTH stages to a no-op, and its one repairable field (`Summary`) is discarded before persistence anyway - the key is not wrong, just unreachable on the product path. It is NOT dead on every path, which is why the key is KEPT rather than removed: `AnalysisController.TryParseAnalysisType` (`AnalysisController.cs:151-156`) is a bare `Enum.TryParse`, so a request carrying `analysisType:"BookOverview"` resolves at `ResolveAnalysisParamsAsync` (:131-132) and reaches `UnifiedAnalysisService.RunAsync` (`AnalysisController.cs:66`) - the PERSISTED, structured-JSON-producing seam, where `UnifiedAnalysisService.TryParseStructured` parses a real `BookOverviewResult` and the SAME glossary arm genuinely repairs `Summary`. Removing the key would silently disable that reachable (if unadvertised) path, which is strictly worse than a documented no-op on the profile path - see the plan's `## f1 decision`. **Dead config on the profile path only**, pinned at both seams by `Pagedraft.Api.Tests/BookOverviewRepairPathAsymmetryTests.cs` (`RunAsync_BookOverview_UnderTheShippedConfig_RepairsSummary` / `RunRawAsync_BookOverview_UnderTheShippedConfig_LeavesLeakUntouched`), not a hole - a different defect with a different fix (none, since there is nothing left to repair once `Summary` is discarded). |
 | `Synopsis` | **Repaired since `f2` (2026-07-28)** - was a measured HALT, now a measured PASS | `q1` HALTED it at 83% preservation (5/6) with 1 false positive (the repair model TRANSLITERATED `Chekhov` -> `צ'כוב` at a paragraph head), against the conjunction bar (preservation >= 90% AND over-rewrite exactly 0). `c3` then landed **classifier rule (7b)** - a Title-Case Latin run at a LINE HEAD (any hard line break, blank line NOT required - see `be-c03` in `4.2`) is LEAVE, additive by construction - and `q2` re-measured **on q1's own fixtures**: preservation **100% (6/6)**, false positives **0**, over-rewrite **0**, cleaning **100% (3/3)**, LOCAL `Ollama \| gemma4:12b` with cloud `gemma-4-31b-it` identical, and **zero** recall cost on the shipped eight. `f2` wired it: `"Synopsis": true` in both files plus a **PLAIN-TEXT** dispatch arm in the two DETERMINISTIC switches (`TryParseStructured` returns null for Synopsis, so the whole prose value is the repairable surface - the same shape as `Summarization`, NOT a structured DTO). Because the arm is plain-text, this covers BOTH producer paths: the profile build (`BuildBookProfileAsync` -> `RunRawAsync(structuredJson: null)` -> `CompleteDeferredRepairAsync`) and a direct `POST /analyze`. **It is the one Repaired type whose routed model differs from `TermRepair`'s** (`Summarization` -> qwen3.5:9b vs gemma4:12b), so a LEAKING synopsis costs a cross-model GPU swap - accepted knowingly, see `4.2` and `19.4`. **DELIBERATELY NOT an arm in the THIRD switch** (`AnalysisRepairService.RepairAnalysisAsync`, the value-scoped LLM stage behind `GuardOnly=false`) - `be-c01`, 2026-07-28: that stage never consults `ForeignRunClassifier`, so rule (7b), the deterministic LEAVE that q2's 100% preservation is a property of, cannot protect it; it hands the WHOLE value to the model, and its validator (no NEW Latin run, length ratio 0.6-1.6) does not catch a transliteration, which REMOVES a Latin run and barely moves the length. The only measurement of a repair model rewriting Synopsis prose is q1's 83% / 1-FP HALT, so an arm there would put the failing configuration one config line away. The exclusion is NAMED at that switch's `default:` arm (with its reversal condition: re-run the 18.2 gate through that service, or give it a rule-(7b) equivalent) and pinned by `AnalysisRepairExclusionRegressionTests.ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage`. This makes Synopsis the SECOND "Repaired but outside the value-scoped stage" case after `BookReview` - see the `GuardOnly` asymmetry note in `4.2`. |
 | `CharacterAnalysis` | Repaired, and **FULLY covered on the profile path since `c2`** | was glossary-only on `BookProfile.CharactersJson`; `c2` (2026-07-28) made `RepairStructuredProfileJson` **two-stage + instance + async** (`RepairStructuredProfileJsonAsync<T>`), mirroring `BookReviewService`'s engine hook one-for-one (glossary gated by `RunsGlossary()`, dynamic by `RunsDynamic()`, entity set from `IBookEntityProvider`, per-stage fail-safe). Measured by `q2` scope (i): persisted-JSON cleaning **10/10** (pre-`c2` **0/10**), preservation **18/18**, over-rewrite **0**. **NO GPU-swap surface added** - see `4.2`. |
 | `StoryAnalysis` | Repaired, and **FULLY covered on the profile path since `c2`** | identical shape to `CharacterAnalysis`; same hook, same measurement (both types are in the same `q2` scope (i) corpus) |
@@ -681,38 +681,38 @@ build it speculatively.
 Two deterministic, no-LLM fixes for structural corruption observed live, independent of the repair
 layer above:
 
-**LineEdit dedupe/no-op/cap** - `UnifiedAnalysisService.NormalizeLineEditSuggestions`
-(`UnifiedAnalysisService.cs:1357`), applied to every successful LineEdit parse/salvage path. Three
+**LineEdit dedupe/no-op/cap** - `UnifiedAnalysisService.NormalizeLineEditSuggestions`,
+applied to every successful LineEdit parse/salvage path. Three
 passes, in order: (1) drop suggestions where `Original == Suggested` after trim/Unicode
 normalization, and drop suggestions that differ only by *surrounding* punctuation/whitespace (the
 real `"לא,"` -> `"לא"` repetition-loop noise) while keeping internal-punctuation edits; (2) dedupe on
 the `(Original, Suggested)` pair, first occurrence wins; (3) cap survivors at
-`MaxLineEditSuggestions = 50` (`:1315`) as a backstop against near-identical entries that slip past
+`MaxLineEditSuggestions = 50` as a backstop against near-identical entries that slip past
 exact-pair dedupe. Paired with an appsettings decoding-side fix: `Ollama_LineEdit` now carries
 `"RepeatPenalty": 1.3` (up from the 1.1 default / 1.2 used for LinguisticAnalysis) to break the
 repetition loop at the source (the loop was a decoding failure, not a parsing one).
 
-**Near-miss JSON key tolerance** - `UnifiedAnalysisService.RepairNearMissKeys<T>`
-(`UnifiedAnalysisService.cs:2214`), invoked from `TryExtractAndReserialize<T>` (`:2163`) before
+**Near-miss JSON key tolerance** - `UnifiedAnalysisService.RepairNearMissKeys<T>`,
+invoked from `TryExtractAndReserialize<T>` before
 deserialization. For each KNOWN schema key that is absent from the parsed JSON, if exactly ONE
 present, not-already-known, not-yet-claimed key is a near-match (bounded Levenshtein distance `<= 3`
-AND length difference `<= 2`, via `BoundedLevenshtein` at `:2301`), it is renamed to the known key;
+AND length difference `<= 2`, via `BoundedLevenshtein`), it is renamed to the known key;
 zero or more than one candidate is ambiguous and is left alone. Key names only - never values or enum
 fields - and every rename is logged. This fixes the real
 `narriceVoiceDescription` -> `narrativeVoiceDescription` silent field drop. Note: the plan text
 originally specified Levenshtein `<= 2`; the real fixture is distance 3, so the implemented bound was
-deliberately widened to `<= 3` (documented at `UnifiedAnalysisService.cs:2204-2206`) so the actual
+deliberately widened to `<= 3` (stated in `RepairNearMissKeys`'s doc comment) so the actual
 observed typo binds.
 
 ## 6. Prompt hardening (Phase 5)
 
 An upstream reduction, orthogonal to the repair layer: `PromptFactory.HebrewNoEnglishTermsClause`
-(`Services/Ai/PromptFactory.cs:22`) is appended to the shared `HebrewAnalysisSystem` message
-(`:26`) used by LiteraryAnalysis, LinguisticAnalysis, Summarization, and BookReview. It is one short,
+(`Services/Ai/PromptFactory.cs`) is appended to the shared `HebrewAnalysisSystem` message
+used by LiteraryAnalysis, LinguisticAnalysis, Summarization, and BookReview. It is one short,
 explicit instruction - respond in Hebrew only, never insert English terms parenthetically - plus a
 compact 8-term glossary subset (`narrator=מספר, tone=טון, mood=מצב רוח, foreshadowing=רמיזה מקדימה,
 imagery=דימויים, tension=מתח, climax=שיא, action=פעולה`), kept deliberately short to avoid prompt
-bloat or a recall regression. `EnglishAnalysisSystem` (`:46`) carries the symmetric English wording
+bloat or a recall regression. `EnglishAnalysisSystem` carries the symmetric English wording
 ("do not insert non-English terms parenthetically") for English-book analysis.
 
 Measured effect (Phase 5 gate, section 10): CONTENT-value leaks dropped from 4 distinct terms to 0
@@ -724,12 +724,12 @@ the repair-layer default.
 ### 6.1 QA disposition (f1-prompt-coverage)
 
 QA did NOT originally get the Hebrew-only clause. QA resolves to `AiTaskType.GenericChat`
-(`AnalysisTaskMapping.cs:28`), whose neutral system frame (`PromptFactory.cs:98`) is SHARED with
+(`AnalysisTaskMapping.cs:28`), whose neutral system frame (`PromptFactory.HebrewAssistantSystem`) is SHARED with
 Translation + Custom - which legitimately emit other languages - so the clause could not be appended to
 that shared system without wrongly forcing Hebrew on Translation/Custom.
 
 f1 resolves this by appending `HebrewNoEnglishTermsClause` to the QA INSTRUCTION only, Hebrew-gated:
-`AnalysisType.QA => isHe ? QAHe + HebrewNoEnglishTermsClause : QAEn` (`PromptFactory.cs:141`). The clause
+`AnalysisType.QA => isHe ? QAHe + HebrewNoEnglishTermsClause : QAEn` (`PromptFactory.GetAnalysisPrompt`). The clause
 constant begins with a leading space, so the concatenation is well-formed; English QA (`QAEn`),
 Translation, Custom, and the `HebrewSystemBase` Proofreader frame are all untouched. QA is therefore now
 covered on BOTH ends: the prompt steer (Hebrew-only, no parenthetical English) AND the repair wiring (it

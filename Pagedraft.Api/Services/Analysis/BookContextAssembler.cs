@@ -59,10 +59,9 @@ public sealed record BookContextAssembly
     /// <summary>Convenience: how many units were dropped.</summary>
     public int DroppedCount => DroppedUnits.Count;
 
-    // ─── Windowed-path metadata (AssembleWindowsAsync, wb4-c01) ────────────────────────────────────────
-    // These are populated ONLY by the windowed whole-book review path so wb4-c02 can label progress and tag
-    // findings by window. The single AssembleAsync path leaves them at their defaults (null / empty), so a
-    // single assembly is indistinguishable from its prior shape — the window fields simply do not apply.
+    // Windowed-path metadata (AssembleWindowsAsync). Populated ONLY by the windowed whole-book review path,
+    // to label progress and tag findings by window. The single AssembleAsync path leaves them at their
+    // defaults (null / empty): the window fields simply do not apply to it.
 
     /// <summary>Zero-based index of this window within the ordered window list, or null for a single
     /// (non-windowed) assembly produced by <see cref="BookContextAssembler.AssembleAsync"/>.</summary>
@@ -75,7 +74,7 @@ public sealed record BookContextAssembly
 
     /// <summary>The subset of <see cref="IncludedChapterOrders"/> that are OVERLAP chapters repeated from the
     /// previous window (not this window's primary chapters). Empty for the first window and for single
-    /// assemblies. Lets wb4-c02 attribute a finding to a chapter's PRIMARY window when it also appears as
+    /// assemblies. Lets a consumer attribute a finding to a chapter's PRIMARY window when it also appears as
     /// overlap elsewhere.</summary>
     public IReadOnlyList<int> OverlapChapterOrders { get; init; } = Array.Empty<int>();
 
@@ -98,40 +97,22 @@ public sealed record BookContextAssembly
 }
 
 /// <summary>
-/// The SINGLE budgeted assembler for whole-book analysis context. Both the book-scope path in
+/// The one budgeted assembler for whole-book analysis context: the book scope of
 /// <see cref="AnalysisContextService"/> (ResolveBookAsync) and the book-level analyses in
-/// <see cref="BookIntelligenceService"/> (BookOverview / Synopsis / CharacterAnalysis / StoryAnalysis / QA)
-/// route through here, so there is ONE budgeted path rather than two divergent concats.
-///
-/// WHY: the previous book paths concatenated EVERY chapter's full text (ResolveBookAsync) or EVERY flat
-/// chapter summary (BookIntelligenceService.GetConcatenatedSummaries) with NO size guard. A large book
-/// overflows the model context window; Ollama silently TRUNCATES anything past num_ctx, yielding broken or
-/// empty output. This assembler caps assembly at a token budget derived from the active model's NumCtx.
-///
-/// COMPOSITION (preferred path):
-///   1. ALWAYS include the L2 <see cref="BookBrief"/> first (genre/themes/synopsis rollup) — the cheapest,
-///      densest, most globally-relevant block.
-///   2. Then add the most-relevant L1 <see cref="ChapterBrief"/>s until the budget is hit. "Most relevant"
-///      = NARRATIVE ORDER (chapter Order ascending): a book analysis reads the story front-to-back, so
-///      preserving order keeps the earliest (setup/premise) chapters when later ones must be dropped, and
-///      the included prefix is always a contiguous, coherent run rather than a scattered sample. Structured
-///      briefs are far DENSER than flat summaries (a few plot events + states vs. prose), which is the lever
-///      that lets a whole book fit a fixed budget.
-///   3. Any chapter brief that does not fit is DROPPED, recorded in <see cref="BookContextAssembly.DroppedUnits"/>
-///      AND logged with the count — no silent truncation.
-///
-/// GRACEFUL DEGRADATION (fallback path): when NO usable structured briefs exist yet (the book summary has
-/// not been built), fall back to the existing flat per-chapter summary concat — but STILL apply the same
-/// budget guard so the fallback cannot overflow either. When even flat summaries are absent, fall back to a
-/// budget-trimmed concat of the raw chapter text (so book analysis still has something to chew on).
+/// <see cref="BookIntelligenceService"/> both route here. Ollama silently truncates past num_ctx, so the
+/// assembly is capped at a token budget derived from the active model's NumCtx.
+/// Preferred path: the L2 <see cref="BookBrief"/> first, always; then L1 <see cref="ChapterBrief"/>s in
+/// narrative order until the budget is hit, so the included chapters are a contiguous prefix that keeps the
+/// setup. Whatever does not fit is recorded in <see cref="BookContextAssembly.DroppedUnits"/> and logged.
+/// Fallback when no structured briefs exist yet: the flat per-chapter summaries, then raw chapter text, under
+/// the same budget.
 /// </summary>
 public class BookContextAssembler
 {
     // Chars-per-token estimate, LANGUAGE-AWARE. Token density differs sharply by script: Latin prose is
     // ~4 chars/token, but Hebrew/Arabic are FAR denser (~2 chars/token) because those scripts fragment into
     // many more sub-word tokens. Using the Latin 4.0 for Hebrew UNDER-counts tokens ~2x, so the assembler
-    // packed ~2x too much and the whole-book review overflowed num_ctx (the model then truncated its output
-    // to nothing -> "no dimension yielded findings"). We pick the estimate by the assembly's language so the
+    // would pack ~2x too much and overflow num_ctx. We pick the estimate by the assembly's language so the
     // budget cap corresponds to REAL tokens. Centralized so the estimate is identical everywhere.
     private const double CharsPerTokenLatin = 4.0;
     private const double CharsPerTokenDense = 2.0; // Hebrew / Arabic and other token-dense scripts
@@ -159,20 +140,11 @@ public class BookContextAssembler
         _logger = logger;
     }
 
-    /// <summary>Chars-per-token estimate for a language (normalized or raw).
-    ///
-    /// Dense scripts (he / iw / ar) → <see cref="CharsPerTokenDense"/> (2.0).
-    /// Recognised Latin-script languages → <see cref="CharsPerTokenLatin"/> (4.0).
-    ///
-    /// EVERYTHING ELSE — null, empty, whitespace, or any code not in either set — falls back to
-    /// <see cref="CharsPerTokenDense"/> (2.0), the CONSERVATIVE direction. Under-counting tokens
-    /// over-fills the context window and silently truncates model output ("no dimension yielded
-    /// findings"); over-counting drops a few extra chapters at the tail, which is always safe.
-    /// A Hebrew book whose Language field is unset or non-standard must NOT silently revert to the
-    /// Latin (lenient) estimate and recreate the whole-book review truncation this fix addresses.
-    ///
-    /// Latin allowlist (StartsWith match on the normalised code, so "en-US" → "en"):
-    /// en, fr, es, de, it, pt, nl, ca, ro, sv, da, no, fi</summary>
+    /// <summary>Chars-per-token estimate for a language (normalized or raw): dense scripts (he / iw / ar)
+    /// get <see cref="CharsPerTokenDense"/>, the Latin allowlist (prefix match, so "en-US" counts)
+    /// <see cref="CharsPerTokenLatin"/>. Everything else, null and unknown codes included, gets the dense
+    /// estimate: under-counting overfills the window and truncates the model's output, over-counting only
+    /// drops a few tail chapters. A Hebrew book with an unset Language must never get the Latin estimate.</summary>
     public static double CharsPerTokenForLanguage(string? language)
     {
         var lang = (language ?? string.Empty).Trim().ToLowerInvariant();
@@ -206,38 +178,16 @@ public class BookContextAssembler
             ? 0
             : (int)Math.Ceiling(text.Length / (charsPerToken > 0 ? charsPerToken : CharsPerTokenLatin));
 
-    /// <summary>
-    /// Resolves the effective token budget for the whole-book context. Honours an explicit
-    /// <see cref="AiOptions.BookContextTokenBudget"/>, otherwise derives it from the NumCtx of the task(s)
-    /// that will actually CONSUME the assembled text.
-    ///
-    /// WHY the consuming task and not always Summarization: the assembled text is fed to BookOverview /
-    /// CharacterAnalysis / StoryAnalysis (<see cref="AiTaskType.LinguisticAnalysis"/>), Synopsis
-    /// (<see cref="AiTaskType.Summarization"/>) and QA (<see cref="AiTaskType.GenericChat"/>), each of which
-    /// can have a SMALLER per-task num_ctx than Summarization. Budgeting against Summarization alone would
-    /// let the context overflow the consumer's window, where Ollama silently truncates. When several tasks
-    /// share one assembly (BookIntelligenceService reuses the same text across routes) we budget to the
-    /// SMALLEST window so the context fits the tightest consumer. With no task supplied we fall back to
-    /// Summarization (the task the briefs were built under). The NumCtx lookup goes through
-    /// <see cref="ProviderTuningResolver"/> — the SHARED implementation of the provider+task key → provider
-    /// key → ProviderTuningOptions-default precedence that every provider also uses at request time.
-    /// </summary>
-    /// <param name="tier">
-    /// The BOOK's model tier (p3-2). Load-bearing rather than cosmetic: the tuning key is
-    /// <c>{Provider}_{TaskType}</c> and the PROVIDER comes from
-    /// <see cref="LinguisticModelResolver.ResolveForTask(AiOptions, AiTaskType, string?, AiTier)"/>,
-    /// so a tier that moves a task to another provider moves that task's window and output reservation with
-    /// it. Defaults to <see cref="AiTier.Fast"/>, which resolves exactly as before the tier existed.
-    ///
-    /// EVERY caller takes that default today - <see cref="AssembleAsync"/>, <see cref="AssembleWindowsAsync"/>,
-    /// both <c>BookReviewDigests</c> budget derivations and <c>BookReviewService.PlanContinuityReduce</c> - so
-    /// the BUDGET is sized on the Fast route regardless of the book's tier. That is a DELIBERATE, pinned no-op
-    /// (parent plan p3-3 correction 4 / p3-4 correction 6, pinned by
-    /// <c>TheWholeBookBudget_IsUnmovedByTheTier_AtTheShippedValues</c>): threading the tier here would reach
-    /// BookIntelligenceService and the BookReview windowed path, both outside the tier's GO'd scope. The
-    /// OBSERVABILITY half does NOT share that limitation - see
-    /// <see cref="WarnIfWholeBookWindowIsUnsized"/>, which evaluates every tier rather than this one.
-    /// </param>
+    /// <summary>Token budget for the whole-book context: an explicit <see cref="AiOptions.BookContextTokenBudget"/>,
+    /// else the smallest NumCtx among the tasks that consume the text (<see cref="AiTaskType.LinguisticAnalysis"/>,
+    /// <see cref="AiTaskType.Summarization"/>, <see cref="AiTaskType.GenericChat"/>), since each can have a smaller
+    /// window than Summarization and Ollama truncates past it silently. No task given: Summarization, the task the
+    /// briefs were built under.</summary>
+    /// <param name="tier">The book's model tier: it can move a task to another provider, and with it the
+    /// <c>{Provider}_{TaskType}</c> window and output reservation. Every caller takes <see cref="AiTier.Fast"/> on
+    /// purpose (pinned by <c>TheWholeBookBudget_IsUnmovedByTheTier_AtTheShippedValues</c>); threading the tier would
+    /// reach BookIntelligenceService and the windowed review. <see cref="WarnIfWholeBookWindowIsUnsized"/> checks
+    /// every tier.</param>
     public int ResolveBudgetTokens(
         IReadOnlyCollection<AiTaskType>? consumingTasks = null,
         AiTier tier = AiTier.Fast)
@@ -249,7 +199,7 @@ public class BookContextAssembler
         var numCtx = tasks.Min(t => ResolveNumCtxForTask(opt, t, language: null, tier));
         // Reserve the LARGEST output among the consuming tasks so the tightest window still leaves room for
         // that task's generated output (input + output must fit num_ctx, else the model's answer truncates).
-        // The reservation is PROVIDER-AWARE (p1-2): num_predict on Ollama, max_tokens on the cloud families.
+        // The reservation is PROVIDER-AWARE: num_predict on Ollama, max_tokens on the cloud families.
         var outputReserve = tasks.Max(t => ResolveOutputReserveForTask(opt, t, language: null, tier));
         var budget = opt.EffectiveBookContextTokenBudget(numCtx, outputReserve);
         WarnIfWholeBookWindowIsUnsized(opt, tasks, budget, tier);
@@ -266,16 +216,10 @@ public class BookContextAssembler
 
     /// <summary>
     /// De-duplication keys for <see cref="WarnIfWholeBookWindowIsUnsized"/>, so a windowed review that derives
-    /// the budget once per window logs the misconfiguration ONCE rather than once per call. Instance-scoped
-    /// (the assembler is AddScoped and one instance serves a whole review build) and concurrent because the
-    /// windowed path fans out.
-    ///
-    /// The key is the ROUTE - <c>{provider}|{task}|{numCtx}</c> - and deliberately carries NO tier, even though
-    /// the emitter now evaluates every tier. Two tiers that resolve the SAME provider for a task (which is every
-    /// task outside <see cref="AiTierPolicy.TieredTasks"/>, and any tiered task whose tier key names the same
-    /// provider) describe ONE misconfiguration with ONE fix - the same <c>Ai:ProviderSettings:{Provider}_{Task}</c>
-    /// entry - so keying by tier would print the identical remedy twice. The message names the tier(s) that
-    /// reach the route instead.
+    /// the budget once per window logs the misconfiguration once. Instance-scoped (one scoped instance serves a
+    /// review build) and concurrent because the windowed path fans out. The key is the route,
+    /// <c>{provider}|{task}|{numCtx}</c>, with no tier: two tiers on the same provider share one fix (the same
+    /// <c>Ai:ProviderSettings:{Provider}_{Task}</c> entry), so the message names the tiers instead.
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _warnedUnsizedWindows = new();
 
@@ -286,35 +230,14 @@ public class BookContextAssembler
     private static readonly AiTier[] AllTiers = Enum.GetValues<AiTier>();
 
     /// <summary>
-    /// RUNTIME OBSERVABILITY for the silent-default hole (model-tier plan, p1-3). p1-3 adds the per-task cloud
-    /// tuning entries and a build-time guard test that fails if one goes missing, but a guard test cannot see a
-    /// MISCONFIGURED DEPLOYMENT: an appsettings.Production override, an environment variable, or a provider
-    /// wired at runtime can still route a whole-book task at a provider with no sized window, and the resulting
-    /// failure is invisible (prompt truncated -> unparseable model output -> job reports success with nothing
-    /// found). This makes that state loud instead.
-    ///
-    /// WHY HERE AND NOT INSIDE THE RESOLVER. <see cref="ProviderTuningResolver"/> is called for EVERY task on
-    /// every request, and 4096 is a perfectly legitimate resolved window for the CHUNKED tasks - the shipped
-    /// Ollama_Proofread / Ollama_LineEdit entries resolve exactly that on purpose. Warning there would fire
-    /// constantly on a correct config and train everyone to ignore it. <see cref="ResolveBudgetTokens"/> is by
-    /// construction the WHOLE-BOOK path, where a class-default window is always a misconfiguration, so the
-    /// warning is scoped to it and de-duplicated per (provider, task, num_ctx) rather than emitted per lookup.
-    /// Non-throwing and cheap by design: this is observability, not a gate.
-    ///
-    /// WHY IT EVALUATES EVERY TIER AND NOT <paramref name="sizingTier"/> (fixes review P2-5, the
-    /// emitter-reachability trap). <see cref="ResolveBudgetTokens"/>'s tier parameter defaults to
-    /// <see cref="AiTier.Fast"/> and EVERY caller takes that default, deliberately (see the parameter's
-    /// doc). If the emitter checked only the tier it was handed, then the day a whole-book task joins
-    /// <see cref="AiTierPolicy.TieredTasks"/>, the signal added specifically to make the silent 4096-collapse
-    /// loud would resolve the FAST provider and stay silent about the THINKING route - i.e. it would miss
-    /// exactly the misconfiguration it exists to catch. Because this is OBSERVABILITY, the two error
-    /// directions are not symmetric: an extra warning about a route no book uses yet costs a log line, while a
-    /// missing one costs a green-looking job with 0 findings. So the emitter is TIER-INDEPENDENT: it checks
-    /// every <see cref="AiTier"/> and warns for any route that is unsized, whichever tier reaches it. That
-    /// also makes the emitter correct without threading the tier through <see cref="AssembleAsync"/> /
-    /// <see cref="AssembleWindowsAsync"/>, which is out of the tier feature's GO'd scope.
-    /// <paramref name="sizingTier"/> is still named in the message, because the reported budget was derived on
-    /// THAT route and a reader must not read it as the budget of the route being warned about.
+    /// Warns when a whole-book task routes to a provider whose window is the unsized class default. A guard test
+    /// cannot see a misconfigured deployment (a Production override, an environment variable), and the failure is
+    /// otherwise silent: truncated prompt, unparseable output, a job that reports success with 0 findings. It is
+    /// not in <see cref="ProviderTuningResolver"/>, where 4096 is correct for the chunked Ollama_Proofread /
+    /// Ollama_LineEdit tasks and would warn on a good config. Non-throwing; once per (provider, task, num_ctx).
+    /// It checks every <see cref="AiTier"/>, not <paramref name="sizingTier"/>: every caller sizes on Fast, so a
+    /// tiered whole-book task's Thinking route would otherwise go unchecked. <paramref name="sizingTier"/> is in
+    /// the message because the reported budget was derived on that route, not the one warned about.
     /// </summary>
     private void WarnIfWholeBookWindowIsUnsized(
         AiOptions opt, IReadOnlyCollection<AiTaskType> tasks, int budget, AiTier sizingTier)
@@ -357,33 +280,22 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Active-model context window (num_ctx) for a task, resolved through <see cref="ProviderTuningResolver"/>
-    /// — the SINGLE implementation of the "{provider}_{task}" → "{provider}" → ProviderTuningOptions-default
-    /// precedence, shared with every provider's own request-time lookup (p1-1; it used to be spelled out
-    /// longhand here AND in OllamaProvider.GetTuning). The tuning key uses the provider NAME resolved via
-    /// <see cref="LinguisticModelResolver"/>, exactly as the router routes the task. Public so other
-    /// budget-aware sizers (e.g. the language-aware proofread/LineEdit chunker in
-    /// <see cref="UnifiedAnalysisService"/>) resolve a task's context window through the SAME precedence
-    /// rather than duplicating it.
-    ///
-    /// NOTE the FIELD-level rung semantics (<see cref="ProviderTuningResolver.ResolvePositiveInt"/>): unlike a
-    /// provider's whole-entry lookup, a rung whose NumCtx is unset (&lt;= 0) FALLS THROUGH here.
+    /// Context window (num_ctx) for a task through <see cref="ProviderTuningResolver"/>, the one implementation
+    /// of the "{provider}_{task}" → "{provider}" → ProviderTuningOptions-default precedence that the providers
+    /// also use at request time. The provider is resolved by <see cref="LinguisticModelResolver"/>, as the router
+    /// routes the task. Public so other sizers (the proofread/LineEdit chunker in
+    /// <see cref="UnifiedAnalysisService"/>) share the precedence instead of duplicating it. Field-level rungs
+    /// (<see cref="ProviderTuningResolver.ResolvePositiveInt"/>): a rung whose NumCtx is &lt;= 0 falls through.
     /// </summary>
     public static int ResolveNumCtxForTask(AiOptions opt, AiTaskType task)
         => ResolveNumCtxForTask(opt, task, language: null, AiTier.Fast);
 
     /// <summary>
-    /// LANGUAGE- AND TIER-AWARE overload (p3-2). Both arguments matter for the same reason: the tuning key
-    /// is built from the RESOLVED PROVIDER, and the provider is chosen by a precedence whose first two rungs
-    /// are the language key (<c>Proofread_en</c>) and the tier key (<c>Proofread_thinking</c>). Passing
-    /// neither - the 2-arg overload above - resolves the bare task key, which is what every whole-book
-    /// consumer wants and what the pre-p3-2 code did.
-    ///
-    /// The LANGUAGE argument also closes a divergence p1-4 found and pinned as harmless-today
-    /// (<c>ChunkThresholdEndpointParityTests.ChunkSizerAndRouter_ResolveTheSameWindow_ForAnEnglishProofreadAndLineEdit</c>):
-    /// the chunk sizer used to size English Proofread/LineEdit against the BARE key's provider while the
-    /// router ran the <c>_en</c> entry's provider. They agree today only because both name Ollama. Now the
-    /// sizer resolves through the same precedence, so they agree by construction.
+    /// Language- and tier-aware overload. The tuning key is built from the resolved provider, and the first two
+    /// rungs choosing that provider are the language key (<c>Proofread_en</c>) and the tier key
+    /// (<c>Proofread_thinking</c>); the 2-arg overload resolves the bare task key, which whole-book consumers want.
+    /// A chunk sizer must pass the language, or it sizes English Proofread/LineEdit against a different provider
+    /// than the router runs (pinned by <c>ChunkSizerAndRouter_ResolveTheSameWindow_ForAnEnglishProofreadAndLineEdit</c>).
     /// </summary>
     public static int ResolveNumCtxForTask(AiOptions opt, AiTaskType task, string? language, AiTier tier)
     {
@@ -397,20 +309,12 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Active-model OUTPUT RESERVATION for a task — the number of tokens the provider that will actually run
-    /// this task may generate — through the same <see cref="ProviderTuningResolver"/> precedence as the NumCtx
-    /// sibling: "{provider}_{task}" → "{provider}" → the field's ProviderTuningOptions default. Used to reserve
-    /// output headroom in the book-context budget so input + output fit the window.
-    ///
-    /// PROVIDER-AWARE SINCE p1-2, and that is the whole point of this method. The reservation must equal what
-    /// the provider will REQUEST, and the two provider families name that number differently: Ollama sends
-    /// <c>num_predict</c> (ProviderTuningOptions.NumPredict), the cloud families send <c>max_tokens</c>
-    /// (ProviderTuningOptions.MaxTokens). Each appsettings entry sets only its own family's field, so reading
-    /// NumPredict unconditionally — as this method did before p1-2 — silently returned the 2048 CLASS DEFAULT
-    /// for a cloud-routed task whose entry said MaxTokens 5120, under-reserving output headroom by 3072 tokens
-    /// on every cloud call. <see cref="ProviderTuningResolver.ResolveOutputTokens"/> picks the right field;
-    /// do NOT name a field here. Public so other budget sizers resolve the reservation through the SAME
-    /// accessor instead of re-deriving it.
+    /// Output reservation for a task: the tokens the provider that runs it may generate, resolved through the
+    /// same <see cref="ProviderTuningResolver"/> precedence as the NumCtx sibling. It keeps headroom in the
+    /// book-context budget so input plus output fit the window, so it must equal what the provider requests:
+    /// Ollama sends <c>num_predict</c> (NumPredict), the cloud families <c>max_tokens</c> (MaxTokens), and each
+    /// entry sets only its own family's field. <see cref="ProviderTuningResolver.ResolveOutputTokens"/> picks the
+    /// field; never name one here, or a cloud task reserves the class default. Public so other sizers share it.
     /// </summary>
     public static int ResolveOutputReserveForTask(AiOptions opt, AiTaskType task)
         => ResolveOutputReserveForTask(opt, task, language: null, AiTier.Fast);
@@ -461,48 +365,27 @@ public class BookContextAssembler
         return await AssembleFlatFallbackAsync(bookId, language, budget, ct);
     }
 
-    // ─── Windowed path (wb4-c01): partition the WHOLE book into ordered windows, dropping NOTHING ────────
 
     /// <summary>
-    /// Assembles the whole-book context as an ORDERED list of WINDOWS for the whole-book review fan-out
-    /// (wb4). Unlike <see cref="AssembleAsync"/> — which keeps ONE budgeted assembly and DROPS the chapters
-    /// that do not fit — this partitions EVERY chapter into exactly one PRIMARY window: when adding a chapter
-    /// would exceed a window's budget, the current window is CLOSED and a new one is STARTED, so no chapter is
-    /// ever dropped for budget. The single <see cref="AssembleAsync"/> path and its other consumers
-    /// (BookIntelligenceService, AnalysisContextService) are untouched.
-    ///
-    /// Per the todo rules:
-    ///  (a) the BookBrief is placed FIRST in EVERY window (global anchor) and charged to that window's budget,
-    ///      TRIMMED to <see cref="AiOptions.BookReviewWindowBriefMaxTokens"/> (Synopsis capped) so it leaves
-    ///      room for chapters; the FULL brief is used only by the reduce passes;
-    ///  (b) <see cref="AiOptions.BookReviewWindowOverlapChapters"/> (K) repeats the last K PRIMARY chapters of
-    ///      window i at the head of window i+1 so a boundary-straddling issue is visible to one window intact;
-    ///  (c) a single chapter whose block alone exceeds the window budget becomes its OWN over-budget window
-    ///      (logged, <see cref="BookContextAssembly.WindowExceedsBudget"/> = true), never dropped;
-    ///  (d) EVERY chapter lands in exactly one PRIMARY window — asserted, so nothing is silently omitted.
-    ///
-    /// When NO fresh structured briefs exist the per-chapter selection still degrades PER CHAPTER (fresh brief
-    /// &gt; flat summary &gt; raw text), identical to the single path, so a partially-built book still windows.
-    /// Returns one <see cref="BookContextAssembly"/> per window carrying the trimmed BookBrief, the included
-    /// structured briefs, WindowIndex, IncludedChapterOrders and OverlapChapterOrders for wb4-c02.
+    /// Assembles the whole-book context as an ordered list of windows for the whole-book review. Unlike
+    /// <see cref="AssembleAsync"/>, which drops what does not fit, this closes a window when the next chapter
+    /// would exceed its budget and starts a new one, so no chapter is dropped. The rules the code cites:
+    ///  (a) the BookBrief heads every window, trimmed to <see cref="AiOptions.BookReviewWindowBriefMaxTokens"/>
+    ///      and charged to that window; only the reduce passes get the full brief;
+    ///  (b) the last <see cref="AiOptions.BookReviewWindowOverlapChapters"/> primary chapters of a window repeat
+    ///      at the head of the next, so an issue that straddles the boundary is seen whole;
+    ///  (c) a window always takes its first primary; one that does not fit beside the brief, register and
+    ///      overlap already charged becomes its own window (<see cref="BookContextAssembly.WindowExceedsBudget"/>,
+    ///      logged as "alone exceeds" even when the overlap tipped it), never dropped;
+    ///  (d) every non-empty chapter lands in exactly one primary window; this is asserted.
+    /// Each chapter degrades on its own (fresh brief, then flat summary, then raw text), so a partly built book
+    /// still windows.
     /// </summary>
-    /// <param name="characterRegister">
-    /// The book's CHARACTER REGISTER (automatic-coverage plan, d1 §3), already suppression-filtered by
-    /// <see cref="CharacterRegisterMerge.ForAnalysis"/>. When non-null and non-empty it is rendered once
-    /// (<see cref="FormatCharacterRegisterBlock"/>) and repeated at the head of EVERY window, immediately
-    /// after the trimmed BookBrief, so the whole-book review knows who the book's characters actually are.
-    ///
-    /// IT IS CHARGED, NOT ADDED ON TOP. Its block - header, body and trailing separator, every byte that
-    /// reaches <see cref="BookContextAssembly.Text"/> - is estimated at this assembly's chars-per-token and
-    /// folded into the window's running <c>used</c> total exactly like the brief block, so a large register
-    /// makes windows NARROWER rather than making them OVERFLOW. That direction is the whole point: this
-    /// assembler exists because over-packing a window overflows num_ctx, Ollama silently truncates past it,
-    /// and an empty windowed payload has twice been counted as reviewed and fed a destructive delete. A
-    /// slightly narrower window is a cost; a truncated one is a data-loss bug.
-    ///
-    /// Null (or a register with no visible characters) leaves the assembly BYTE-IDENTICAL to what it was
-    /// before this parameter existed: empty block, zero tokens charged.
-    /// </param>
+    /// <param name="characterRegister">The book's character register, already filtered by
+    /// <see cref="CharacterRegisterMerge.ForAnalysis"/>, rendered once by <see cref="FormatCharacterRegisterBlock"/>
+    /// and placed in every window after the brief. Its whole block is charged to each window's <c>used</c> total:
+    /// a large register makes windows narrower, while an uncharged one would overflow num_ctx, where Ollama
+    /// truncates silently. Null or no visible characters: empty block, zero tokens charged.</param>
     public async Task<IReadOnlyList<BookContextAssembly>> AssembleWindowsAsync(
         Guid bookId,
         string language,
@@ -643,7 +526,7 @@ public class BookContextAssembler
                 {
                     // Rule c: a single chapter whose block alone exceeds the window budget is its own window.
                     windowExceedsBudget = true;
-                    // Both fixed per-window overheads are named, not just the brief: since be-c02 the
+                    // Both fixed per-window overheads are named, not just the brief: the
                     // [BOOK_CHARACTERS] block is charged to every window too, so reporting only the brief
                     // would understate the room a chapter actually had to fit into and send whoever reads
                     // this line looking for the missing tokens.
@@ -705,20 +588,12 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Counts the REVIEWABLE (non-empty) chapters of (bookId, language): those that carry a fresh structured
-    /// brief, a flat summary, or raw text — i.e. exactly the chapters that ENTER a window in
-    /// <see cref="AssembleWindowsAsync"/> as a PRIMARY. A genuinely empty chapter (no brief, no summary, no text)
-    /// is skipped by <see cref="BuildChapterBlock"/> and is NEVER windowed, so it is NOT counted. This is the
-    /// SAME denominator a windowed build persists as <c>BookReviewCoverage.ChaptersTotal</c> (the distinct
-    /// primaries across all windows), derived through the SHARED per-chapter selection (<see cref="BuildChapterBlock"/>)
-    /// so the count cannot DRIFT from what the windowed build considers reviewable.
-    ///
-    /// WHY: the whole-book review's STATUS probe falls back to a chapter count when no persisted coverage row
-    /// exists yet (before the first build). Using the RAW <c>Chapters</c> row count there made the coverage
-    /// denominator JUMP after the first build (raw count → reviewable primaries) whenever the book had any empty
-    /// chapters; this probe gives the status fallback the SAME reviewable denominator the build will persist, so
-    /// it stays stable. LLM-free: composition reads only cached briefs (no summarization model call), mirroring
-    /// the assemble paths.
+    /// Counts the chapters of (bookId, language) that enter a window in <see cref="AssembleWindowsAsync"/> as a
+    /// primary: those with a fresh brief, a flat summary or raw text. It goes through the same
+    /// <see cref="BuildChapterBlock"/>, so it equals the <c>BookReviewCoverage.ChaptersTotal</c> a windowed build
+    /// persists. The review status probe uses it before the first build; a raw chapter-row count there would
+    /// make the denominator jump after that build on a book with empty chapters. Makes no model call: it reads
+    /// only cached briefs.
     /// </summary>
     public async Task<int> CountReviewableChaptersAsync(
         Guid bookId,
@@ -753,19 +628,14 @@ public class BookContextAssembler
         return count;
     }
 
-    // ─── Shared read helper ───────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Loads the flat per-chapter summaries for the book whose stored <see cref="ChunkSummary.Language"/>
     /// NORMALIZES to <paramref name="lang"/> (already normalized), keyed by ChapterId, excluding blanks.
-    ///
-    /// Matches on the NORMALIZED locale rather than an exact string because the legacy flat path
-    /// (<see cref="BookIntelligenceService.SummarizeChaptersAsync"/>) can persist the RAW request value
-    /// (e.g. "en-US") while the assembler keys on the normalized locale (e.g. "en"); an exact match would
-    /// SKIP those rows and degrade to raw chapter text despite a usable summary existing. A genuinely
-    /// different language (e.g. "he") still normalizes differently and is excluded, so this does not
-    /// reintroduce a cross-language leak. Normalization runs in memory (it does not translate to SQL); there
-    /// is at most one ChunkSummary per chapter, so the scan is bounded by the chapter count.
+    /// Matches the normalized locale, not the exact string, because
+    /// <see cref="BookIntelligenceService.SummarizeChaptersAsync"/> can store the raw request value ("en-US");
+    /// another language still normalizes differently and stays out. Normalization does not translate to SQL,
+    /// so it runs in memory; at most one ChunkSummary per chapter bounds the scan.
     /// </summary>
     private async Task<Dictionary<Guid, string>> LoadFlatSummariesByNormalizedLanguageAsync(
         Guid bookId, string lang, CancellationToken ct)
@@ -782,14 +652,12 @@ public class BookContextAssembler
             .ToDictionary(x => x.ChapterId, x => x.SummaryText!);
     }
 
-    // ─── Structured path (dense briefs + per-chapter flat/raw back-fill for uncovered chapters) ────────
 
     /// <summary>
     /// Assembles the structured whole-book context: the L2 BookBrief first, then EVERY chapter in narrative
     /// order. A chapter with a fresh L1 brief contributes its dense structured block; a chapter WITHOUT one
     /// is back-filled from its flat summary, then its raw text, so partial structured coverage never silently
-    /// omits a chapter (the prior behaviour iterated only the fresh briefs, dropping uncovered chapters from
-    /// both the context AND DroppedUnits). Anything that does not fit the budget — structured or flat — is
+    /// omits a chapter. Anything that does not fit the budget — structured or flat — is
     /// recorded in DroppedUnits exactly like a token-budget drop. A genuinely empty chapter (no brief, no
     /// summary, no text) has nothing to contribute and is not recorded (it is not a truncation).
     /// </summary>
@@ -906,7 +774,6 @@ public class BookContextAssembler
         };
     }
 
-    // ─── Flat / raw fallback path (still budget-guarded) ──────────────────────────────────────────────
 
     private async Task<BookContextAssembly> AssembleFlatFallbackAsync(
         Guid bookId,
@@ -918,11 +785,8 @@ public class BookContextAssembler
         var charsPerToken = CharsPerTokenForLanguage(lang);
 
         // Walk the FULL chapter set in narrative order so NO chapter is silently omitted: each chapter is
-        // represented by its flat summary if present, else its raw text. The prior version built the unit
-        // list ONLY from chapters that already had a non-blank flat summary, and fell back to raw text for
-        // the WHOLE book only when there were ZERO summaries — so under PARTIAL flat coverage (some chapters
-        // with a summary, others with a blank/empty summary, only a stale structured brief, or no row at all)
-        // the uncovered chapters were dropped from the context AND from DroppedUnits. Carry raw ContentText
+        // represented by its flat summary if present, else its raw text (so a chapter with a blank summary,
+        // only a stale structured brief, or no summary row at all is still included). Carry raw ContentText
         // for the per-chapter last-resort fill.
         var chapters = await _db.Chapters
             .AsNoTracking()
@@ -1001,7 +865,6 @@ public class BookContextAssembler
         };
     }
 
-    // ─── Shared per-chapter block selection (used by the single path AND the windowed path) ────────────
 
     /// <summary>
     /// The SINGLE source of a chapter's best-representation block: fresh structured brief &gt; flat summary &gt;
@@ -1030,19 +893,13 @@ public class BookContextAssembler
         return (FormatFlatChapterBlock(order, title, body), null);
     }
 
-    // ─── Rendering (mirrors PromptFactory's brief formatting so the model reads a familiar shape) ──────
 
     /// <summary>
     /// Flat (degraded) per-chapter block: the "## פרק / Chapter {order}: {title}\n{body}\n\n" framing used by the
     /// flat fallback, shared so a chapter back-filled from its summary/raw text in the structured path reads
     /// identically. The trailing separator is part of the block (and is charged like every other block).
-    ///
-    /// The ORDER is part of the heading, exactly as in <see cref="FormatChapterBrief"/> ("## Chapter {order}: …").
-    /// It used to be OMITTED here, which left a book on the degraded path showing the model chapter TITLES and no
-    /// orders at all — while the review prompt asks for findings anchored BY ORDER. The model duly invented them:
-    /// a one-chapter book (real order 0) whose only chapter is titled "פרק 16" came back with anchors claiming
-    /// orders 1 and 16, read straight out of the title. Both paths must show the SAME 0-based order the parser
-    /// resolves against (see ChapterAnchorResolver), or the model is being asked to guess.
+    /// The heading carries the same 0-based order as <see cref="FormatChapterBrief"/>, the order
+    /// ChapterAnchorResolver resolves findings against. Without it the model reads an order out of the title.
     /// </summary>
     private static string FormatFlatChapterBlock(int order, string title, string body) =>
         $"## פרק / Chapter {order}: {title}\n{body}{BlockSeparator}";
@@ -1050,7 +907,7 @@ public class BookContextAssembler
     /// <summary>
     /// Renders the FULL (untrimmed) BookBrief into a self-contained <c>[BOOK_CONTEXT]…[/BOOK_CONTEXT]</c>
     /// block — the same markers every consumer of the assembled context reads. Public so the whole-book
-    /// review REDUCE passes (wb4-c04 synthesis / wb4-c05 continuity) can reuse the SAME formatter to prepend
+    /// review REDUCE passes (synthesis and continuity) can reuse the SAME formatter to prepend
     /// the full brief to their reduce prompts rather than hand-rolling a divergent formatter (the windowed
     /// MAP charges a TRIMMED brief per window via <see cref="FormatBookBriefTrimmed"/>; the reduce passes get
     /// the whole brief once, so this untrimmed formatter is the right one for them).
@@ -1069,25 +926,14 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Renders the whole-book review's CHARACTER REGISTER block (automatic-coverage plan, d1 §3/§4):
-    /// <c>[BOOK_CHARACTERS]…[/BOOK_CHARACTERS]</c>, no trailing separator - the caller appends
-    /// <c>BlockSeparator</c> and charges the WHOLE thing, exactly as it does with
-    /// <see cref="FormatBookBrief"/>.
-    ///
-    /// <para>Returns the EMPTY STRING for a null register and for one with no visible characters, so a book
-    /// that has no register assembles byte-for-byte as it did before the register reached this path. Callers
-    /// must treat empty as "emit nothing and charge nothing" rather than emitting bare markers, or every such
-    /// book would pay tokens for an empty section that tells the model only that it was told nothing.</para>
-    ///
-    /// <para>THE MARKER IS DELIBERATELY NOT <c>[CHARACTER_REGISTER]</c>. That tag belongs to
-    /// <c>PromptFactory.FormatCharacters</c>, the per-analysis surface that is a standing measurement subject
-    /// and stays byte-identical; a distinct tag means the two can never be confused in a captured prompt or a
-    /// harness that greps for one of them.</para>
-    ///
-    /// <para>Public and static so BOTH consumers - the per-window MAP here and
-    /// <c>BookReviewService.RunSynthesisAsync</c>'s reduce - render the register through ONE formatter. Two
-    /// renderers would drift, and the synthesis pass's own budget derivation subtracts THIS block's cost, so a
-    /// second shape would silently mis-size the digest that shares the window with it.</para>
+    /// Renders the whole-book review's character register as <c>[BOOK_CHARACTERS]…[/BOOK_CHARACTERS]</c> with no
+    /// trailing separator: the caller appends <c>BlockSeparator</c> and charges the whole block, as for
+    /// <see cref="FormatBookBrief"/>. Returns empty for a null register or one with no visible characters; the
+    /// caller then emits and charges nothing, never bare markers. The tag is not <c>[CHARACTER_REGISTER]</c>, which
+    /// belongs to <c>PromptFactory.FormatCharacters</c>, so a captured prompt or a harness grep cannot confuse the
+    /// two. Keep this the only renderer: <c>BookReviewService.RunSynthesisAsync</c> subtracts this block's cost
+    /// from its digest budget, so a second shape would mis-size it. Chat's <c>BookArtifactBlocks</c> renders
+    /// through it too, so a tag or shape change made for the review also changes the chat prompt.
     /// </summary>
     public static string FormatCharacterRegisterBlock(CharacterRegister? register)
     {
@@ -1100,16 +946,12 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Renders a BookBrief trimmed to fit <paramref name="maxTokens"/> for the windowed review path, where the
-    /// brief is repeated at the head of EVERY window and charged to each window's budget. The tiny fixed
-    /// metadata lines (genre / audience / literature level) are ALWAYS kept — they are cheap and globally
-    /// load-bearing. The two UNBOUNDED fields are then capped to fit the budget: the Themes list (a union of
-    /// every chapter's markers, so it grows with book length) is truncated to as many entries as fit, then the
-    /// Synopsis is capped to whatever room remains (Synopsis is the first thing sacrificed since Themes are the
-    /// densest global signal). Returns the rendered text and whether ANYTHING was shortened (so the caller can
-    /// log it: no silent truncation). The FULL untrimmed brief is still available via
-    /// <see cref="FormatBookBrief"/> for the reduce passes. Uses the language-aware char/token density so the
-    /// cap corresponds to real tokens.
+    /// Renders a BookBrief trimmed to <paramref name="maxTokens"/> for the windowed review, where the brief heads
+    /// every window and is charged to each window's budget. Genre, audience and literature level are always kept.
+    /// Themes (a union of every chapter's markers, so it grows with the book) is cut to the entries that fit, then
+    /// the Synopsis gets whatever room remains: it goes first because Themes are the densest global signal.
+    /// <c>Trimmed</c> is true when anything was shortened, so the caller logs it. The reduce passes use the full
+    /// <see cref="FormatBookBrief"/>.
     /// </summary>
     private static (string Text, bool Trimmed) FormatBookBriefTrimmed(BookBrief b, int maxTokens, double charsPerToken)
     {
@@ -1186,7 +1028,7 @@ public class BookContextAssembler
     }
 
     /// <summary>
-    /// Renders one chapter brief as prose. INTERNAL, not private, since chatbot phase B: the chat's
+    /// Renders one chapter brief as prose. INTERNAL, not private: the chat's
     /// book-context assembler renders the SAME chapter brief the whole-book review reads, through this same
     /// formatter, so an answer grounded in a chapter brief can never describe it differently than the review
     /// that produced a finding about it.
@@ -1213,9 +1055,8 @@ public class BookContextAssembler
         return sb.ToString().TrimEnd();
     }
 
-    // ─── Continuity skeleton (wb4-c05 hierarchical continuity reduce) ──────────────────────────────────
 
-    /// <summary>Open/close markers wrapping the dense continuity skeleton block. The wb4-c05 continuity reduce
+    /// <summary>Open/close markers wrapping the dense continuity skeleton block. The continuity reduce
     /// prompt reads chapters from between these, and the test mock switch distinguishes the continuity pass
     /// from the synthesis pass (which carries [WINDOW_FINDINGS]) on this marker.</summary>
     public const string ContinuitySkeletonOpen = "[CONTINUITY_SKELETON]";
@@ -1251,7 +1092,7 @@ public class BookContextAssembler
     /// <summary>
     /// Builds the full <c>[CONTINUITY_SKELETON]…[/CONTINUITY_SKELETON]</c> block over the supplied chapter
     /// briefs (narrative order) via <see cref="FormatContinuitySkeletonLine"/> — one dense line per chapter.
-    /// DETERMINISTIC: no model call, so wb4-c05 can compute the grouping (and thus the reduce call count) from
+    /// DETERMINISTIC: no model call, so the review service can compute the grouping (and thus the reduce call count) from
     /// the already-composed briefs BEFORE reserving progress chunks. Public so the review service + its tests
     /// can reach it.
     /// </summary>

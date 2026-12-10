@@ -31,9 +31,8 @@ public enum BookExportOutcome
     /// member because the two need different copy and lead to different next actions: "import a manuscript"
     /// versus "write something first". The caller turns both into a 409 with its own reason token.
     ///
-    /// Until w1+w4 this case produced a valid, correctly-named, EMPTY .docx with HTTP 200, and a test pinned
-    /// that as desired behaviour. In a book-editing product a chapter missing from an exported manuscript is
-    /// indistinguishable from data loss, so an export that would contain nothing must say so instead.
+    /// In a book-editing product a chapter missing from an exported manuscript is indistinguishable from
+    /// data loss, so an export that would contain nothing must say so instead of returning a valid empty .docx.
     /// </summary>
     NothingWritten
 }
@@ -43,25 +42,20 @@ public enum BookExportOutcome
 ///
 /// This travels to the client on a SUCCESSFUL export (see <see cref="BookExportService.SkippedChaptersHeader"/>)
 /// so the author is told which chapters are not in the file they just downloaded. Silence here is the defect:
-/// a 10-chapter book with 3 unwritten chapters used to export 7 with no count, no header and nothing on any
-/// surface saying so.
+/// an export that omits chapters without a count or header looks complete.
 /// </summary>
 /// <param name="Order">The chapter's zero-based <c>Order</c>, exactly as stored - the client owns display numbering.</param>
 /// <param name="Title">The chapter title as stored, so the sentence the client renders names chapters the author recognizes.</param>
 public sealed record ExportSkippedChapter(int Order, string Title);
 
 /// <summary>The assembled document, or the reason there isn't one.</summary>
-/// <param name="SkippedChapters">
-/// Never null. Empty on every outcome except <see cref="BookExportOutcome.Ok"/>, where it names the chapters
-/// the assembled document does NOT contain, in <c>Order</c>. Empty on the chapter path by construction: a
-/// single unrenderable chapter is <see cref="BookExportOutcome.NothingWritten"/>, not a skip.
-/// </param>
-/// <param name="Annotation">
-/// Null on a plain export. On a proofread-annotated export (<see cref="BookExportService.ExportBookProofreadAsync"/>,
-/// <see cref="BookExportService.ExportChapterProofreadAsync"/>) with outcome Ok, how many pending suggestions
-/// were written into the file, how many could not be placed and how many were left out as whitespace-only; the
-/// controller turns it into the annotation headers.
-/// </param>
+/// <param name="SkippedChapters">Never null. On <see cref="BookExportOutcome.Ok"/> from the book path, the chapters
+/// the document does NOT contain, in <c>Order</c>; empty otherwise (a single unrenderable chapter is
+/// <see cref="BookExportOutcome.NothingWritten"/>, not a skip).</param>
+/// <param name="Annotation">Null on a plain export. On a proofread-annotated export
+/// (<see cref="BookExportService.ExportBookProofreadAsync"/>, <see cref="BookExportService.ExportChapterProofreadAsync"/>)
+/// with outcome Ok: how many pending suggestions were written, how many could not be placed and how many were left
+/// out as whitespace-only; the controller turns it into the annotation headers.</param>
 public sealed record BookExportResult(
     BookExportOutcome Outcome,
     byte[]? Content,
@@ -81,18 +75,13 @@ public sealed record BookExportResult(
 }
 
 /// <summary>
-/// Stage 5 of the reconciled stage model: turning saved SFDT back into a .docx the author can download,
-/// book-wide or one chapter at a time.
-///
-/// Extracted from <see cref="Pagedraft.Api.Controllers.DocumentController"/> in Wave 3 / w1 so that the two
-/// export paths are one seam with one filename rule and one error vocabulary. THE TWO PATHS DRIFT: the
-/// standing architecture note about this codebase is that book-level export and single-chapter export are
-/// separate document paths that historically diverge, and the export screen w4 builds exposes BOTH, so they
-/// need a shared place to be tested against each other rather than two inline controller bodies.
-///
-/// Deliberately synchronous and unmetered: assembling saved SFDT is CPU work in-process, spends no model
-/// calls, and needs no job/progress contract. If a very long book ever makes that untrue, the fix is a job
-/// registry like the book-level builds have, not a background thread here.
+/// Stage 5 (Export) of the stage model: turns saved SFDT back into a .docx the author can download,
+/// book-wide or one chapter at a time. Both paths share this one seam, filename rule and error vocabulary:
+/// book-level and single-chapter export are separate document paths that drift, and the export screen exposes both, so they are tested
+/// against each other here rather than living as two controller bodies.
+/// Synchronous and unmetered on purpose: assembling saved SFDT is in-process CPU work with no model calls and
+/// no job/progress contract. If a long book ever changes that, the fix is a job registry like the book-level
+/// builds have, not a background thread here.
 /// </summary>
 public partial class BookExportService
 {
@@ -121,17 +110,12 @@ public partial class BookExportService
     public const string SkippedCountHeader = "X-Export-Skipped-Count";
 
     /// <summary>
-    /// WHICH chapters the downloaded document does not contain, so the client can name them rather than
-    /// render a bare number.
-    ///
-    /// Wire format: <c>Uri.EscapeDataString</c> of a UTF-8 JSON array of
-    /// <c>{ "order": &lt;int&gt;, "title": &lt;string&gt; }</c>, in <c>Order</c>. Percent-encoded because a
-    /// header value is bytes and every chapter title in this product may be Hebrew; the client reads it as
-    /// <c>JSON.parse(decodeURIComponent(value))</c>.
-    ///
-    /// Absent when nothing was skipped. It may name FEWER chapters than
-    /// <see cref="SkippedCountHeader"/> reports, because the header is bounded so a long book cannot blow a
-    /// proxy's response-header limit: THE COUNT IS AUTHORITATIVE, the list is a courtesy.
+    /// WHICH chapters the downloaded document does not contain, so the client can name them. Wire format:
+    /// <c>Uri.EscapeDataString</c> of a UTF-8 JSON array of <c>{ "order": &lt;int&gt;, "title": &lt;string&gt; }</c>,
+    /// in <c>Order</c>, percent-encoded because titles may be Hebrew; the client reads
+    /// <c>JSON.parse(decodeURIComponent(value))</c>. Absent when nothing was skipped. Bounded so a long book cannot
+    /// exceed a proxy's header limit, so it may name fewer chapters than <see cref="SkippedCountHeader"/>: the
+    /// count is authoritative.
     /// </summary>
     public const string SkippedChaptersHeader = "X-Export-Skipped-Chapters";
 
@@ -143,22 +127,12 @@ public partial class BookExportService
     private const int MaxFileNameStemLength = 80;
 
     /// <summary>
-    /// The characters a download filename may not carry, spelled out EXPLICITLY rather than read from
-    /// <see cref="Path.GetInvalidFileNameChars"/>.
-    ///
-    /// The contract is "a name the CLIENT can write to disk", not "a name this host can". The name travels in
-    /// a Content-Disposition header to a browser that saves it on the reader's machine, and that machine has
-    /// nothing to do with the machine that produced it. <c>Path.GetInvalidFileNameChars()</c> answers the
-    /// other question: it returns 40+ characters on Windows and only <c>{'\0', '/'}</c> on Unix, so a
-    /// Linux-hosted API would pass <c>\ : * ? " &lt; &gt; |</c> straight through to a Windows reader, and the
-    /// same book title would download under two different names depending on which host happened to answer.
-    /// The w1 test for this asserted the Windows result and went red on the Linux CI runner - the same defect
-    /// seen from the other side.
-    ///
-    /// The set is the UNION of what Windows forbids (these nine) and what Unix and macOS forbid (<c>/</c> and
-    /// NUL, both already covered). NUL and the other control characters are rejected separately by
-    /// <see cref="char.IsControl(char)"/>, which is wider than any platform's list. The double quote earns its
-    /// place twice: it also terminates the <c>filename</c> parameter of the header that carries it.
+    /// The characters a download filename may not carry, spelled out rather than read from
+    /// <see cref="Path.GetInvalidFileNameChars"/>: the reader's browser saves the name, not this host, and that
+    /// call returns 40+ characters on Windows but only <c>{'\0', '/'}</c> on Unix, so a Linux host would pass
+    /// <c>\ : * ? " &lt; &gt; |</c> through to a Windows reader. The set is the union of what Windows forbids and
+    /// what Unix and macOS forbid; NUL and other control characters are rejected by
+    /// <see cref="char.IsControl(char)"/>. The double quote also terminates the header's <c>filename</c> parameter.
     /// </summary>
     private const string InvalidFileNameChars = "<>:\"/\\|?*";
 
@@ -187,8 +161,8 @@ public partial class BookExportService
     /// Optional so the direct-construction tests keep compiling; DI always supplies the real logger. Its one
     /// job is <see cref="WarnIfBothCopiesLookWritten"/>: a chapter and its scenes are two independently
     /// writable stores for one chapter's prose (see <see cref="RenderableUnitsOf"/>), and when both have been
-    /// written the export has to pick one. Picking one silently is the class of dishonesty this whole wave is
-    /// about, and there is no channel to tell the author on a DOCX download, so at minimum the server says so.
+    /// written the export has to pick one. Picking one silently would hide the choice from the author,
+    /// and there is no channel to tell the author on a DOCX download, so at minimum the server says so.
     /// </summary>
     private readonly ILogger<BookExportService>? _logger;
 
@@ -214,26 +188,12 @@ public partial class BookExportService
     }
 
     /// <summary>
-    /// The whole book as one DOCX, chapters in <c>Order</c>, named after the book.
-    ///
-    /// The book row is looked up FIRST, which it never used to be. Before w1 an unknown bookId fell straight
-    /// through to the chapter query, found nothing, and reached the assembler's zero-buffer path - which threw
-    /// (see <see cref="BookAssemblyService.AssembleDocx"/>), so "export a book that does not exist" and
-    /// "export a book you have not imported yet" both answered 500 with no way for a client to tell which had
-    /// happened, or that either was its own fault. They are now 404 and 409 with a reason.
-    ///
-    /// The filename was also a single hard-coded constant, so every book on the installation downloaded as
-    /// "book.docx" and exporting three of them left the author with three identical names in one folder.
-    ///
-    /// AN EXPORT NEVER LIES ABOUT WHAT IS IN IT. A chapter with nothing renderable in it cannot be assembled
-    /// and is left out, but it is never left out SILENTLY: every skipped chapter is named on the result, and
-    /// if that leaves nothing at all the answer is <see cref="BookExportOutcome.NothingWritten"/> rather than
-    /// a valid, correctly-named, empty .docx. Both halves matter, because the partial case is the worse one -
-    /// a file that looks like the author's manuscript with three chapters quietly missing from it.
-    ///
-    /// AND IT NEVER SHIPS A DRAFT THE AUTHOR HAS ALREADY REPLACED: a chapter the author has split into scenes
-    /// is assembled from those scenes when they hold the writing, because <c>chapter.ContentSfdt</c> is then a
-    /// frozen pre-split copy. See <see cref="RenderableUnitsOf"/> for the rule and why it is conditional.
+    /// The whole book as one DOCX, chapters in <c>Order</c>, named after the book. The book row is looked up
+    /// first, so a book that does not exist (404) and one with no chapters (409) answer differently.
+    /// An export never hides what is missing: a chapter with nothing renderable is left out and named on the
+    /// result, and when nothing is left the answer is <see cref="BookExportOutcome.NothingWritten"/>, not an
+    /// empty .docx. A chapter split into scenes is assembled from them when they hold the writing, since
+    /// <c>chapter.ContentSfdt</c> is then a frozen pre-split copy (rule in <see cref="RenderableUnitsOf"/>).
     /// </summary>
     public Task<BookExportResult> ExportBookAsync(Guid bookId, CancellationToken ct = default)
         => ExportBookCoreAsync(bookId, proofread: false, ct);
@@ -265,7 +225,7 @@ public partial class BookExportService
         var scenesByChapter = await LoadScenesAsync(chapterIds, ct);
         // Resolved ONCE, by the normalization the status and the result filter key on (null or blank = the
         // default, Hebrew), so the conversion, the result filter and the annotation strings of this export all
-        // read the same language (be-c09; Hebrew-ness: LanguageTags.IsHebrew of this value).
+        // read the same language (Hebrew-ness: LanguageTags.IsHebrew of this value).
         var bookLanguage = Analysis.BaselineLanguageResolver.Normalize(book.Language);
         var annotation = proofread ? await StartAnnotationAsync(chapterIds, bookLanguage, unreliable, ct) : null;
 
@@ -302,18 +262,10 @@ public partial class BookExportService
     /// <summary>
     /// One chapter as a DOCX, named after the chapter. The chapter lookup is already book-scoped, so an
     /// unknown book and an unknown chapter both land on <see cref="BookExportOutcome.ChapterNotFound"/>.
-    ///
-    /// THE SAME HONESTY RULE AS THE BOOK PATH, which is the whole reason these two live in one service: a
-    /// chapter with nothing renderable in it used to download as a valid, correctly-named, EMPTY .docx, which
-    /// is the book path's all-unwritten case seen through a one-chapter window. It answers
-    /// <see cref="BookExportOutcome.NothingWritten"/> instead. Nothing can be "skipped" on this path - the
-    /// unit asked for either exports or it does not - so the result's skipped list is always empty here.
-    ///
-    /// THE SCENE RULE IS ALSO SHARED, and it had drifted here in the other direction: this path read
-    /// <c>chapter.ContentSfdt</c> and never looked at the chapter's scenes, so "export this chapter" on a
-    /// scene-split chapter handed back the pre-split draft under the chapter's own name. Both paths now route
-    /// the decision through the one <see cref="RenderableUnitsOf"/>, so they cannot answer differently about
-    /// the same chapter.
+    /// It shares the book path's rules, which is why both live in one service: a chapter with nothing
+    /// renderable answers <see cref="BookExportOutcome.NothingWritten"/>, never an empty .docx (nothing is
+    /// "skipped" here, so the skipped list is always empty), and a scene-split chapter goes through the same
+    /// <see cref="RenderableUnitsOf"/> as the book path, so it never ships the pre-split draft.
     /// </summary>
     public Task<BookExportResult> ExportChapterAsync(Guid bookId, Guid chapterId, CancellationToken ct = default)
         => ExportChapterCoreAsync(bookId, chapterId, proofread: false, ct);
@@ -335,7 +287,7 @@ public partial class BookExportService
         // The book's language (the chapter row does not carry one) decides the Hebrew export fidelity in
         // ConvertSfdtToDocx, the result filter and the annotation's strings, resolved ONCE so all three read the
         // same value: null or blank (no language stored, or the book vanished after the book-scoped chapter
-        // lookup) is the product default, Hebrew, as on the book path (be-c09; Hebrew-ness: LanguageTags).
+        // lookup) is the product default, Hebrew, as on the book path (Hebrew-ness: LanguageTags).
         var bookLanguage = Analysis.BaselineLanguageResolver.Normalize(await _db.Books
             .AsNoTracking()
             .Where(b => b.Id == bookId)
@@ -390,56 +342,15 @@ public partial class BookExportService
     }
 
     /// <summary>
-    /// HOW MANY OF THESE CHAPTERS THE EXPORTER COULD ACTUALLY PUT IN A FILE - the export-readiness signal, asked
-    /// of the export path itself rather than approximated by a second predicate.
-    ///
-    /// <para>WHY THIS EXISTS (w8 / F2). The stage spine's Export stage used to read `ready` off the chapters
-    /// whose <c>WordCount</c> is greater than zero, while THIS service decides what to export by asking whether
-    /// the stored SFDT holds a renderable block (<see cref="RenderableUnitsOf"/>). Those are two different
-    /// questions, and the difference was defended in the client as an honest warning - which it is for a
-    /// PARTIAL skip, where the file is produced and the skipped chapters are named on the response headers. It
-    /// is not honest for the all-or-nothing case: a book whose chapters carry word counts but no renderable
-    /// document rendered <c>Export: Ready</c> while <c>GET /api/document/export/book/{id}</c> answered 409
-    /// <c>nothingWritten</c>. One claim, one source. The spine now reads this.</para>
-    ///
-    /// <para>IT INCLUDES THE SCENE RULE, which is the reason it lives here and is not a predicate over
-    /// <c>Chapter.ContentSfdt</c> alone: a chapter the author has split and written into is exported from its
-    /// SCENES, and its own row is then a frozen pre-split copy. A chapter-only check would answer differently
-    /// from the exporter in both directions on exactly those chapters.</para>
-    ///
-    /// <para>It goes through <see cref="RenderableUnitsOf"/> and deliberately NOT through the instance method
-    /// <c>ResolveUnitsFor</c>: the warning that wrapper emits is about an export that had to choose between two
-    /// written copies, and this is a read that exports nothing. A readiness poll must not write export warnings
-    /// into the log - that is the POLICY reason. It is also FORCED: this method is <c>static</c> and carries no
-    /// logger (<c>ResolveUnitsFor</c> and the warning it emits both live on the instance, off <c>_logger</c>),
-    /// so calling it would mean constructing a <see cref="BookExportService"/> just to ask a read-only question
-    /// - the exact thing being <c>static</c> exists to avoid. Both reasons hold today; if this method ever stops
-    /// being static, the policy reason on its own is still enough to keep the bypass.</para>
-    ///
-    /// <para>COST, IN BOTH SHAPES. The extra query is the scenes, and for the many books nobody has split it
-    /// returns no rows for that chapter, so the cost there is exactly one JSON parse over a chapter row the
-    /// CALLER has already materialized (<see cref="HasRenderableContent"/> on <c>chapter.ContentSfdt</c>). A
-    /// SPLIT chapter is a different shape: <see cref="LoadScenesAsync(AppDbContext, IReadOnlyCollection{Guid}, CancellationToken)"/>
-    /// pulls every one of that chapter's <see cref="Scene"/> rows INCLUDING their <c>ContentSfdt</c> bodies -
-    /// content the caller had not already read - and <see cref="RenderableUnitsOf"/> then runs
-    /// <see cref="HasRenderableContent"/> over EVERY scene, not once per chapter. A book with split chapters
-    /// therefore pays a full read of its scene layer plus one JSON parse per scene on this call, and it pays it
-    /// on every <c>GET /api/books/{id}</c> - the request the editor, dashboard, import and export pages all
-    /// make. That is still affordable on this book-scoped payload, whose caller has already paid to read the
-    /// chapter rows this reuses, and the placement decision (book payload yes, list no) stands with the
-    /// corrected cost - if anything the split case makes the books list even less affordable than the old
-    /// sentence implied, since that surface touches no chapter content at all today (two correlated SQL
-    /// COUNTs) and would become a full scene-layer read per row. See <c>BookDetailDto.ExportableChapterCount</c>.</para>
-    ///
-    /// <para>A COROLLARY GAP, LEFT OPEN BY DESIGN. <see cref="HasRenderableContent"/> treats a
-    /// corrupt-but-non-empty SFDT (not JSON at all, or JSON that does not have the shape it expects) as
-    /// renderable ON PURPOSE - a parse fault is meant to surface as a failure, not to quietly drop the chapter
-    /// - so this counter reports such a chapter as exportable and the spine reads <c>Ready</c>. When the export
-    /// actually runs, the SFDT conversion cannot turn that same corrupt document into a file, and the caller
-    /// gets <c>500</c> instead of the clean 409 this counter exists to prevent. Same claim shape as the
-    /// readiness/actual-export mismatch this counter was built to close (w8 / F2), landing on a fault this time
-    /// rather than a 409. Pre-existing behaviour of <see cref="HasRenderableContent"/>, not introduced by this
-    /// counter and not changed here.</para>
+    /// How many of these chapters the exporter would actually put in a file: the export-readiness signal
+    /// (<c>BookDetailDto.ExportableChapterCount</c>), asked of the export path itself so the spine cannot read
+    /// Ready while the export answers 409 <c>nothingWritten</c>. It goes through <see cref="RenderableUnitsOf"/>,
+    /// scene rule included (a check over <c>Chapter.ContentSfdt</c> alone disagrees on split chapters), but not
+    /// through <c>ResolveUnitsFor</c>, whose export warning a readiness read must not log.
+    /// Cost: one JSON parse per unsplit chapter, but a split chapter loads every scene body and parses each, on
+    /// every <c>GET /api/books/{id}</c>. Affordable on the book payload, not on the books list.
+    /// Known gap: <see cref="HasRenderableContent"/> counts a corrupt SFDT as renderable on purpose, so such a
+    /// chapter reads Ready here and its export then fails with a 500, not a 409.
     /// </summary>
     public static async Task<int> CountExportableChaptersAsync(
         AppDbContext db,
@@ -473,17 +384,11 @@ public partial class BookExportService
 
     /// <summary>
     /// Logs when a chapter's scenes hold the writing AND the chapter row was itself written afterwards. The
-    /// export takes the scenes; the chapter-level edit that landed later is not in the file, and nothing on
-    /// the wire can tell the author so (a DOCX download has no room for it and be-c02's headers are about
-    /// chapters left OUT, not about which copy of a chapter was taken).
-    ///
-    /// Not fatal, and deliberately not a skip: the scenes are still real text the author wrote, so shipping
-    /// them beats shipping nothing. This is the observability half of a defect whose real fix is a decision
-    /// about where the composite lives.
-    ///
-    /// The comparison is loose on purpose - <c>Chapter.UpdatedAt</c> is bumped by a title or order change too
-    /// (<c>ChapterService.SaveAsync</c>), so this can warn about a rename. A false warning costs a log line; a
-    /// missing one costs the author an explanation of where their paragraph went.
+    /// export takes the scenes, so the later chapter-level edit is not in the file, and nothing on the wire can
+    /// say so (the skipped-chapter headers are about chapters left out, not which copy was taken). Not a skip:
+    /// the scenes are real text the author wrote. Loose on purpose: <c>Chapter.UpdatedAt</c> also moves on a
+    /// title or order change (<c>ChapterService.SaveAsync</c>), so a rename can warn; a false warning costs a
+    /// log line, a missing one costs the author an explanation of where their paragraph went.
     /// </summary>
     private void WarnIfBothCopiesLookWritten(Chapter chapter, IReadOnlyList<Scene>? scenes)
     {
@@ -537,25 +442,13 @@ public partial class BookExportService
 
     /// <summary>
     /// Whether a chapter's stored SFDT is something the converter can turn into a document at all.
-    ///
-    /// <c>Chapter.ContentSfdt</c> DEFAULTS to the literal <c>"{}"</c> - what a chapter created through
-    /// <c>POST /chapters</c> carries until the editor first saves it. Syncfusion cannot load that, so before
-    /// this guard ONE untouched chapter turned the whole book's export into a 500: a book-level failure
-    /// caused by a chapter the author had not started writing.
-    ///
-    /// THE EMPTY-DOCUMENT FAMILY, NOT ONE LITERAL. Matching only <c>"{}"</c> closed one member of a family
-    /// and left its neighbours open: <c>{"sections":[]}</c> and <c>{"sections":[{"blocks":[]}]}</c> - the
-    /// latter being the shape <see cref="SceneService"/> writes as its own empty default - both reach
-    /// Syncfusion and throw <c>KeyNotFoundException("sfdt")</c>, which is the identical whole-book 500 the
-    /// guard was written to close, one shape over. So the question asked here is structural: does this
-    /// document contain a single block anywhere?
-    ///
-    /// STILL DELIBERATELY NARROW, because the failure modes are not symmetrical. Dropping a chapter that DOES
-    /// have content is data loss in the author's manuscript; throwing on a corrupt one is a fault they need to
-    /// hear about. So anything that is not recognizably an empty SFDT document is reported as renderable and
-    /// allowed to throw: a value that is not JSON, a JSON root that is not an object, a document with no
-    /// <c>sections</c> property at all, or a <c>sections</c>/<c>blocks</c> that is not an array. Only a
-    /// well-formed document whose every section is blockless is treated as empty.
+    /// Syncfusion cannot load an empty document and fails the whole book's export with a 500: the
+    /// <c>Chapter.ContentSfdt</c> default <c>"{}"</c> (a chapter never saved in the editor), and
+    /// <c>{"sections":[]}</c> or <c>{"sections":[{"blocks":[]}]}</c> (<see cref="SceneService"/>'s empty default)
+    /// throw <c>KeyNotFoundException("sfdt")</c>. So the test is structural: is there a block anywhere?
+    /// Deliberately narrow: dropping a chapter with content is data loss, a corrupt one is a fault to surface.
+    /// Anything not recognizably empty (not JSON, a non-object root, no <c>sections</c>, a non-array
+    /// <c>sections</c>/<c>blocks</c>) counts as renderable and is allowed to throw.
     /// </summary>
     internal static bool HasRenderableContent(string? contentSfdt)
     {
@@ -614,18 +507,11 @@ public partial class BookExportService
     }
 
     /// <summary>
-    /// Strips what a filename may not carry - <see cref="InvalidFileNameChars"/> plus control characters -
-    /// collapses runs of whitespace, trims, and caps the length. Returns an empty string when nothing usable
-    /// survives, which is the caller's cue to use its fallback.
-    ///
-    /// The result is IDENTICAL on every host, by construction: nothing here asks the operating system what it
-    /// thinks a filename is. The question being answered is what the reader's browser can save, and the API
-    /// host is not the reader's machine (see <see cref="InvalidFileNameChars"/>).
-    ///
-    /// Trailing dots and spaces are trimmed too: Windows silently drops them, so "Chapter 1." would be saved
-    /// as a different name than the one the header claimed. A name that would land on a Windows device
-    /// (<see cref="ReservedDeviceNames"/>) is refused outright rather than mangled, because the fallback name
-    /// is honest while "NUL_.docx" would be a name the author never chose.
+    /// Strips <see cref="InvalidFileNameChars"/> and control characters, collapses whitespace, trims and caps the
+    /// length; empty when nothing usable survives, the caller's cue for its fallback. Nothing here asks the host
+    /// OS, so the result is the same on every host (see <see cref="InvalidFileNameChars"/>). Trailing dots and
+    /// spaces go because Windows drops them and would save a name other than the header's. A Windows device name
+    /// (<see cref="ReservedDeviceNames"/>) returns empty rather than a mangled name the author never chose.
     /// </summary>
     internal static string SanitizeFileNameStem(string? title)
     {

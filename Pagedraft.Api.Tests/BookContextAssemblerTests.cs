@@ -19,31 +19,20 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Tests for <see cref="BookContextAssembler"/> (wb1-c03): the SINGLE budget-aware assembler that replaces
-/// the previously unguarded whole-book concat (AnalysisContextService.ResolveBookAsync appended every
-/// chapter's full text; BookIntelligenceService.GetConcatenatedSummaries appended every flat summary) so a
-/// large book can no longer silently overflow the model context window.
-///
-/// Covers: (a) budget cap respected — assembled context stays within the configured token budget; (b)
-/// dropped-units reported — overflow is recorded in DroppedUnits, not silently cut; (c) degradation path —
-/// briefs absent → flat-summary fallback still works AND is budget-guarded; (d) big-book no-overflow — a
-/// many-chapter book whose full content would overflow the unguarded path assembles within budget AND keeps
-/// the BookBrief present. Mirrors the BookSummaryServiceTests / ChapterBriefServiceTests fixed-name
-/// in-memory-DB conventions so the assembler's child reads (via BookSummaryService) share one store.
+/// Tests for <see cref="BookContextAssembler"/>, the single budget-aware whole-book assembler: a large book
+/// must never silently overflow the model context window, and overflow is recorded in DroppedUnits, never
+/// silently cut. Uses the BookSummaryServiceTests / ChapterBriefServiceTests fixed-name in-memory-DB
+/// convention so the assembler's child reads (via BookSummaryService) share one store.
 /// </summary>
 public class BookContextAssemblerTests
 {
     // A structured L0 brief the assembler's L1 projection reads (camelCase, matches StructuredChunkSummaryData).
     // Each chapter gets a distinct, moderately sized brief so the union is observable and tokens accumulate.
     //
-    // NORMALIZED TO "\n", and it has to be. A multi-line raw string literal carries the line endings of the
-    // SOURCE FILE, so this fixture is one byte per line longer when the file is checked out CRLF than when it
-    // is checked out LF. Every token count in this class is derived from these bytes, so without this call the
-    // fixture is a different size on a Windows working copy than on the Linux CI runner, and any budget tuned
-    // tightly against it passes on one and fails on the other with nothing in the diff to explain it. That is
-    // not hypothetical: it is exactly how AssembleWindowsAsync_SmallCharacterRegister_LeavesTheWindowPartition-
-    // Unchanged went green locally and red in CI. Pinning the endings here makes the tuned budgets below mean
-    // the same thing everywhere, whatever anyone's core.autocrlf is set to.
+    // NORMALIZED TO "\n", and it has to be. A multi-line raw string literal carries the SOURCE FILE's line
+    // endings, so without this call the fixture is one byte per line longer on a CRLF checkout than on the LF
+    // CI runner. Every token count in this class derives from these bytes, so the tuned budgets below only
+    // mean the same thing everywhere, whatever core.autocrlf is, because the endings are pinned here.
     private static string BriefJson(int n) => $$"""
         {
           "plotEvents": ["Chapter {{n}} event alpha that advances the plot", "Chapter {{n}} event beta with consequences"],
@@ -54,7 +43,7 @@ public class BookContextAssemblerTests
         }
         """.ReplaceLineEndings("\n");
 
-    // ─── (a) Budget cap respected: assembled context stays within the configured budget ──────────────
+    // (a) Budget cap respected: assembled context stays within the configured budget.
 
     [Fact]
     public async Task AssembleAsync_StructuredBriefs_StaysWithinConfiguredBudget()
@@ -91,12 +80,10 @@ public class BookContextAssemblerTests
     [Fact]
     public async Task AssembleAsync_StructuredBriefs_ChargesInterBlockSeparatorsAgainstBudget()
     {
-        // Regression: the running budget total must charge the "\n\n" separators inserted between the
-        // BookBrief and every ChapterBrief. Those separators are part of the emitted Text; if they are not
-        // counted, EstimatedTokens reads <= budget while the real Text is larger (EstimateTokens(Text) >
-        // EstimatedTokens) and can exceed the configured window. Use a generous budget so ALL briefs are
-        // included (every inter-block separator present) and many, varied briefs so the separators accumulate
-        // beyond what per-block rounding could incidentally absorb.
+        // The running budget total must charge the "\n\n" separators between the BookBrief and every
+        // ChapterBrief: they are part of the emitted Text, and uncounted they let the real Text exceed
+        // EstimatedTokens and the configured window. Generous budget so ALL briefs (every separator) are
+        // included; many, varied briefs so the separators accumulate beyond what per-block rounding absorbs.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildProvider(dbName, bookContextTokenBudget: 1_000_000);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -117,7 +104,7 @@ public class BookContextAssemblerTests
         Assert.Equal(0, result.DroppedCount);
 
         // The reported EstimatedTokens must be a valid UPPER BOUND on the actual assembled Text's token
-        // estimate. Pre-fix this fails: the uncounted separators push EstimateTokens(Text) above EstimatedTokens.
+        // estimate. Uncounted separators would push EstimateTokens(Text) above EstimatedTokens.
         Assert.True(
             BookContextAssembler.EstimateTokens(result.Text) <= result.EstimatedTokens,
             $"EstimateTokens(Text)={BookContextAssembler.EstimateTokens(result.Text)} must be <= " +
@@ -126,14 +113,14 @@ public class BookContextAssemblerTests
         Assert.True(BookContextAssembler.EstimateTokens(result.Text) <= result.BudgetTokens);
     }
 
-    // ─── (a2) Partial structured coverage: uncovered chapters back-filled, never silently omitted ────
+    // (a2) Partial structured coverage: uncovered chapters back-filled, never silently omitted.
 
     [Fact]
     public async Task AssembleAsync_PartialStructuredCoverage_FillsUncoveredChaptersFromFlatFallback()
     {
-        // Regression: when SOME chapters have a fresh structured brief the assembler takes the structured
-        // path; chapters WITHOUT one must still reach the context (filled from their flat summary), not be
-        // silently omitted. Generous budget so everything fits.
+        // When SOME chapters have a fresh structured brief the assembler takes the structured path; chapters
+        // WITHOUT one must still reach the context (filled from their flat summary), not be silently omitted.
+        // Generous budget so everything fits.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildProvider(dbName, bookContextTokenBudget: 100_000);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -233,7 +220,7 @@ public class BookContextAssemblerTests
         Assert.True(BookContextAssembler.EstimateTokens(result.Text) <= result.BudgetTokens);
     }
 
-    // ─── (b) Dropped-units reported: overflow is recorded, not silently cut ──────────────────────────
+    // (b) Dropped-units reported: overflow is recorded, not silently cut.
 
     [Fact]
     public async Task AssembleAsync_OverBudget_ReportsDroppedUnits_PreservingNarrativeOrder()
@@ -267,7 +254,7 @@ public class BookContextAssemblerTests
         Assert.All(result.DroppedUnits, d => Assert.True(d.EstimatedTokens > 0));
     }
 
-    // ─── (c) Degradation: briefs absent → flat-summary fallback works AND is budget-guarded ──────────
+    // (c) Degradation: briefs absent → flat-summary fallback works AND is budget-guarded.
 
     [Fact]
     public async Task AssembleAsync_NoStructuredBriefs_FlatSummaryFallback_IsBudgetGuarded()
@@ -306,10 +293,9 @@ public class BookContextAssemblerTests
         Assert.True(result.DroppedCount < 10, "some flat summaries should have fit under the budget");
         // The flat framing is used (and at least one unit made it into the text) AND it carries the chapter's
         // REAL 0-based Order in the heading, exactly like the structured "## Chapter {order}: {title}" block.
-        // The degraded path used to print "## פרק / Chapter: {title}" with NO order, so a book on this path
-        // showed the model titles only, while the review prompt asks it to anchor findings BY ORDER: the model
-        // duly invented orders (and read them out of chapter TITLES). Both context paths must show the order the
-        // parser resolves against.
+        // The review prompt asks the model to anchor findings BY ORDER; a title-only heading makes it invent
+        // orders (or read them out of chapter TITLES), so both context paths must show the order the parser
+        // resolves against.
         Assert.Contains("## פרק / Chapter 0: Ch0", result.Text);
         Assert.DoesNotContain("פרק / Chapter:", result.Text);
     }
@@ -344,11 +330,9 @@ public class BookContextAssemblerTests
     [Fact]
     public async Task AssembleAsync_FlatFallback_PartialCoverage_BackFillsUncoveredChaptersFromRawText()
     {
-        // Regression: with NO fresh structured briefs the assembler takes the flat fallback. When only SOME
-        // chapters have a flat summary, the uncovered ones (no summary row, or a blank one) must still reach
-        // the context from their raw text — the prior code built its unit list only from non-blank summaries
-        // and walked raw text for the whole book ONLY when there were zero summaries, so under partial flat
-        // coverage the uncovered chapters were silently omitted (absent from Text AND DroppedUnits).
+        // With NO fresh structured briefs the assembler takes the flat fallback. When only SOME chapters have a
+        // flat summary, the uncovered ones (no summary row, or a blank one) must still reach the context from
+        // their raw text, never be absent from both Text and DroppedUnits.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildProvider(dbName, bookContextTokenBudget: 100_000);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -391,10 +375,9 @@ public class BookContextAssemblerTests
     [Fact]
     public async Task AssembleAsync_FlatFallback_LegacyUnnormalizedLanguage_UsesSummaryNotRawText()
     {
-        // Regression: a legacy flat summary persisted by SummarizeChaptersAsync under the RAW request locale
-        // ("en-US"), while the assembler keys on the normalized locale ("en"). The prior exact-match selection
-        // skipped the row and degraded to raw chapter text; the summary must instead be matched by NORMALIZED
-        // locale and used.
+        // A legacy flat summary persisted by SummarizeChaptersAsync under the RAW request locale ("en-US"),
+        // while the assembler keys on the normalized locale ("en"). The summary must be matched by NORMALIZED
+        // locale and used, not skipped in favour of raw chapter text.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildProvider(dbName, bookContextTokenBudget: 100_000);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -419,7 +402,7 @@ public class BookContextAssemblerTests
         Assert.DoesNotContain("Raw chapter body", result.Text);
     }
 
-    // ─── (d) Big-book no-overflow: a book whose FULL content would overflow stays within budget ──────
+    // (d) Big-book no-overflow: a book whose FULL content would overflow stays within budget.
 
     [Fact]
     public async Task AssembleAsync_BigBook_FullContentWouldOverflow_StaysWithinBudgetAndKeepsBookBrief()
@@ -437,21 +420,21 @@ public class BookContextAssemblerTests
         var bookId = Guid.NewGuid();
         db.Books.Add(new Book { Id = bookId, Title = "Big Book", Language = "he" });
 
-        // 200 chapters, each with a SUBSTANTIAL brief. Build the equivalent raw concat to PROVE the
-        // unguarded path would have blown the budget many times over.
+        // 200 chapters, each with a SUBSTANTIAL brief. Build the equivalent raw concat to PROVE an
+        // unbudgeted concat would blow the budget many times over.
         const int chapterCount = 200;
         var rawConcatTokens = 0;
         for (var i = 0; i < chapterCount; i++)
         {
             var brief = BigBriefJson(i);
             SeedChapterWithBrief(db, bookId, order: i, title: $"Chapter {i}", briefJson: brief,
-                // a big raw body too, so the OLD ResolveBookAsync concat would be enormous
+                // a big raw body too, so an unbudgeted raw-text concat would be enormous
                 rawBody: string.Concat(Enumerable.Repeat($"Long narrative body for chapter {i}. ", 100)));
             rawConcatTokens += BookContextAssembler.EstimateTokens(brief);
         }
         await db.SaveChangesAsync();
 
-        // Sanity: the sum of all briefs alone DWARFS the budget — i.e. the unguarded path overflows.
+        // Sanity: the sum of all briefs alone DWARFS the budget, i.e. an unbudgeted concat overflows.
         Assert.True(rawConcatTokens > expectedBudget * 3,
             $"test must be genuinely large: all-briefs {rawConcatTokens}t should far exceed budget {expectedBudget}t");
 
@@ -472,7 +455,7 @@ public class BookContextAssemblerTests
         Assert.Equal(includedOrders.OrderBy(o => o), includedOrders);
     }
 
-    // ─── Budget derivation: explicit override wins; otherwise derived from NumCtx ────────────────────
+    // Budget derivation: explicit override wins; otherwise derived from NumCtx.
 
     [Fact]
     public void ResolveBudgetTokens_ExplicitOverride_WinsOverNumCtxDerivation()
@@ -494,15 +477,14 @@ public class BookContextAssemblerTests
         Assert.Equal(4096, asm.ResolveBudgetTokens()); // 16384 * 0.25
     }
 
-    // ─── (e) Flat fallback honours the requested language (no cross-language leak) ───────────────────
+    // (e) Flat fallback honours the requested language (no cross-language leak).
 
     [Fact]
     public async Task AssembleAsync_FlatFallback_DoesNotLeakOtherLanguageSummaries()
     {
-        // Bug: the flat-summary fallback loaded ChunkSummaries by BookId ONLY, ignoring the requested
-        // language. A book whose flat summaries exist solely in another language would have that foreign
-        // prose concatenated into THIS locale's book context. The structured path already filters by
-        // language, so the fallback must too.
+        // The flat-summary fallback must filter ChunkSummaries by the requested language, as the structured
+        // path does: a book whose flat summaries exist solely in another language must not have that foreign
+        // prose concatenated into THIS locale's book context.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildProvider(dbName, bookContextTokenBudget: 4000);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -537,13 +519,13 @@ public class BookContextAssemblerTests
         Assert.Contains("English summary", en.Text);
     }
 
-    // ─── (f) Budget follows the CONSUMING task's context window, not always Summarization ────────────
+    // (f) Budget follows the CONSUMING task's context window, not always Summarization.
 
     [Fact]
     public void ResolveBudgetTokens_DerivesFromConsumingTaskWindow_NotAlwaysSummarization()
     {
-        // Bug: the budget was always derived from Summarization's NumCtx, but the assembled text is fed to
-        // LinguisticAnalysis / GenericChat consumers whose per-task window can be SMALLER. Budgeting against
+        // The assembled text is fed to LinguisticAnalysis / GenericChat consumers whose per-task window can be
+        // SMALLER than Summarization's, so the budget derives from the consumer's NumCtx; budgeting against
         // Summarization alone overflows the consumer's window (Ollama then silently truncates).
         var dbName = Guid.NewGuid().ToString();
         // Summarization window large (16384); the generic Ollama window — which GenericChat/QA falls back to
@@ -557,7 +539,7 @@ public class BookContextAssemblerTests
         Assert.Equal(8192, asm.ResolveBudgetTokens(new[] { AiTaskType.Summarization }));
 
         // GenericChat (the QA route) has no Ollama_GenericChat key → falls back to the Ollama window (4096).
-        // The derived budget now RESERVES output (2048) + prompt (1536) + margin (512); 4096 minus that
+        // The derived budget RESERVES output (2048) + prompt (1536) + margin (512); 4096 minus that
         // reservation is <= 0, so it floors to the 256 minimum (the tight fallback window leaves no room for
         // book context once output is reserved — QA in prod uses a 16384 window, unaffected).
         Assert.Equal(256, asm.ResolveBudgetTokens(new[] { AiTaskType.GenericChat }));
@@ -591,7 +573,7 @@ public class BookContextAssemblerTests
         Assert.True(genericChat.EstimatedTokens <= genericChat.BudgetTokens);
     }
 
-    // ─── (g) Output-reserving budget + Hebrew-dense estimate (whole-book review truncation fix) ───────
+    // (g) Output-reserving budget + Hebrew-dense estimate (whole-book review truncation).
 
     [Fact]
     public void CharsPerTokenForLanguage_HebrewIsDenser_ThanLatin()
@@ -601,7 +583,7 @@ public class BookContextAssemblerTests
         Assert.Equal(2.0, BookContextAssembler.CharsPerTokenForLanguage("he-IL"));
 
         // The Latin default UNDER-counts Hebrew ~2x; the language-aware estimate roughly doubles it so the
-        // budget corresponds to real tokens (this under-count over-filled the window and truncated the review).
+        // budget corresponds to real tokens (an under-count over-fills the window and truncates the review).
         var hebrew = string.Concat(Enumerable.Repeat("שלום עולם זהו טקסט בעברית לבדיקה. ", 40));
         var latin = BookContextAssembler.EstimateTokens(hebrew);
         var dense = BookContextAssembler.EstimateTokens(hebrew, BookContextAssembler.CharsPerTokenForLanguage("he"));
@@ -665,10 +647,10 @@ public class BookContextAssemblerTests
     [Fact]
     public async Task AssembleAsync_BigHebrewBook_ForBookReview_LeavesRoomForOutput()
     {
-        // RULE 0 for the truncation bug: a large HEBREW book assembled for the BookReview consumer must leave
-        // the model room to GENERATE. Assert the assembled context, measured with the Hebrew-DENSE estimate,
-        // plus the review's output (NumPredict) + prompt overhead + margin, fits the BookReview num_ctx — i.e.
-        // it can no longer fill the window and truncate the findings ("no dimension yielded findings").
+        // A large HEBREW book assembled for the BookReview consumer must leave the model room to GENERATE: the
+        // assembled context, measured with the Hebrew-DENSE estimate, plus the review's output (NumPredict) +
+        // prompt overhead + margin, fits the BookReview num_ctx, so it cannot fill the window and truncate the
+        // findings ("no dimension yielded findings").
         const int numCtx = 16384;
         const int numPredict = 6144;
         var dbName = Guid.NewGuid().ToString();
@@ -706,7 +688,7 @@ public class BookContextAssemblerTests
         Assert.NotNull(result.BookBrief);
     }
 
-    // ─── (h) Windowed path (wb4-c01): partition the whole book into ordered windows, dropping nothing ───
+    // (h) Windowed path: partition the whole book into ordered windows, dropping nothing.
 
     [Fact]
     public async Task AssembleWindowsAsync_BigBook_PartitionsAllChaptersAcrossWindows_NoneDropped()
@@ -987,14 +969,13 @@ public class BookContextAssemblerTests
         Assert.True(windows[0].EstimatedTokens <= windows[0].BudgetTokens);
     }
 
-    // ─── (j) be-c02: the CHARACTER REGISTER block, and the token budget that must charge it ───────────
+    // (j) The CHARACTER REGISTER block, and the token budget that must charge it.
     //
-    // THE HAZARD, restated because every assert below exists for it: this assembler caps assembly against a
-    // budget derived from the active model's num_ctx because Ollama SILENTLY TRUNCATES anything past that
-    // window, and a truncated window comes back empty or unparseable. An empty windowed payload is not a
-    // harmless miss here - it has twice been counted as reviewed and fed the coverage set a destructive
-    // delete consumes. So the register block must be CHARGED (making windows narrower), never ADDED ON TOP
-    // (making them overflow). UNDER-counting is the dangerous direction, so it is what these tests catch.
+    // THE HAZARD every assert below exists for: the budget derives from the active model's num_ctx because
+    // Ollama SILENTLY TRUNCATES past that window, and a truncated window comes back empty or unparseable. An
+    // empty windowed payload is not a harmless miss: it can be counted as reviewed and feed the coverage set a
+    // destructive delete consumes. So the register block must be CHARGED (narrower windows), never ADDED ON
+    // TOP (overflow). UNDER-counting is the dangerous direction, so it is what these tests catch.
 
     [Fact]
     public async Task AssembleWindowsAsync_CharacterRegister_ChargesItsExactBlockSize_AgainstTheWindowBudget()
@@ -1134,21 +1115,13 @@ public class BookContextAssemblerTests
         var blockTokens = BookContextAssembler.EstimateTokens(
             BookContextAssembler.FormatCharacterRegisterBlock(register) + "\n\n", cpt);
 
-        // THE BUDGET IS DERIVED, NOT HAND-TUNED, and that is the point of the loop below.
-        //
-        // "Unchanged" is only a meaningful claim when the block genuinely fits the slack every window already
-        // had, and slack is the greedy partition's leftover after its last chapter: an essentially arbitrary
-        // value in [0, one chapter's cost) that moves with the fixture's exact BYTE size. Those bytes are NOT
-        // the same on every machine. The assembler builds its blocks with StringBuilder.AppendLine, which
-        // emits Environment.NewLine, so every assembled window is one byte per line larger on a Windows
-        // working copy than on the Linux CI runner. A constant tuned against one of them is green there and
-        // red on the other with nothing in the diff to explain it, which is exactly what a hardcoded 4060 did:
-        // it satisfied this precondition locally and left the tightest CI window 3t of slack against a 47t
-        // block. Searching for the budget removes the platform from the answer.
-        //
-        // The search cannot weaken what is proved. The precondition is the SELECTION criterion rather than a
-        // later assertion, the equality assertions below are untouched, and a range containing no qualifying
-        // budget FAILS loudly instead of quietly settling for a bad one.
+        // The budget is SEARCHED, never hard-coded. "Unchanged" only means something when the block fits the
+        // slack every window already had, and that slack (the greedy partition's leftover, in [0, one chapter's
+        // cost)) moves with the window's exact BYTE size. The assembler uses StringBuilder.AppendLine
+        // (Environment.NewLine), so a window is one byte per line larger on Windows than on the Linux CI
+        // runner, and a constant tuned on one platform fails on the other.
+        // The search does not weaken the proof: the precondition is the SELECTION criterion, the equality
+        // assertions below are unchanged, and a range with no qualifying budget FAILS loudly.
         var chosenBudget = 0;
         IReadOnlyList<BookContextAssembly>? without = null;
         var probed = new List<string>();
@@ -1287,13 +1260,11 @@ public class BookContextAssemblerTests
     [Fact]
     public void FormatCharacterRegisterBlock_AtTheCap_CostsALimitedShareOfTheWindowBudget()
     {
-        // THE MEASUREMENT behind the cap (d1 §4 shipped 40 as a PROPOSAL and asked be-c02 to verify it; the
-        // measurement moved it to 24 — 40 long Hebrew entries cost 1562t, 19% of every window). A full-cap
-        // register of realistically-long Hebrew entries, charged on the DENSE (2 chars/token) estimate that
-        // Hebrew books use, must stay a small fraction of the per-window budget the SHIPPED Ollama_BookReview
-        // entry derives: NumCtx 16384 - NumPredict 6144 - 1536 prompt reserve - 512 safety margin = 8192t.
-        // If a future widening of the cap or the rendered fields pushes this past the ceiling, this fails and
-        // the trade-off gets made deliberately instead of silently.
+        // A full-cap (24-entry) register of realistically-long Hebrew entries, charged on the DENSE (2 chars/token)
+        // estimate that Hebrew books use, must stay a small fraction of the per-window budget the SHIPPED
+        // Ollama_BookReview entry derives: NumCtx 16384 - NumPredict 6144 - 1536 prompt reserve - 512 safety
+        // margin = 8192t. Widening the cap or the rendered fields past the ceiling fails here, so that
+        // trade-off is made deliberately instead of silently.
         const int ShippedPerWindowBudget = 8192;
         var register = BigRegister(120); // 120 in, 24 rendered
         var block = BookContextAssembler.FormatCharacterRegisterBlock(register) + "\n\n";
@@ -1337,7 +1308,7 @@ public class BookContextAssemblerTests
         return new CharacterRegister { Characters = characters };
     }
 
-    // ─── (i) Continuity skeleton newline escaping ────────────────────────────────────────────────────
+    // (i) Continuity skeleton newline escaping.
 
     [Fact]
     public void FormatContinuitySkeleton_EmbeddedNewlines_DoNotBreakOneLinePerChapterShape()
@@ -1360,7 +1331,7 @@ public class BookContextAssemblerTests
         var lines = result.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         // Expect exactly 3 logical lines: open marker, ONE chapter line, close marker.
         Assert.Equal(3, lines.Length);
-        // Confirm the chapter line itself has no newline characters (the fix collapsed them).
+        // Confirm the chapter line itself has no newline characters (they are collapsed).
         var chapterLine = lines[1].Trim('\r');
         Assert.DoesNotContain("\n", chapterLine);
         Assert.DoesNotContain("\r", chapterLine);
@@ -1369,7 +1340,6 @@ public class BookContextAssemblerTests
         Assert.Contains("who sent the letter?", chapterLine);
     }
 
-    // ─── Helpers ─────────────────────────────────────────────────────────────────────────────────────
 
     private static string BigBriefJson(int n)
     {
@@ -1388,7 +1358,7 @@ public class BookContextAssemblerTests
     }
 
     // Hebrew-content brief so the language-aware (dense) token estimate applies — used by the big-Hebrew-book
-    // review-fit test that pins that the whole-book review can no longer overfill num_ctx and truncate.
+    // review-fit test that pins that the whole-book review cannot overfill num_ctx and truncate.
     private static string HebrewBriefJson(int n) => $$"""
         {
           "plotEvents": ["בפרק {{n}} הגיבור יוצא למסע ומגלה סוד ישן ששובר את שגרת חייו לחלוטין", "עימות דרמטי וטעון רגשית מתרחש לקראת סוף הפרק {{n}}"],
@@ -1411,7 +1381,7 @@ public class BookContextAssemblerTests
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId, ChapterId = chId, Language = "he",
-            // The structured path only consumes FRESH briefs (ComposeChapterBriefsAsync now gates on the same
+            // The structured path only consumes FRESH briefs (ComposeChapterBriefsAsync gates on the same
             // predicate as GetStatusAsync): BuiltWithModel must equal the active Summarization model (= the
             // AiOptions.DefaultModel "qwen2.5:14b" here, since FeatureModels is unset) AND StructuredBuiltAt
             // must be at/after the chapter's UpdatedAt. UpdatedAt is stamped to "now" at SaveChanges, so stamp

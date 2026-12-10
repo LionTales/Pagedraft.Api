@@ -57,23 +57,12 @@ public class AnalysisRepairConfigParityTests
             string.Join("; ", mismatched));
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // h2-enum-coverage-guard-test - the ENUM-COMPLETENESS ORACLE.
-    //
-    // PerType_BaseAndProduction_AreEqual above only compares the two config FILES to each other, so both
-    // could omit the same AnalysisType forever and stay green - which is exactly what happened to
-    // Synopsis and Custom (analysis-repair-pertype-coverage-holes plan, i1's 12-row table). This closes
-    // that class of hole: it walks EVERY AnalysisType and requires an explicit in-test decision for it,
-    // so a NEWLY ADDED enum member with no decision fails loudly instead of silently inheriting "off".
-    //
-    // Per-type PIN assertions for the DeliberatelyExcluded types (Custom, Proofread - Synopsis moved OUT of
-    // that set in f2, see its verdict below) already live in AnalysisRepairExclusionRegressionTests.cs (the
-    // shipped allowlist, all three dispatch switches, and Custom's real producer seam) - this file does not
-    // restate those; it is the different guard that a newly added enum value cannot slip through undecided.
-    // See that file's class doc for the per-type assertions, and the plans' `## i1` / `## d1 decision` /
-    // `## q1 quality-gate results` / `## c1 findings` / `## c3 design` / `## q2 quality-gate results`
-    // sections for the evidence behind every verdict below.
-    // ---------------------------------------------------------------------------------------------
+    // Enum-completeness oracle. PerType_BaseAndProduction_AreEqual only compares the two files to each other,
+    // so both could omit the same AnalysisType and stay green. This walks every AnalysisType and requires an
+    // explicit in-test decision, so a newly added member fails instead of silently inheriting "off".
+    // Per-type pins for the excluded types (Custom, Proofread) live in AnalysisRepairExclusionRegressionTests.cs
+    // (the shipped allowlist, all three dispatch switches, Custom's real producer seam); this file does not
+    // restate them.
 
     /// <summary>The verdict for one <see cref="AnalysisType"/> in the hand-authored coverage table.</summary>
     private readonly record struct RepairCoverageEntry(bool Repaired, string? ExclusionReason);
@@ -82,16 +71,10 @@ public class AnalysisRepairConfigParityTests
     private static RepairCoverageEntry Excluded(string reason) => new(false, reason);
 
     /// <summary>
-    /// The hand-authored decision table, one entry per <see cref="AnalysisType"/> member. THIS is the
-    /// oracle - deliberately NOT derived from the shipped PerType map (that would be a tautology that
-    /// passes for any map the code happens to ship). Sourced from the
-    /// analysis-repair-pertype-coverage-holes plan's i1 investigation, d1 decision and q1 quality-gate
-    /// results (2026-07-28).
-    ///
-    /// Mirrors the <see cref="ExpectedStagesFor"/> oracle pattern below: a switch expression over every
-    /// defined enum member, with a <c>_ =&gt;</c> arm that THROWS naming the missing member and what to do,
-    /// rather than silently defaulting, so adding a case to <see cref="AnalysisType"/> without adding a
-    /// case here fails the test instead of passing vacuously.
+    /// The hand-authored decision table, one entry per <see cref="AnalysisType"/> member. This is the oracle,
+    /// deliberately not derived from the shipped PerType map (that would pass for any map the code ships).
+    /// Like <see cref="ExpectedStagesFor"/>, its <c>_ =&gt;</c> arm throws naming the missing member and what to
+    /// do, so adding a case to <see cref="AnalysisType"/> without one here fails instead of passing vacuously.
     /// </summary>
     private static RepairCoverageEntry DecisionFor(AnalysisType type) => type switch
     {
@@ -104,34 +87,19 @@ public class AnalysisRepairConfigParityTests
         AnalysisType.LinguisticAnalysis => Repaired(),
         AnalysisType.LiteraryAnalysis => Repaired(),
 
-        // BookOverview: this Repaired() verdict is CORRECT, not an oversight - the key IS
-        // present-and-true in both config files and IS a dispatch arm in all three switches (see
-        // DispatchCoverageFor below), which is what this verdict asserts. It is however a NO-OP on
-        // its only real producer path: BuildBookProfileAsync -> RunRawAsync(structuredJson: null)
-        // blank-guards both repair stages to a no-op, and its one repairable field (Summary) is
-        // discarded before persistence anyway - so "Repaired" is dead config on the profile path,
-        // not wrong (an unadvertised direct POST /analyze with analysisType=BookOverview DOES get
-        // it repaired). docs/ANALYSIS_OUTPUT_REPAIR.md section 4.1's BookOverview row documents this
-        // exact asymmetry. Whether to KEEP or REMOVE the key given the dead profile path is the
-        // adjudication owned by the child plan
-        // analysis-repair-coverage-followups-2026-07-28.plan.md's `f1` todo - do not reclassify this
-        // Excluded here; that would require the key to be absent-or-false, which would silently
-        // disable the still-reachable direct-API path and would pre-empt f1's decision.
+        // BookOverview: Repaired is correct. The key is present-and-true in both files and it is an arm in all
+        // three switches. On its only real producer path (BuildBookProfileAsync -> RunRawAsync(structuredJson:
+        // null)) both stages blank-guard to a no-op and Summary, its one repairable field, is discarded before
+        // persistence, so the key is dead there; a direct POST /analyze with analysisType=BookOverview is still
+        // repaired (docs/ANALYSIS_OUTPUT_REPAIR.md section 4.1). Do not reclassify it Excluded: that needs the
+        // key absent-or-false, which would silently disable that direct path.
         AnalysisType.BookOverview => Repaired(),
 
-        // Synopsis: Repaired since f2 (2026-07-28), and this verdict SUPERSEDES q1's HALT rather than
-        // overruling it. q1 measured 83% preservation (5/6) with 1 false positive - the repair model
-        // TRANSLITERATED "Chekhov" -> "צ'כוב" at a paragraph head - and correctly HALTED against the §18.2
-        // conjunction (preservation >= 90% AND over-rewrite exactly 0). c3 then landed ForeignRunClassifier
-        // rule (7b) (a Title-Case Latin run at a LINE HEAD is LEAVE - ONE hard line break, a blank line is
-        // deliberately NOT required, be-c03; additive by construction), and q2
-        // RE-MEASURED on q1's OWN fixtures: preservation 100% (6/6), false positives 0, over-rewrite 0,
-        // cleaning 100% (3/3), LOCAL Ollama|gemma4:12b and cloud gemma-4-31b-it identical. Scope (iii) of the
-        // same gate showed ZERO recall cost on the shipped eight (d5 10/10 with model calls held at exactly
-        // 10, d6 21/21). READ THE 100% AS A GATE PROPERTY: 0 of the 6 values reach the model (1 entity-gated,
-        // 5 classifier-rule-gated), so rule (7b) does not make gemma4:12b better at proper nouns - it stops
-        // asking it. See the plan's `## c3 design`, `## q2 quality-gate results` and `## f2 outcome`, and
-        // docs/ANALYSIS_OUTPUT_REPAIR.md sections 4.1 / 4.2.
+        // Synopsis: Repaired because the deterministic gate keeps its legitimate values from the model.
+        // ForeignRunClassifier rule (7b) makes a Title-Case Latin run at a line head (one hard line break is
+        // enough) a LEAVE, so a proper noun at a paragraph head is not handed to the repair model, which
+        // otherwise transliterates it ("Chekhov" -> "צ'כוב"). Rule (7b) does not make the model better at
+        // proper nouns, it stops asking it. See docs/ANALYSIS_OUTPUT_REPAIR.md sections 4.1 / 4.2.
         AnalysisType.Synopsis => Repaired(),
 
         AnalysisType.CharacterAnalysis => Repaired(),
@@ -166,17 +134,11 @@ public class AnalysisRepairConfigParityTests
     };
 
     /// <summary>
-    /// THE ORACLE. Every <see cref="AnalysisType"/> member must resolve through <see cref="DecisionFor"/> -
-    /// a new member with no case throws there, failing this test with a message that says what to do
-    /// (proved by the h2 revert-verify drill: a temporary dummy enum member turns this test red with that
-    /// exact message, then is fully reverted).
-    ///
-    /// A Repaired verdict must be present-and-true in BOTH shipped config files. A DeliberatelyExcluded
-    /// verdict must be absent OR present-and-false in BOTH - that tolerance is load-bearing: h3 made the
-    /// exclusions visible at the config surface as an explicit <c>"Custom": false</c> (Proofread stays
-    /// ABSENT, deliberately), and this assertion must accept BOTH shapes without going red. (h3 also added
-    /// <c>"Synopsis": false</c>; f2 flipped that key to <c>true</c> once q2 cleared the §18.2 bar, so
-    /// Synopsis is now a Repaired verdict above - the tolerance is still exercised by Custom and Proofread.)
+    /// Every <see cref="AnalysisType"/> member must resolve through <see cref="DecisionFor"/>; a new member
+    /// with no case throws there, failing this test with a message that says what to do.
+    /// A Repaired verdict must be present-and-true in BOTH shipped config files. A DeliberatelyExcluded verdict
+    /// must be absent OR present-and-false in both, and that tolerance is load-bearing: the files carry an
+    /// explicit <c>"Custom": false</c> while Proofread stays absent on purpose, so both shapes must pass.
     /// </summary>
     [Fact]
     public void EveryAnalysisType_HasAnExplicitRepairCoverageDecision()
@@ -229,40 +191,16 @@ public class AnalysisRepairConfigParityTests
     }
 
     /// <summary>
-    /// The SECOND half of this defect class: an allowlist key can drift apart from the per-type dispatch
-    /// switches that actually do the repairing - this shipped once already for <c>BookOverview</c> on its
-    /// profile-build path (i1's investigation; there it stayed a "dead key" rather than a hole only
-    /// because BookOverview's one repairable field is discarded before persistence on that path), and
-    /// AGAIN for <c>Synopsis</c> in <c>f2</c>, which wired two of the THREE switches (be-c01).
-    ///
-    /// <b>THERE ARE THREE per-type dispatch switches, not two</b> (be-c01, 2026-07-28 - this record modelled
-    /// only the first two until then, which is exactly why it could not see f2's half-enable):
-    ///   (1) <c>GlossaryRepairPass.Apply</c> - the DETERMINISTIC glossary stage, run when
-    ///       <c>Mode</c> is <c>Glossary</c>/<c>GlossaryThenDynamic</c>;
-    ///   (2) <c>DynamicTermRepairService.ApplyAsync</c> - the SPAN-SCOPED dynamic stage, run when
-    ///       <c>Mode</c> is <c>Dynamic</c>/<c>GlossaryThenDynamic</c>;
-    ///   (3) <c>AnalysisRepairService.RepairAnalysisAsync</c> - the VALUE-SCOPED LLM stage, run only when
-    ///       <c>GuardOnly=false</c> (opt-in state (3); <c>GuardOnly=true</c> ships).
-    /// All three are reached from <c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c> behind the SAME
-    /// <c>AnalysisRepairGate.Evaluate</c> allowlist, so a <c>PerType</c> key opens the gate onto all three.
-    ///
-    /// <b>The verdicts below are VERIFIED, not merely asserted.</b> Reflection over a switch expression's
-    /// case labels is not practical, but the labels can be READ OUT OF THE SOURCE, so
-    /// <see cref="EveryRepairedType_HasAnExplicitDispatchCoverageDecision"/> parses each of the three
-    /// switch bodies and compares the real arm set to the table. A type wired into some switches and not
-    /// others therefore turns this test RED unless the asymmetry is recorded here WITH a reason.
-    ///
-    /// <c>BookReview</c> is the one Repaired type in NONE of the three - all three switches' own
-    /// <c>default</c>/<c>_ =&gt;</c> arms say so - it is repaired instead through BookReviewService's own
-    /// glossary + dynamic ENGINE HOOKS (BookReviewService.cs:1139 / :1199), recorded here as
-    /// <see cref="OwnEngineHook"/>.
+    /// A Repaired type's arms in the three per-type dispatch switches, all reached from
+    /// <c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c> behind one <c>AnalysisRepairGate.Evaluate</c> allowlist,
+    /// so a <c>PerType</c> key opens all three. <see cref="EveryRepairedType_HasAnExplicitDispatchCoverageDecision"/>
+    /// reads the real arms out of each switch's source. <c>BookReview</c> is in none (each fallback arm says so):
+    /// BookReviewService's own glossary + dynamic engine hooks repair it, recorded as <see cref="OwnEngineHook"/>.
     /// </summary>
-    /// <param name="GlossaryPass">Arm present in <c>GlossaryRepairPass.Apply</c>.</param>
-    /// <param name="DynamicPass">Arm present in <c>DynamicTermRepairService.ApplyAsync</c>.</param>
-    /// <param name="ValueScopedPass">Arm present in <c>AnalysisRepairService.RepairAnalysisAsync</c>.</param>
-    /// <param name="Reason">Required whenever coverage is NOT all three: why this type is covered unevenly
-    /// (or by an engine hook instead). A partial verdict with no reason is the half-enable this oracle exists
-    /// to catch.</param>
+    /// <param name="GlossaryPass">Arm in <c>GlossaryRepairPass.Apply</c> (deterministic glossary stage).</param>
+    /// <param name="DynamicPass">Arm in <c>DynamicTermRepairService.ApplyAsync</c> (span-scoped dynamic stage).</param>
+    /// <param name="ValueScopedPass">Arm in <c>AnalysisRepairService.RepairAnalysisAsync</c> (value-scoped LLM stage, only with GuardOnly=false; true ships).</param>
+    /// <param name="Reason">Required whenever coverage is not all three; a partial verdict without one is a half-enable.</param>
     private readonly record struct DispatchCoverage(
         bool GlossaryPass, bool DynamicPass, bool ValueScopedPass, string? Reason);
 
@@ -289,29 +227,21 @@ public class AnalysisRepairConfigParityTests
         // every stage to a no-op before Summary, its only repairable field, is discarded pre-persistence),
         // which is why it is a NO-OP there rather than a hole - see docs/ANALYSIS_OUTPUT_REPAIR.md section
         // 4.1's BookOverview row for the documented asymmetry (the key IS live on a direct POST /analyze
-        // with analysisType=BookOverview). KEEP-vs-REMOVE of the key was the child plan
-        // analysis-repair-coverage-followups-2026-07-28.plan.md's `f1` todo's call (KEEP + document), not
-        // this test's - do not reclassify this as OwnEngineHook or drop an arm to force it here.
+        // with analysisType=BookOverview). The key is kept and documented; that is not this test's
+        // call - do not reclassify this as OwnEngineHook or drop an arm to force it here.
         AnalysisType.BookOverview => AllThreeSwitches(),
         AnalysisType.CharacterAnalysis => AllThreeSwitches(),
         AnalysisType.StoryAnalysis => AllThreeSwitches(),
         AnalysisType.Summarization => AllThreeSwitches(),
 
-        // Synopsis: f2 (2026-07-28) added the SECOND plain-text arm to the two DETERMINISTIC switches,
-        // mirroring Summarization exactly - TryParseStructured's `_ => null` arm covers Synopsis, so there is
-        // no structured payload and the whole prose value is the repairable surface
-        // (GlossaryRepairPass.RepairPlainText / DynamicTermRepairService.ApplyPlainTextAsync). Both were
-        // added together, which is half of what this verdict asserts: one arm alone would ship half the
-        // layer under the shipped Mode=GlossaryThenDynamic.
-        //
-        // The value-scoped LLM stage is a NAMED EXCLUSION (be-c01), not a gap. q1 HALTED Synopsis at 83%
-        // preservation with one false positive (the repair model TRANSLITERATED "Chekhov" at a paragraph
-        // head); what cleared the section-18.2 bar in q2 was ForeignRunClassifier rule (7b) turning that
-        // position into a deterministic LEAVE, so 0 of 6 legitimate values reach a model. Rule (7b) is
-        // consulted ONLY by DynamicTermRepairService - AnalysisRepairService never touches the classifier
-        // and hands the WHOLE value to the model - so an arm there would ship precisely the configuration
-        // q1 measured as a HALT, and its validator (no NEW Latin run, length ratio 0.6-1.6) does not catch a
-        // transliteration. Full argument + reversal condition at that switch's `default:` arm; pinned by
+        // Synopsis: plain text like Summarization (TryParseStructured's `_ => null` arm covers it), so the two
+        // deterministic switches repair the whole prose value (GlossaryRepairPass.RepairPlainText /
+        // DynamicTermRepairService.ApplyPlainTextAsync); one arm without the other ships half the layer under
+        // Mode=GlossaryThenDynamic.
+        // The value-scoped LLM stage is a named exclusion, not a gap: it has no ForeignRunClassifier rule (7b)
+        // gate (the deterministic LEAVE for a line-head proper noun) and hands the whole value to the model,
+        // which can transliterate such a noun ("Chekhov"); its validator (no new Latin run, length ratio
+        // 0.6-1.6) does not catch that. Argument and reversal condition at that switch's `default:` arm; pinned by
         // AnalysisRepairExclusionRegressionTests.ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage.
         AnalysisType.Synopsis => PartialCoverage(glossary: true, dynamic: true, valueScoped: false,
             "be-c01 (2026-07-28): DELIBERATELY excluded from the value-scoped LLM stage " +
@@ -399,16 +329,11 @@ public class AnalysisRepairConfigParityTests
     }
 
     /// <summary>
-    /// Forces the same explicit decision as <see cref="EveryAnalysisType_HasAnExplicitRepairCoverageDecision"/>,
-    /// one layer down: every Repaired type must ALSO have a stated dispatch-coverage answer across ALL THREE
-    /// switches, so a type that gets a PerType key but never gets a matching arm cannot slip through
-    /// undecided - the allowlist and the dispatch switches drifting apart is the second half of this defect
-    /// class, and it recurred in f2 (Synopsis wired into two switches of three).
-    ///
-    /// be-c01 upgraded this from a hand-maintained claim to a VERIFIED one. It now (a) forces the decision,
-    /// (b) reads the real arm labels out of each of the three switch sources and asserts the table matches,
-    /// and (c) requires a stated REASON for any coverage that is not all three. (b) is what makes it able to
-    /// go red on a half-enable; (c) is what stops a half-enable from being recorded silently.
+    /// The same explicit decision as <see cref="EveryAnalysisType_HasAnExplicitRepairCoverageDecision"/>, one
+    /// layer down: every Repaired type needs a stated coverage answer across all three dispatch switches, so a
+    /// type with a PerType key and no matching arm cannot slip through. It (a) forces the decision, (b) reads
+    /// the real arm labels out of each switch's source and asserts the table matches, so a half-enable goes
+    /// red, and (c) requires a reason for any coverage that is not all three, so one is never recorded silently.
     /// </summary>
     [Fact]
     public void EveryRepairedType_HasAnExplicitDispatchCoverageDecision()
@@ -456,8 +381,7 @@ public class AnalysisRepairConfigParityTests
     }
 
     // Ai:AnalysisRepair:Mode is the other value that must mirror across the two files (both carry
-    // GlossaryThenDynamic after the dynamic-term-repair precision follow-up shipped the dynamic stage on
-    // the LOCAL tier; docs §13, §15). Like PerType, Production.json fully overrides (not merges with) the
+    // GlossaryThenDynamic; docs §13, §15). Like PerType, Production.json fully overrides (not merges with) the
     // base Ai:AnalysisRepair block, so a Mode flip in one file that forgets the other silently drifts the
     // repair-stage selection between environments - this guards that they stay identical.
     [Fact]
@@ -480,8 +404,8 @@ public class AnalysisRepairConfigParityTests
     }
 
     /// <summary>
-    /// be-f05. Pins the null-check-comes-FIRST ordering at its source, mechanically rather than only in
-    /// prose: <see cref="AnalysisRepairGate.Evaluate"/>'s xmldoc now states that an <see
+    /// Pins the null-check-comes-FIRST ordering at its source, mechanically rather than only in
+    /// prose: <see cref="AnalysisRepairGate.Evaluate"/>'s xmldoc states that an <see
     /// cref="AnalysisRepairGateReason.Allowed"/> return implies <c>cfg is not null</c>, a guarantee
     /// <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/> relies on to dereference
     /// <c>cfg!</c> without its own null check. This test binds that guarantee to the actual method so a
@@ -495,12 +419,11 @@ public class AnalysisRepairConfigParityTests
     }
 
     /// <summary>
-    /// be-c03. <c>Ai:AnalysisRepair:SummaryBatchWindowChapters</c> is the third value that must mirror across
+    /// <c>Ai:AnalysisRepair:SummaryBatchWindowChapters</c> is the third value that must mirror across
     /// the two files. It bounds how many chapters <c>SummarizeChaptersCoreAsync</c> summarizes and repairs
     /// before it COMMITS, so a divergence is not cosmetic: a prod value silently larger than the base one
-    /// re-widens the all-or-nothing persist window that this key exists to bound, and on the real 80-chapter
-    /// corpus that is the difference between losing 10 chapters' work to an abort and losing all 80. Same
-    /// override hazard as PerType and Mode - Production.json fully replaces the base block.
+    /// re-widens the all-or-nothing persist window that this key exists to bound. Same override hazard as
+    /// PerType and Mode - Production.json fully replaces the base block.
     /// </summary>
     [Fact]
     public void SummaryBatchWindowChapters_BaseAndProduction_AreEqual()
@@ -561,22 +484,13 @@ public class AnalysisRepairConfigParityTests
             "AiOptions.AnalysisRepair.SummaryBatchWindowChapters.");
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // be-c06 - the SHIPPED Mode vs the CODE PATH.
-    //
-    // AiOptions.cs keeps the CLASS default at AnalysisRepairMode.Glossary (a deliberate "safe posture" for
-    // programmatic/test construction) while the appsettings files ship their own value. The consequence is
-    // that every unit test and every `new AnalysisRepairOptions()` silently exercises glossary-only, so the
-    // mode that ACTUALLY SHIPS had no deterministic test asserting which repair stages it selects.
-    // Mode_BaseAndProduction_AreEqual above compares the two JSON FILES to each other; these tests compare
-    // the FILE to the CODE PATH - they bind the real appsettings into AiOptions and assert the bound Mode
-    // drives the stage selection the repair layer would actually take.
-    //
-    // The expectation is DERIVED FROM the bound value, never hard-coded: be-f01 moved this value once and
-    // be-c09 may move it again, so a test that pins "Mode is X" would break spuriously or, worse, silently
-    // pin the wrong thing. The contract under test is "WHATEVER Mode ships, the stage predicates agree with
-    // it" - not "Mode is X".
-    // ---------------------------------------------------------------------------------------------
+    // The shipped Mode vs the code path. AiOptions keeps the class default at AnalysisRepairMode.Glossary (the
+    // safe posture for programmatic and test construction) while the appsettings files ship their own value,
+    // so every `new AnalysisRepairOptions()` exercises glossary-only. These tests bind the real appsettings
+    // into AiOptions and assert the bound Mode drives the stage selection the repair layer takes.
+    // The expectation is derived from the bound value, never hard-coded: the contract is "whatever Mode ships,
+    // the stage predicates agree with it", not "Mode is X", so moving the shipped value neither breaks nor
+    // silently re-pins these tests.
 
     /// <summary>
     /// The canonical stage table, restated here INDEPENDENTLY of the production predicate pair
@@ -641,10 +555,9 @@ public class AnalysisRepairConfigParityTests
 
         var mode = ai.AnalysisRepair!.Mode;
 
-        // (1) The bound value came from the FILE, not from the class default. Both happen to be Glossary at
-        //     the moment, so an equality check against the class default would prove nothing - compare the
-        //     bound enum to the RAW STRING in the JSON instead. If the key were ever misspelled/removed, the
-        //     binder would silently leave the class default here and this assertion catches it.
+        // (1) The bound value came from the FILE, not from the class default: compare the bound enum to the
+        //     RAW STRING in the JSON. If the key were ever misspelled/removed, the binder would silently leave
+        //     the class default here and this assertion catches it.
         var raw = config.GetSection("Ai:AnalysisRepair:Mode").Value;
         Assert.False(string.IsNullOrWhiteSpace(raw), $"{fileName} has no Ai:AnalysisRepair:Mode value ({path}).");
         Assert.True(string.Equals(raw, mode.ToString(), StringComparison.OrdinalIgnoreCase),
@@ -738,7 +651,7 @@ public class AnalysisRepairConfigParityTests
         return config.GetSection("Ai:AnalysisRepair:Mode").Value;
     }
 
-    // Mirrors LanguageEngine/AnalysisRepairSmokeTests.FindUpward: walks up from the test assembly's
+    // Same as LanguageEngine/AnalysisRepairSmokeTests.FindUpward: walks up from the test assembly's
     // output directory to locate the API project's appsettings files.
     private static string FindUpward(string relativeSubPath)
     {

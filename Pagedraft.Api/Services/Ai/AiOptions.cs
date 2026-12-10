@@ -19,13 +19,13 @@ public class AiOptions
     public Dictionary<string, FeatureModelOptions>? FeatureModels { get; set; }
 
     /// <summary>
-    /// Analysis-output repair layer config (analysis-output-repair plan, p6-config). Gates the repair
+    /// Analysis-output repair layer config. Gates the repair
     /// stages in <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>. See
     /// <see cref="AnalysisRepairOptions"/> for the three-way semantics (Enabled / GuardOnly / PerType).
     /// A null block OR Enabled=false is a FULL no-op (neither the deterministic glossary nor the LLM
     /// pass runs). The SHIPPED default (appsettings "Ai:AnalysisRepair") is { Enabled:true,
     /// GuardOnly:true, Mode:GlossaryThenDynamic } = glossary fast-path THEN the dynamic span-scoped stage,
-    /// value-scoped LLM off (the p3-gate GUARD-ONLY decision; Mode selects the term-repair stages).
+    /// value-scoped LLM off (Mode selects the term-repair stages).
     /// KEEP IN SYNC with the appsettings "Ai:AnalysisRepair" block (and its Model with
     /// "Ai:FeatureModels:AnalysisRepair").
     /// </summary>
@@ -40,22 +40,12 @@ public class AiOptions
     public int MaxParallelBookProofreadChapters { get; set; } = 1;
 
     /// <summary>
-    /// The CHUNK half of the whole-book proofread ETA: seconds = planned units x
+    /// The CHUNK half of the whole-book proofread ETA, in seconds per planned chunk: seconds = planned units x
     /// <see cref="ProofreadSecondsPerUnitOverhead"/> + planned chunks x this (BookProofreadService.Estimate, the
-    /// ONE formula the consent, the status and the run's first ETA share).
-    ///
-    /// <para>DERIVATION (be-c07, 2026-10-13, read-only from the dev database's AnalysisRunLogs). The long run of
-    /// 2026-10-12: one Hebrew book, 55 chapters (one Chapter-scope unit each), 107,161 words, 458 chunks, local
-    /// gemma4:12b, chapters sequential, chunks 2-wide, about 4,700 s wall-clock (first to last log 3,660 s +
-    /// chapter 0's logged 1,011 s + its inferred ~29 s). Its logged chunk stages (each run log's TotalDurationMs,
-    /// the chunk loop only) sum to 3,081 s = 6.73 s/chunk (chapter 0 alone 1,011 s / 155 chunks = 6.5; the other
-    /// 54 2,070 s / 303 = 6.8, so the rate is flat across chapter sizes), rounded to 7. The remaining
-    /// 4,700 - 3,081 = 1,619 s is per-unit time outside the chunk stage (see the overhead option). Check:
-    /// 55 x 29 + 458 x 7 = 4,801 s, +2 % on the measured 4,700.</para>
-    ///
-    /// <para>History: 40 (a cold 42.2 min / 64-chunk run), then 10 on 2026-10-12 (the same long run's wall-clock
-    /// divided by its chunks, 10.3 s, which folded the per-chapter overhead into every chunk: a 5-chapter
-    /// one-chunk-each book was promised 50 s for a run that measured 4-5x that).</para>
+    /// ONE formula the consent, the status and the run's first ETA share). Default 7: the logged chunk-stage time
+    /// per chunk on a long Hebrew run on local gemma4:12b, chunks 2-wide, flat across chapter sizes. Do not derive
+    /// it as wall-clock / chunks: that folds the per-unit overhead into every chunk and under-promises a book of
+    /// many short chapters.
     /// </summary>
     public int ProofreadSecondsPerChunkEstimate { get; set; } = 7;
 
@@ -63,18 +53,10 @@ public class AiOptions
     /// The UNIT half of the whole-book proofread ETA: seconds per proofread unit (a chapter row or one scene, each
     /// its own UnifiedAnalysisService.RunAsync call) spent OUTSIDE the chunk stage: context assembly, the repair
     /// stage, persistence and archiving, and any model reload between them. Added once per planned unit by
-    /// BookProofreadService.Estimate.
-    ///
-    /// <para>DERIVATION (be-c07, 2026-10-13, read-only from the dev database's AnalysisRunLogs). Overhead of a unit
-    /// = the time between the previous unit's log and its own, minus its own logged chunk stage. On the
-    /// 55-chapter, 107,161-word, 458-chunk run of 2026-10-12: 54 measurable gaps sum to 1,590 s = 29.4 s per unit
-    /// (median ~27 s, range 11-81 s), so 29. Fit seconds = units x 29 + chunks x 7 (the per-chunk option):
-    /// 55 x 29 + 458 x 7 = 4,801 s vs 4,700 measured. Short runs on record (2 Hebrew chapters, 4 chunks, so the
-    /// formula says 2 x 29 + 4 x 7 = 86 s): warm 43 s (2026-10-12), cold 286 s, ~252 s and ~198 s
-    /// (2026-10-11/12). Their between-unit overhead was bimodal, ~0 s or 17-41 s (the two latest: 34 s and 29 s),
-    /// consistent with 29; what the cold runs add is a slower CHUNK stage (85-113 s logged per 2-chunk chapter
-    /// vs 7-45 s warm), a model-state regime no per-unit constant can predict. The running ETA
-    /// (BookProofreadRunProgress) blends this prior with the observed pace as the run proceeds.</para>
+    /// BookProofreadService.Estimate. Default 29: the mean gap between consecutive units' run logs minus each
+    /// unit's own logged chunk stage, on a long Hebrew run. A cold model slows the CHUNK stage instead, which no
+    /// per-unit constant can predict; the running ETA (BookProofreadRunProgress) blends this prior with the
+    /// observed pace as the run proceeds.
     /// </summary>
     public int ProofreadSecondsPerUnitOverhead { get; set; } = 29;
 
@@ -97,7 +79,7 @@ public class AiOptions
     public int MaxParallelStyleBaselineChapters { get; set; } = 2;
 
     /// <summary>
-    /// Max concurrent per-dimension whole-book review LLM calls (BookReviewService, wb2-c02). The review
+    /// Max concurrent per-dimension whole-book review LLM calls (BookReviewService). The review
     /// fans out 6 single-dimension prompts (plot/character/pacing/tone/theme/continuity) over ONE assembled
     /// book context; this caps how many run at once. Mirrors the
     /// <see cref="MaxParallelStyleBaselineChapters"/> cap idiom (used via <c>Math.Max(1, ...)</c>) but is a
@@ -108,31 +90,24 @@ public class AiOptions
     public int MaxParallelBookReviewDimensions { get; set; } = 3;
 
     /// <summary>
-    /// Whole-book review fan-out strategy (BookReviewService, wb2-r02). When TRUE (the DEFAULT) the review
-    /// runs ONE combined LLM call that assesses all six dimensions
-    /// (plot/character/pacing/tone/theme/continuity) over a single assembled book context; when FALSE it
-    /// falls back to the per-dimension fan-out (six calls, capped by
-    /// <see cref="MaxParallelBookReviewDimensions"/>).
-    ///
-    /// WHY single-combined is the default: the wb2-c04 eval measured per-dimension (6 calls/book) as a
-    /// QUALITY TIE with single-combined (1 call/book) - same 100% planted-recall, same 0 clean false
-    /// positives, identical composite - while per-dimension costs 6x the model calls and emits more noise.
-    /// wb2-c06 then showed the per-dimension fan-out (3 parallel calls at the post-c05 NumCtx=16384) CRASHES
-    /// the 8 GB dev GPU on big books, while a single combined call completes. So single-combined is cheaper,
-    /// no worse on quality, and survives the dev GPU. Per-dimension is KEPT behind this toggle purely so a
-    /// future larger-GPU host can re-measure whether the fan-out earns its cost; flip to false to use it.
+    /// Whole-book review fan-out strategy (BookReviewService). TRUE (the DEFAULT): ONE combined LLM call assesses
+    /// all six dimensions (plot/character/pacing/tone/theme/continuity) over one assembled book context. FALSE:
+    /// the per-dimension fan-out, six calls capped by <see cref="MaxParallelBookReviewDimensions"/>.
+    /// Combined is the default because per-dimension tied it on quality at 6x the model calls, and its parallel
+    /// calls crash the 8 GB dev GPU on big books. Per-dimension is kept so a larger-GPU host can re-measure
+    /// whether the fan-out earns its cost.
     /// </summary>
     public bool BookReviewSingleCombined { get; set; } = true;
 
     /// <summary>
-    /// b8 — the nested "Ai:BookReview" block. Deliberately a SECTION rather than another flat
+    /// The nested "Ai:BookReview" block. Deliberately a SECTION rather than another flat
     /// <c>BookReviewXxx</c> property: it is where the whole-book review's staged-rollout switches live, and a
     /// switch that ships OFF needs a home that says so, not a name buried among a dozen tuning scalars.
     /// </summary>
     public BookReviewOptions BookReview { get; set; } = new();
 
     /// <summary>
-    /// tier-ux-rework c2 - the nested "Ai:Tier" block. Deployment-shaped policy about the model tier that is
+    /// The nested "Ai:Tier" block. Deployment-shaped policy about the model tier that is
     /// NOT a routing fact: routing lives in <see cref="FeatureModels"/> and
     /// <see cref="AiTierPolicy.TieredTasks"/>, while this block holds what the SURFACE must do about the tier
     /// on this particular deployment. Today that is one flag (<see cref="AiTierOptions.ConsentRequired"/>).
@@ -141,18 +116,18 @@ public class AiOptions
 
     /// <summary>
     /// Max tokens the trimmed BookBrief may occupy when it is repeated at the head of EVERY window of the
-    /// windowed whole-book review path (BookContextAssembler.AssembleWindowsAsync, wb4-c01). The BookBrief is
+    /// windowed whole-book review path (BookContextAssembler.AssembleWindowsAsync). The BookBrief is
     /// the global anchor placed first in each window and charged to that window's budget; a full BookBrief
     /// (especially its Synopsis) can eat a large share of a window and starve it of chapters, so for windows
     /// the Synopsis is CAPPED to fit this budget (the other, short metadata lines are always kept). The FULL,
-    /// untrimmed BookBrief is used only by the reduce passes (wb4-c04/c05), never by the per-window fan-out.
+    /// untrimmed BookBrief is used only by the reduce passes, never by the per-window fan-out.
     /// Default ~800 tokens. Clamped to a small positive minimum so at least the metadata header survives.
     /// </summary>
     public int BookReviewWindowBriefMaxTokens { get; set; } = 800;
 
     /// <summary>
     /// How many chapters at the TAIL of window i are repeated at the HEAD of window i+1 in the windowed
-    /// whole-book review path (BookContextAssembler.AssembleWindowsAsync, wb4-c01), so an issue that straddles
+    /// whole-book review path (BookContextAssembler.AssembleWindowsAsync), so an issue that straddles
     /// a window boundary is visible to at least one window intact. Kept small (default 1) because the
     /// continuity-reduce pass is the real cross-window net; a larger K wastes budget re-sending chapters.
     /// The overlap is ADDITIONAL to each chapter's single PRIMARY window: every chapter still lands in exactly
@@ -167,8 +142,8 @@ public class AiOptions
     /// When &lt;= 0 the budget is DERIVED from the active task model's <see cref="ProviderTuningOptions.NumCtx"/>
     /// context window via <see cref="EffectiveBookContextTokenBudget"/> rather than hardcoded, so raising
     /// NumCtx automatically widens the book budget. Set a positive value to override the derivation.
-    /// Exists to stop the previously unguarded book-level concat from silently overflowing the model
-    /// context (Ollama TRUNCATES anything past num_ctx, yielding broken/empty output).
+    /// It keeps the book-level concat from overflowing the model context (Ollama TRUNCATES anything past
+    /// num_ctx, yielding broken/empty output).
     /// </summary>
     public int BookContextTokenBudget { get; set; } = 0;
 
@@ -196,21 +171,19 @@ public class AiOptions
     private const int DefaultOutputReserveTokens = 2048;
 
     /// <summary>
-    /// Resolves the effective token budget for the whole-book context. When
-    /// <see cref="BookContextTokenBudget"/> is positive it wins verbatim; otherwise it is derived to leave
-    /// room for the model's OUTPUT (<paramref name="outputReserveTokens"/>) plus the prompt/system overhead
-    /// (<see cref="BookContextPromptReserveTokens"/>) plus a safety margin
-    /// (<see cref="BookContextSafetyMarginTokens"/>), so input + output can never exceed the window — Ollama
-    /// silently TRUNCATES past num_ctx, which caused the whole-book review's "no dimension yielded findings"
-    /// failure on a large book (the context filled the window and left no room for the findings JSON).
-    /// <see cref="BookContextBudgetFraction"/> is kept as an additional UPPER bound. Floored at a small
-    /// positive minimum so the BookBrief alone can always be attempted.
+    /// The effective token budget for the whole-book context. A positive <see cref="BookContextTokenBudget"/>
+    /// wins verbatim; otherwise the budget leaves room for the model's OUTPUT (<paramref name="outputReserveTokens"/>),
+    /// the prompt/system overhead (<see cref="BookContextPromptReserveTokens"/>) and a safety margin
+    /// (<see cref="BookContextSafetyMarginTokens"/>), so input + output fit the window: Ollama silently
+    /// TRUNCATES past num_ctx, and a context that fills the window leaves no room for the findings JSON.
+    /// <see cref="BookContextBudgetFraction"/> is an additional upper bound. Floored at a small positive minimum
+    /// so the BookBrief alone can always be attempted; when the floor wins, the fit is no longer guaranteed.
     /// </summary>
     /// <param name="numCtx">The active task model's context window (Ollama num_ctx) in tokens.</param>
     /// <param name="outputReserveTokens">The consuming task's output reservation — <c>num_predict</c> on Ollama,
     /// <c>max_tokens</c> on the cloud families; resolve it through
     /// <see cref="Analysis.BookContextAssembler.ResolveOutputReserveForTask"/> rather than naming a field, or a
-    /// cloud-routed task reserves the wrong number (p1-2). &lt;= 0 uses a default.</param>
+    /// cloud-routed task reserves the wrong number. &lt;= 0 uses a default.</param>
     public int EffectiveBookContextTokenBudget(int numCtx, int outputReserveTokens = 0)
     {
         if (BookContextTokenBudget > 0)
@@ -219,13 +192,8 @@ public class AiOptions
         var ctx = numCtx > 0 ? numCtx : 4096; // mirror ProviderTuningOptions.NumCtx default
 
         // Reserve OUTPUT + prompt overhead + margin so input (context + prompt) + output fits the window.
-        // With the defaults (BookContextBudgetFraction=0.5, BookReview NumCtx=16384, output reserve=6144,
-        // and other book-context consumers also at 16384), byFraction=8192 is <= byReserve for every
-        // current consumer, so byReserve is DEFENSE-IN-DEPTH that only activates when the output reserve is
-        // large enough that byReserve < byFraction (roughly reserve > ctx*(1-fraction) - promptReserve -
-        // safetyMargin, i.e. > ~6144 at these settings). The language-aware token estimate in
-        // BookContextAssembler (Hebrew ~2 chars/token) is the load-bearing fix for the "no dimension
-        // yielded findings" truncation; this reservation guards future configs.
+        // byReserve binds only when the output reserve is large enough to undercut byFraction; the load-bearing
+        // guard against truncation is BookContextAssembler's language-aware token estimate (Hebrew ~2 chars/token).
         var output = outputReserveTokens > 0 ? outputReserveTokens : DefaultOutputReserveTokens;
         var byReserve = ctx - output - Math.Max(0, BookContextPromptReserveTokens) - Math.Max(0, BookContextSafetyMarginTokens);
 
@@ -241,32 +209,21 @@ public class AiOptions
 }
 
 /// <summary>
-/// The "Ai:Tier" block (tier-ux-rework c2): how the model-tier control must BEHAVE on this deployment, as
+/// The "Ai:Tier" block: how the model-tier control must BEHAVE on this deployment, as
 /// opposed to how the tier ROUTES (that is <see cref="AiOptions.FeatureModels"/> plus
 /// <see cref="AiTierPolicy.TieredTasks"/>, and nothing here may influence it).
 /// </summary>
 public class AiTierOptions
 {
     /// <summary>
-    /// WHETHER PICKING "thinking" NEEDS AN EXPLICIT CONSENT STEP IN THE UI. Binds
-    /// <c>Ai:Tier:ConsentRequired</c>.
-    ///
-    /// WHY IT IS CONFIG AND NOT A CONSTANT. The consent step exists to tell an author that an unpublished
-    /// manuscript is about to leave THIS MACHINE, and whether that sentence is true is a property of the
-    /// DEPLOYMENT'S TOPOLOGY, not of the product. In dev the fast tier is local Ollama and the thinking tier
-    /// is a third-party cloud provider, so the step is the whole point (default TRUE, appsettings.json). In a
-    /// hosted production deployment BOTH tiers already run off-machine, so the step would ask the user to
-    /// consent to something that already happened on the fast tier - noise that trains people to click
-    /// through consent dialogs (appsettings.Production.json sets FALSE explicitly; Production REPLACES this
-    /// block rather than merging into it, so the value must be written there, never inherited).
-    ///
-    /// IT IS NOT AN AUTHORIZATION GATE, AND MUST NEVER BECOME ONE. The server's 409 on an unroutable
-    /// "thinking" request is unchanged and unconditional; this flag only decides whether the CLIENT renders a
-    /// confirm step before it sends the PUT. A server that stopped enforcing because a UI step exists would
-    /// have moved a security decision into a rendering flag.
-    ///
-    /// DEFAULTS TRUE for the same reason <c>AiTierPolicy.Parse</c> degrades to Fast: the safe direction for a
-    /// missing/garbled value is MORE disclosure, not less.
+    /// Whether picking "thinking" needs an explicit consent step in the UI. Binds <c>Ai:Tier:ConsentRequired</c>.
+    /// Config, not a constant: the step tells an author the manuscript is about to leave this machine, which is
+    /// true in dev (fast tier local Ollama, thinking tier a cloud provider) and false in a hosted deployment where
+    /// both tiers already run off-machine. appsettings.Production.json writes FALSE explicitly: Production
+    /// REPLACES this block rather than merging into it, so the value is never inherited.
+    /// It is NOT an authorization gate and must never become one: the server's 409 on an unroutable "thinking"
+    /// request is unconditional; this flag only decides whether the client renders a confirm step.
+    /// Defaults TRUE, as <c>AiTierPolicy.Parse</c> degrades to Fast: a missing or garbled value errs toward disclosure.
     /// </summary>
     public bool ConsentRequired { get; set; } = true;
 }
@@ -275,42 +232,15 @@ public class AiTierOptions
 public class BookReviewOptions
 {
     /// <summary>
-    /// b8 — THE SYNTHESIS MERGE MAP (kill-switch; binds <c>Ai:BookReview:SynthesisMergeMap</c>). DEFAULT OFF.
-    ///
-    /// WHAT IT GATES. The synthesis reduce sees every accumulated window finding side by side and its prompt has
-    /// always told it to "merge duplicate or near-duplicate findings" — but its output schema was a flat findings
-    /// array that the build APPENDS, so the only way it could express a merge was to emit a THIRD finding, which
-    /// was then unioned with the two originals. A reduce that can only ADD is not a reduce. The merge map is the
-    /// missing channel: an optional <c>merges: [{ ids: [...], keep: ... }]</c> naming the build-local ids (W1..Wn)
-    /// printed in the findings digest. When this is TRUE the build APPLIES that map (see
-    /// <see cref="Analysis.SynthesisMergeMap"/>).
-    ///
-    /// WHAT "FALSE" ACTUALLY MEANS — READ THIS BEFORE RELYING ON IT (be-c06 / P1-4). This doc used to say the OFF
-    /// build was "byte-identical to the pre-b8 behavior". IT IS NOT, and the difference matters:
-    ///   • APPLIED: nothing. No finding is deleted, no anchor unioned, no severity lifted. The switch gates the only
-    ///     MUTATION — the only irreversible harm the feature can do — and that guarantee is exact.
-    ///   • MEASURED: the map is still parsed, validated against the digest, resolved and LOGGED, naming the groups a
-    ///     flipped build would have merged. That log is the artefact this rollout exists to produce.
-    ///   • NOT REVERTED: THE PROMPT. b8 changed the model's INPUT unconditionally — the digest's W# id column, the
-    ///     rationale cap (140 → 260), and the merge contract in both synthesis prompts, including "do NOT write a new
-    ///     finding to describe a merge". So with the switch OFF the model answers a DIFFERENT prompt from the pre-b8
-    ///     one and its OWN findings may differ. OFF is a THIRD behavior, not the old one. To get the pre-b8 build,
-    ///     revert b8; this flag will not do it. (The prompt is ungated ON PURPOSE: gating it would leave the OFF
-    ///     state with nothing to measure, and would make the measurement it does take worthless, because the ON build
-    ///     would then run a prompt the OFF build never exercised. Full argument on SynthesisMergeMap.)
-    ///
-    /// WHY IT SHIPS OFF (user decision, 2026-07-13). This is the first mechanism in the review that lets the MODEL
-    /// decide two findings are one, i.e. that lets a model judgement DELETE a paid-for finding. Every earlier
-    /// collapse pass is deterministic and bounded by a measured similarity threshold; this one is not bounded by
-    /// anything but the model. And the live gate MEASURED the harm: gemma4:12b falsely merged a tone finding with an
-    /// unrelated character finding (both merely mentioned "Daniel"), which were the book's ONLY TWO character
-    /// findings, so the character dimension VANISHED from the score panel. So it ships in MEASURE mode: the coverage
-    /// log states, every build, exactly what the model proposed and what would have been merged. Flip it on only
-    /// against a model whose log has been read and is clean, mirroring the dynamic-term-repair rollout.
-    ///
-    /// TURNING IT OFF IS ALWAYS SAFE, IN THIS PRECISE SENSE: it removes the only mutation, and the passes that follow
-    /// (the near-duplicate collapser) are untouched by it. It does NOT restore the pre-b8 prompt — see above.
-    /// </summary>
+    /// Kill-switch for the synthesis merge map; binds <c>Ai:BookReview:SynthesisMergeMap</c>. DEFAULT OFF.
+    /// The synthesis reduce may return <c>merges: [{ ids: [...], keep: ... }]</c> naming the digest's build-local
+    /// ids (W1..Wn); when TRUE the build applies it (<see cref="Analysis.SynthesisMergeMap"/>) and deletes the
+    /// absorbed findings. FALSE applies nothing, but the map is still parsed, validated, resolved and LOGGED, and
+    /// the prompt's merge contract is ungated on purpose (gating it would leave nothing to measure), so OFF is not
+    /// the build from before the map existed. Turning it off is always safe; it does not restore the old prompt.
+    /// It ships OFF because it lets a model judgement delete a finding, and the live gate saw the local model merge
+    /// two unrelated findings and erase a whole dimension from the score panel. Flip it on only against a model
+    /// whose measure-mode log has been read and is clean.
     public bool SynthesisMergeMap { get; set; } = false;
 }
 
@@ -362,37 +292,20 @@ public class FeatureModelOptions
 }
 
 /// <summary>
-/// Repair-layer operating mode (dynamic-term-repair-design plan, d4). Selects WHICH repair stage(s) run at
-/// <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/> and the BookReview engine hook
-/// (<see cref="Analysis.BookReviewService"/>), layered UNDER the existing <see cref="AnalysisRepairOptions.Enabled"/>
-/// / <see cref="AnalysisRepairOptions.PerType"/> gate — both of those still apply FIRST; <see cref="Mode"/> only
-/// decides what runs once a type/book has cleared that gate:
-///   • <see cref="Off"/> — an ADDITIONAL strict no-op on top of <see cref="AnalysisRepairOptions.Enabled"/>:
-///     neither the deterministic glossary nor the dynamic detect-and-repair stage runs.
-///   • <see cref="Glossary"/> — the ROLLBACK / kill-switch for the dynamic stage (it was the shipped default
-///     until 2026-07-11, and is now superseded by <see cref="GlossaryThenDynamic"/>). Only the closed, deterministic
-///     English&lt;-&gt;Hebrew glossary (<see cref="Analysis.GlossaryRepairPass"/>) runs; the dynamic span-scoped
-///     stage (<see cref="Analysis.DynamicTermRepairService"/>) never runs. Selecting this mode reproduces the
-///     EXACT pre-d4 glossary-only sequence, so it is the one-knob way to turn the dynamic stage off without
-///     also disabling the glossary guard (<see cref="AnalysisRepairOptions.Enabled"/>=false does both).
-///   • <see cref="Dynamic"/> — the glossary Stage-1 substitution is SKIPPED entirely; the span-scoped
-///     detect-classify-repair pass (d1-d3) runs instead, directly over the original (un-glossaried) prose.
-///   • <see cref="GlossaryThenDynamic"/> — the SHIPPED DEFAULT (appsettings.json + appsettings.Production.json).
-///     The glossary fast-path cache runs FIRST (cheap, deterministic, catches the closed ~35-term vocabulary at
-///     zero model cost), THEN the dynamic pass runs over whatever residual foreign text the glossary left; the two
-///     stages compose rather than compete.
-///
-/// PROVENANCE of the ON default: first shipped 2026-07-11 on the e4 gate, reverted to <see cref="Glossary"/> on
-/// 2026-07-12 as a safety measure once review found that gate had measured a HAND-BUILT entity set (so the harvest
-/// logic and the bookId threading that actually ship were never on the measured path), and RE-FLIPPED the same day
-/// after be-c08 re-measured both gates through the REAL <see cref="Analysis.IBookEntityProvider"/> path on the
-/// shipped LOCAL tier: out-of-glossary cleaning 100% (unchanged by an adversarial per-book entity set),
-/// legitimate-term preservation 100% with 0 false positives, over-rewrite 0, and 0 legitimate values reaching the
-/// model. See docs/ANALYSIS_OUTPUT_REPAIR.md section 18.
-///
-/// NOTE the CLASS default on <see cref="AnalysisRepairOptions.Mode"/> deliberately stays <see cref="Glossary"/>:
-/// that is the safe posture for programmatic/test construction and is NOT a contradiction of the shipped value.
-/// AnalysisRepairConfigParityTests binds the real appsettings.json to prove which stages actually ship.
+/// Which repair stage(s) run at <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/> and the
+/// BookReview engine hook (<see cref="Analysis.BookReviewService"/>), once a type has cleared the
+/// <see cref="AnalysisRepairOptions.Enabled"/> / <see cref="AnalysisRepairOptions.PerType"/> gate, which applies first.
+///   • <see cref="Off"/>: neither the glossary nor the dynamic stage runs.
+///   • <see cref="Glossary"/>: only the deterministic English&lt;-&gt;Hebrew glossary
+///     (<see cref="Analysis.GlossaryRepairPass"/>). The kill-switch for the dynamic stage that keeps the glossary
+///     guard (<see cref="AnalysisRepairOptions.Enabled"/>=false turns off both).
+///   • <see cref="Dynamic"/>: the glossary is skipped; the span-scoped detect-classify-repair pass
+///     (<see cref="Analysis.DynamicTermRepairService"/>) runs over the original prose.
+///   • <see cref="GlossaryThenDynamic"/>: the SHIPPED DEFAULT (both appsettings files). The glossary runs first at
+///     zero model cost, then the dynamic pass over whatever foreign text it left.
+/// Why the dynamic stage ships on: docs/ANALYSIS_OUTPUT_REPAIR.md section 18. The class default on
+/// <see cref="AnalysisRepairOptions.Mode"/> stays <see cref="Glossary"/> on purpose, the safe posture for
+/// programmatic and test construction; AnalysisRepairConfigParityTests binds the real appsettings.json.
 /// </summary>
 public enum AnalysisRepairMode
 {
@@ -403,25 +316,12 @@ public enum AnalysisRepairMode
 }
 
 /// <summary>
-/// The SINGLE source of truth for "which repair stage(s) does this <see cref="AnalysisRepairMode"/> select?"
-/// (be-c06). Every stage gate in the codebase MUST call these — do NOT re-write the predicate longhand.
-///
-/// WHY THIS EXISTS: the two predicates below were previously spelled out at FOUR independent call sites (the
-/// glossary + dynamic stages in <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/> and the
-/// glossary + dynamic hooks in <see cref="Analysis.BookReviewService"/>). Four copies of a predicate that MUST
-/// agree is a replicated gate: add a fifth mode, or change one mode's semantics, and a copy silently diverges
-/// while every site still looks locally correct. Centralising them means a mode change is a ONE-line edit here
-/// and every seam moves together.
-///
-/// SEMANTICS (mirrors the <see cref="AnalysisRepairMode"/> xmldoc):
-///   • <see cref="AnalysisRepairMode.Off"/> → runs NEITHER stage (both predicates false).
-///   • <see cref="AnalysisRepairMode.Glossary"/> → glossary only.
-///   • <see cref="AnalysisRepairMode.Dynamic"/> → dynamic only (the glossary substitution is skipped entirely).
-///   • <see cref="AnalysisRepairMode.GlossaryThenDynamic"/> → BOTH, glossary first (the two compose).
-///
-/// NOTE: these predicates answer ONLY the stage-selection question. They are layered UNDER
-/// <see cref="AnalysisRepairOptions.Enabled"/> / <see cref="AnalysisRepairOptions.PerType"/>, which every call
-/// site must still check FIRST — a true here never overrides a disabled layer or an excluded analysis type.
+/// The single source of truth for "which repair stage(s) does this <see cref="AnalysisRepairMode"/> select?".
+/// Every stage gate (<see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>, the hooks in
+/// <see cref="Analysis.BookReviewService"/>) MUST call these: a predicate re-written longhand at one site
+/// silently diverges when a mode is added or changed. They answer only stage selection: every call site checks
+/// <see cref="AnalysisRepairOptions.Enabled"/> / <see cref="AnalysisRepairOptions.PerType"/> first, and a true
+/// here never overrides a disabled layer or an excluded analysis type.
 /// </summary>
 public static class AnalysisRepairModeExtensions
 {
@@ -439,20 +339,18 @@ public static class AnalysisRepairModeExtensions
     /// True when <paramref name="mode"/> selects the span-scoped DYNAMIC detect-and-repair stage
     /// (<see cref="Analysis.DynamicTermRepairService"/>). True for <see cref="AnalysisRepairMode.Dynamic"/> and
     /// <see cref="AnalysisRepairMode.GlossaryThenDynamic"/>; false for <see cref="AnalysisRepairMode.Off"/>
-    /// (which runs neither stage) and <see cref="AnalysisRepairMode.Glossary"/> (the rollback/kill-switch that
-    /// reproduces the pre-d4 glossary-only sequence).
+    /// (which runs neither stage) and <see cref="AnalysisRepairMode.Glossary"/> (the kill-switch for the
+    /// dynamic stage).
     /// </summary>
     public static bool RunsDynamic(this AnalysisRepairMode mode) =>
         mode is AnalysisRepairMode.Dynamic or AnalysisRepairMode.GlossaryThenDynamic;
 }
 
 /// <summary>
-/// WHY a type's repair-layer gate is open or closed (h1-observable-gate-skip). Every gate call site
-/// previously collapsed all three "closed" reasons into the SAME silent early-return/false, so a type that
-/// was skipped left no trace of WHICH reason closed it — and the three have different fixes: a null block
-/// means no "Ai:AnalysisRepair" section is bound at all; <see cref="Disabled"/> means the section is bound
-/// but its master switch is off; <see cref="PerTypeExcluded"/> means the layer is on but this specific type
-/// is absent from (or mapped to false in) a non-empty <see cref="AnalysisRepairOptions.PerType"/> allowlist.
+/// WHY a type's repair-layer gate is open or closed. The three closed reasons have different fixes: a null
+/// block means no "Ai:AnalysisRepair" section is bound at all; <see cref="Disabled"/> means the section is bound
+/// but its master switch is off; <see cref="PerTypeExcluded"/> means the layer is on but this type is absent
+/// from (or mapped to false in) a non-empty <see cref="AnalysisRepairOptions.PerType"/> allowlist.
 /// </summary>
 public enum AnalysisRepairGateReason
 {
@@ -472,34 +370,21 @@ public enum AnalysisRepairGateReason
 }
 
 /// <summary>
-/// The SINGLE source of truth for "is the repair layer's Enabled/PerType gate open for TYPE, and if not,
-/// why?" (h1-observable-gate-skip). Before this, the identical null/Enabled/PerType check was spelled out
-/// longhand at FOUR independent call sites — <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>,
-/// <c>Analysis.BookIntelligenceService.RepairStructuredProfileJsonAsync</c>, and BOTH the glossary
-/// (<c>Analysis.BookReviewService.ApplyGlossaryToFindings</c>) and dynamic (inline <c>dynamicGateOpen</c>)
-/// hooks in <c>Analysis.BookReviewService</c> — each with its OWN private <c>PerTypeAllows</c> copy. Four
-/// copies of a predicate that must agree is exactly the be-c06 replicated-gate trap (see
-/// <see cref="AnalysisRepairModeExtensions"/> above): centralising it here means a gate call site can log
-/// WHY it closed without re-deriving the reason, and a fifth divergent copy cannot be written.
-///
-/// NOTE: this predicate answers ONLY the Enabled/PerType question. It is layered ABOVE
-/// <see cref="AnalysisRepairMode"/> stage selection (<see cref="AnalysisRepairModeExtensions"/>), which
-/// every call site must still consult separately — an <see cref="AnalysisRepairGateReason.Allowed"/> verdict
-/// here never overrides Mode=Off/Glossary/Dynamic skipping a particular stage.
+/// The single source of truth for "is the repair layer's Enabled/PerType gate open for this type, and if not,
+/// why?". Every gate call site (the RunAsync seam, the book-profile repair and both BookReview hooks) calls
+/// <see cref="Evaluate"/> rather than spelling the check out, so the sites cannot diverge and each can log why
+/// it closed. It answers only the Enabled/PerType question: every call site still consults
+/// <see cref="AnalysisRepairModeExtensions"/> separately, and <see cref="AnalysisRepairGateReason.Allowed"/>
+/// never overrides a Mode that skips a stage.
 /// </summary>
 public static class AnalysisRepairGate
 {
     /// <param name="cfg">The bound "Ai:AnalysisRepair" block, or null if absent.</param>
-    /// <param name="typeKey">The <see cref="Contracts.AnalysisType"/> name (e.g. "Summarization"), or the
-    /// fixed literal "BookReview" for the whole-book review engine hooks, which are not keyed by an
-    /// AnalysisType value on their own seam.</param>
+    /// <param name="typeKey">The <see cref="Contracts.AnalysisType"/> name (e.g. "Summarization", "BookReview").</param>
     /// <returns>
-    /// CONTRACT: a returned <see cref="AnalysisRepairGateReason.Allowed"/> IMPLIES <paramref name="cfg"/>
-    /// is not null. At least one call site - <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>
-    /// - relies on exactly this to dereference <c>cfg!</c> without its own null check after seeing
-    /// <c>Allowed</c>. That means the <c>cfg is null</c> check below MUST stay the FIRST statement in this
-    /// method: reordering it after the Enabled/PerType checks, or adding a fifth reason ahead of it, would
-    /// let a non-null-implying <c>Allowed</c> reach that dereference and NRE.
+    /// <see cref="AnalysisRepairGateReason.Allowed"/> implies <paramref name="cfg"/> is not null:
+    /// <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/> dereferences <c>cfg!</c> on it.
+    /// Keep the <c>cfg is null</c> check the first statement, or that call site throws.
     /// </returns>
     public static AnalysisRepairGateReason Evaluate(AnalysisRepairOptions? cfg, string typeKey)
     {
@@ -514,67 +399,20 @@ public static class AnalysisRepairGate
 }
 
 /// <summary>
-/// Config for the analysis-output repair layer (analysis-output-repair plan, p6-config; extended by the
-/// dynamic-term-repair-design plan, d4), read by
-/// <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>. There are now THREE repair
-/// stages — a DETERMINISTIC glossary substitution (<see cref="Analysis.GlossaryRepairPass"/>), a
-/// value-scoped LLM repair (<see cref="Analysis.AnalysisRepairService"/>), and a span-scoped dynamic
-/// detect-and-repair pass (<see cref="Analysis.DynamicTermRepairService"/>) — and this block governs them
-/// via four knobs:
-///
-///   • <see cref="Enabled"/> = false (or a null block) → FULL no-op: NO stage runs; inputs returned
-///     byte-identical. This is the strict off switch.
-///   • <see cref="Enabled"/> = true, <see cref="GuardOnly"/> = true → the value-scoped LLM repair stays
-///     OFF; only the Mode-selected term-repair stage(s) run. GuardOnly=true is the SHIPPED DEFAULT
-///     (appsettings "Ai:AnalysisRepair") per the p3-gate GUARD-ONLY decision: the glossary is deterministic
-///     + fail-safe + validated, while the LLM pass showed an over-rewrite tendency on mixed leak+prose
-///     fields, so it stays opt-in.
-///   • <see cref="Enabled"/> = true, <see cref="GuardOnly"/> = false → glossary + value-scoped LLM repair
-///     (guard-gated + fail-safe inside the service; a clean field still makes ZERO model calls).
-///   • <see cref="PerType"/> → gates repair per analysis-type name (see below).
-///   • <see cref="Mode"/> → (d4) selects WHICH of the glossary / dynamic stages run, layered under the
-///     three knobs above; see <see cref="AnalysisRepairMode"/>. The shipped default
-///     (<see cref="AnalysisRepairMode.GlossaryThenDynamic"/>) runs the glossary fast-path THEN the dynamic
-///     span-scoped stage; Mode=Glossary (or Off) is the rollback that reproduces the pre-d4 behaviour.
-///
-/// The class-level defaults are the SAFE posture (Enabled=false = off; if turned on, GuardOnly=true so
-/// the LLM stays off unless explicitly opted into; and <see cref="Mode"/> = <see cref="AnalysisRepairMode.Glossary"/>
-/// so a hand-constructed options object never silently starts calling the repair model). Production reads the
-/// explicit appsettings block, whose Mode is <see cref="AnalysisRepairMode.GlossaryThenDynamic"/>, so these
-/// class defaults only apply to programmatic/test construction and the DIFFERENCE IS DELIBERATE, not a drift
-/// to be "fixed" (AnalysisRepairConfigParityTests binds the real appsettings.json and asserts the bound Mode
-/// drives the stage selection, which is what covers the value that actually ships). KEEP IN SYNC with the
-/// appsettings "Ai:AnalysisRepair" block.
-///
-/// PER-ENVIRONMENT POLICY: this block is one value per ASP.NET Core environment (base appsettings.json +
-/// an optional appsettings.{Environment}.json override, e.g. appsettings.Production.json). Each override
-/// encodes the repair POLICY for that environment's model tier — a cloud-capable tier that does not leak
-/// can go no-op (Enabled=false, or GuardOnly=true with an empty PerType), while a small-local tier stays
-/// guard-only glossary-on. See appsettings.Production.json for the current prod value and its KEEP-IN-SYNC
-/// note against "Ai:FeatureModels" (the model actually served).
-///
-/// ONE ENVIRONMENT NOW SERVES TWO TIERS (p3-3) - and the flat block still stands, but for a NARROWER reason
-/// than "cloud was measured". This xmldoc used to say "today each environment serves exactly one tier".
-/// That became FALSE the moment the per-book model tier shipped (<c>Book.AiTier</c>,
-/// model-tier-fast-thinking plan phase 3): a single deployment now routes an opted-in book's
-/// LinguisticAnalysis and Hebrew Proofread to a cloud model while every other book stays local, which is
-/// precisely the multi-tier condition the extension point below was reserved for.
-///
-/// NO CHANGE IS MADE HERE, and the reason is COST, not a cloud leak measurement. Be careful with this: the
-/// cloud-tier leak rate has NEVER been measured (docs/ANALYSIS_OUTPUT_REPAIR.md section 11.1 records it as
-/// DEFERRED, blocked on outbound egress), so nobody may claim the guard is calibrated for the thinking
-/// tier. What IS true is that leaving it ON for a cloud-routed book is harmless: the guard is deterministic
-/// and gates BEFORE any model call, so a clean field costs ZERO model calls, and if the inverse-scaling
-/// premise holds the cloud tier simply produces fewer values for it to act on. The documented target state
-/// for a genuinely non-leaking tier is still the true no-op (<c>Enabled:false</c>) in section 4.1 - it is
-/// just not reachable per-BOOK from a per-ENVIRONMENT block, and flipping the environment-wide value would
-/// disarm the guard for every LOCAL book too. Pinned by <c>AiTierNonTriggeringTests</c>.
-///
-/// EXTENSION POINT (documented here only — NOT implemented; do not add this until it is actually needed):
-/// a per-provider/per-model override ON THIS CLASS (e.g. a Dictionary&lt;string, AnalysisRepairOptions&gt;
-/// keyed by provider/model name, consulted instead of the single flat Enabled/GuardOnly/PerType above).
-/// The multi-tier trigger condition above is now MET, so what still gates it is evidence: build it when a
-/// cloud-tier leak measurement exists AND shows a materially different rate, not before.
+/// The "Ai:AnalysisRepair" block, read by <see cref="Analysis.UnifiedAnalysisService.ApplyAnalysisRepairAsync"/>.
+/// It governs three stages: the deterministic glossary (<see cref="Analysis.GlossaryRepairPass"/>), the
+/// value-scoped LLM repair (<see cref="Analysis.AnalysisRepairService"/>) and the span-scoped dynamic pass
+/// (<see cref="Analysis.DynamicTermRepairService"/>).
+///   • <see cref="Enabled"/> = false, or a null block: no stage runs; inputs return byte-identical.
+///   • <see cref="GuardOnly"/> = true: the LLM repair stays off (it over-rewrites mixed leak+prose fields);
+///     false adds it, guard-gated, so a clean field still makes zero model calls.
+///   • <see cref="PerType"/> gates per analysis type; <see cref="Mode"/> picks the glossary and dynamic stages.
+/// The class defaults are the safe posture for programmatic and test construction and differ from the shipped
+/// appsettings ON PURPOSE: do not "fix" that drift (AnalysisRepairConfigParityTests binds the real files).
+/// One value per environment, though one environment serves both model tiers (<c>Book.AiTier</c>): the guard
+/// stays on for a cloud-routed book because it gates before any model call, and the cloud leak rate is
+/// unmeasured (docs/ANALYSIS_OUTPUT_REPAIR.md section 11.1). Do not add a per-provider/per-model override
+/// until a cloud-tier leak measurement shows a materially different rate. KEEP IN SYNC with the appsettings block.
 /// </summary>
 public class AnalysisRepairOptions
 {
@@ -594,9 +432,9 @@ public class AnalysisRepairOptions
     public string Model { get; set; } = "gemma4:12b";
 
     /// <summary>
-    /// Which repair stage(s) run (dynamic-term-repair-design plan, d4); see <see cref="AnalysisRepairMode"/>
+    /// Which repair stage(s) run; see <see cref="AnalysisRepairMode"/>
     /// for the four-way semantics. The class default is <see cref="AnalysisRepairMode.Glossary"/> (safe,
-    /// glossary-only, for programmatic/test construction), while the SHIPPED appsettings default is now
+    /// glossary-only, for programmatic/test construction), while the SHIPPED appsettings default is
     /// <see cref="AnalysisRepairMode.GlossaryThenDynamic"/> (glossary fast-path THEN the dynamic span-scoped
     /// stage); Mode=Glossary (or Off) is the rollback/kill-switch that disables the dynamic stage. Only consulted once
     /// <see cref="Enabled"/> is true and <see cref="PerType"/> allows the type; <see cref="AnalysisRepairMode.Off"/>
@@ -606,7 +444,7 @@ public class AnalysisRepairOptions
     public AnalysisRepairMode Mode { get; set; } = AnalysisRepairMode.Glossary;
 
     /// <summary>Per-analysis-type gate, keyed by the <see cref="Contracts.AnalysisType"/> name
-    /// ("Summarization", "LiteraryAnalysis", "LinguisticAnalysis", "LineEdit", plus the f5-wire
+    /// ("Summarization", "LiteraryAnalysis", "LinguisticAnalysis", "LineEdit", plus the
     /// book-level structured-Hebrew-prose types "BookOverview", "CharacterAnalysis", "StoryAnalysis",
     /// "QA" and the whole-book "BookReview" engine hook — the repairable types).
     /// A type mapped to false, OR absent when the map is non-empty, is SKIPPED. For the RunAsync/streaming
@@ -615,7 +453,7 @@ public class AnalysisRepairOptions
     /// restriction (every repairable type is allowed). Proofread is never repaired regardless of this map.</summary>
     public Dictionary<string, bool>? PerType { get; set; }
 
-    /// <summary>The default checkpoint window (be-c03). Sized from the MEASURED per-chapter cost in
+    /// <summary>The default checkpoint window. Sized from the MEASURED per-chapter cost in
     /// docs/ANALYSIS_OUTPUT_REPAIR.md section 19: ~18-27 s per chapter, so 10 chapters bounds the work a
     /// single abort can discard to roughly 3-4.5 minutes. It also sits at or above every chapter count in
     /// the deterministic batching suite, so those tests still run as ONE window.</summary>
@@ -623,27 +461,14 @@ public class AnalysisRepairOptions
 
     /// <summary>
     /// How many chapters <c>BookIntelligenceService.SummarizeChaptersCoreAsync</c> summarizes, repairs and
-    /// persists as ONE checkpoint (be-c03). This is a repair-layer knob because the batch exists ONLY to
-    /// amortize the TermRepair model swap: the pass groups chapters so the repair model loads once per
-    /// WINDOW rather than once per leaking chapter.
-    ///
-    /// The window is the LIVENESS bound. Before it existed the pass had a single commit at the very end, so
-    /// an abort, a client disconnect, or a wedged Ollama runner during the summarize phase discarded EVERY
-    /// chapter - and on a real 80-chapter book that is a 24-37 minute pass that could never persist a single
-    /// summary if it kept failing at the same point. With a window of K, at most K chapters' work is ever at
-    /// risk and each completed window is durable.
-    ///
-    /// The GPU cost of a smaller window is close to zero rather than proportional: a window whose chapters
-    /// all come back CLEAN makes no repair call at all and therefore causes no swap (section 19.1), and the
-    /// measured leak rate is ~3% (section 19.4), so the expected swap count is min(windows, leaking
-    /// chapters) either way. Raising this to a value at or above the book's chapter count reproduces the
-    /// original single-commit behaviour exactly. A non-positive value is treated as
-    /// <see cref="DefaultSummaryBatchWindowChapters"/> rather than as "no windowing", mirroring the
-    /// Ollama TimeoutMinutes idiom (ProviderTimeoutResolver, wired in Program.cs) - "unwindowed" is expressible as a large number, whereas a
-    /// stray 0 must not silently restore the defect this setting exists to fix.
-    ///
-    /// KEEP IN SYNC with the appsettings "Ai:AnalysisRepair.SummaryBatchWindowChapters" value in BOTH
-    /// appsettings.json and appsettings.Production.json; AnalysisRepairConfigParityTests guards the mirror.
+    /// persists as ONE checkpoint, so the TermRepair model loads once per window, not once per leaking
+    /// chapter. It is the liveness bound: an abort, a disconnect or a wedged Ollama runner loses at most one
+    /// window; every completed window is durable. A window whose chapters all come back clean makes no repair
+    /// call and so no model swap (docs/ANALYSIS_OUTPUT_REPAIR.md section 19.1). A value at or above the book's
+    /// chapter count gives one single commit; a non-positive value means
+    /// <see cref="DefaultSummaryBatchWindowChapters"/>, never "no windowing", so a stray 0 cannot drop the bound.
+    /// KEEP IN SYNC with "Ai:AnalysisRepair.SummaryBatchWindowChapters" in appsettings.json and
+    /// appsettings.Production.json (AnalysisRepairConfigParityTests).
     /// </summary>
     public int SummaryBatchWindowChapters { get; set; } = DefaultSummaryBatchWindowChapters;
 }

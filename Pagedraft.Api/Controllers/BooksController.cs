@@ -70,12 +70,12 @@ public class BooksController : ControllerBase
         };
         _db.Books.Add(book);
         await _db.SaveChangesAsync(ct);
-        // A book is created empty, so the M1 counts are 0/0 by construction - stated rather than re-queried.
+        // A book is created empty, so the counts are 0/0 by construction - stated rather than re-queried.
         return CreatedAtAction(nameof(GetById), new { bookId = book.Id }, ToDto(book, chapterCount: 0, chaptersWithTextCount: 0));
     }
 
     /// <summary>
-    /// The books list. Since Wave 3 / M1 each row carries <c>chapterCount</c> and
+    /// The books list. Each row carries <c>chapterCount</c> and
     /// <c>chaptersWithTextCount</c> so the stage spine can compute the Import stage HERE, on the one surface
     /// where importing is the next action. Both are projected inside this single query (a correlated count per
     /// row, not a request per book) - the cost of the list does not scale with the size of the manuscripts.
@@ -108,16 +108,11 @@ public class BooksController : ControllerBase
     internal sealed record BookWithCountsRow(Book Book, int ChapterCount, int ChaptersWithTextCount);
 
     /// <summary>
-    /// One book with its chapter list.
-    ///
-    /// <c>exportableChapterCount</c> (w8 / F2) is answered by <see cref="BookExportService"/> itself rather
-    /// than counted here: the stage spine's Export stage and the export endpoints have to agree about whether a
-    /// file can be produced, and they disagreed - the spine read <c>WordCount &gt; 0</c> and rendered `ready`
-    /// on a book whose export answered 409 <c>nothingWritten</c>. See <see cref="BookDetailDto"/> for why the
-    /// count is on THIS payload and not on the books list.
-    ///
-    /// The chapter rows this endpoint already materializes are handed straight to that helper, so the count
-    /// costs one extra query (the scenes) and no second read of the manuscript.
+    /// One book with its chapter list. <c>exportableChapterCount</c> is answered by <see cref="BookExportService"/>
+    /// itself, so the stage spine's Export stage agrees with the export endpoints (a <c>WordCount &gt; 0</c> count
+    /// would read ready on a book whose export answers 409 <c>nothingWritten</c>). <see cref="BookDetailDto"/>
+    /// says why it is on this payload and not the books list. The chapter rows loaded here are handed to it, so
+    /// the count costs one extra query (the scenes) and no second read of the manuscript.
     /// </summary>
     [HttpGet("{bookId:guid}")]
     public async Task<ActionResult<BookDetailDto>> GetById(Guid bookId, CancellationToken ct)
@@ -135,17 +130,13 @@ public class BooksController : ControllerBase
     }
 
     /// <summary>
-    /// GET the book's model tier plus everything needed to describe it honestly (model-tier-fast-thinking
-    /// plan, p3-4): the stored tier, whether the thinking tier is usable on this deployment at all, whether
-    /// the book is currently FALLING BACK (stored "thinking" but running local), and per user-facing task the
-    /// stored/effective tier, where its text is processed, and why "thinking" is unavailable if it is.
-    ///
-    /// The answers still come from <see cref="Services.Ai.LinguisticModelResolver"/>, the same function
-    /// <see cref="Services.Ai.AiRouter"/> resolves through, so "the tier the UI said would run" and "the tier
-    /// that ran" are one computation rather than two that agree today. What CHANGED in tier-ux-rework c2 is
-    /// what survives onto the wire: the resolved (provider, model) is reduced to a local/cloud token inside
-    /// <see cref="Services.Ai.AiTierStatusService"/> and NO field on the response names a provider, a model or
-    /// a version. That is an IP boundary, not a cosmetic one - see <see cref="BookAiTierDto"/>.
+    /// GET the book's model tier and what describes it honestly: the stored tier, whether the thinking tier is
+    /// usable on this deployment, whether the book is falling back (stored "thinking" but running local), and
+    /// per user-facing task the stored and effective tier, where its text is processed and why "thinking" is
+    /// unavailable if it is. The answers come from <see cref="Services.Ai.LinguisticModelResolver"/>, which
+    /// <see cref="Services.Ai.AiRouter"/> also resolves through, so the tier shown and the tier run are one
+    /// computation. <see cref="Services.Ai.AiTierStatusService"/> reduces the provider and model to a local/cloud
+    /// token: no response field names a provider, a model or a version, an IP boundary (<see cref="BookAiTierDto"/>).
     /// </summary>
     [HttpGet("{bookId:guid}/ai-tier")]
     public async Task<ActionResult<BookAiTierDto>> GetAiTier(Guid bookId, CancellationToken ct)
@@ -156,27 +147,15 @@ public class BooksController : ControllerBase
     }
 
     /// <summary>
-    /// PUT a model tier. Opt-in only: choosing "thinking" means this unpublished manuscript's text is sent to
-    /// a third-party provider for the allowlisted tasks.
-    ///
-    /// SCOPE (tier-ux-rework c1). With <c>task</c> set, this writes THAT task's override. With <c>task</c>
-    /// absent it writes the BOOK DEFAULT, which is a seed for tasks that have not been decided and therefore
-    /// leaves existing per-task overrides ALONE - clearing them is <see cref="ClearAiTierTask"/>, an explicit
-    /// verb. The alternative (a default write that wipes overrides) makes an unrelated control silently
-    /// discard a choice the user made deliberately, with no undo.
-    ///
-    /// THREE REJECTIONS, all deliberate:
-    ///   • an unrecognised tier token is a 400, NOT a defensive parse to "fast". <c>AiTierPolicy.Parse</c> is
-    ///     fail-safe for READS (a legacy row must not throw), but silently storing "fast" because a caller
-    ///     typed "thinkng" would make the UI and the database disagree with no signal anywhere.
-    ///   • an unrecognised TASK token is a 400 for the same reason: storing it as the book default because
-    ///     the name did not parse would move a setting the caller never asked to move.
-    ///   • "thinking" when the tier is not usable is a 409 carrying the readiness reason, evaluated PER TASK
-    ///     when a task is named and deployment-wide otherwise. Accepting it would let a book advertise a tier
-    ///     that provably cannot route, which is the exact silent-lie this endpoint exists to close - and per
-    ///     task it is also what refuses "thinking" for a non-allowlisted task and for an English book's
-    ///     Proofread (the p2-4 NO-GO, enforced by the language rung outranking the tier rung). Switching BACK
-    ///     to "fast" is always allowed.
+    /// PUT a model tier. Opt-in only: "thinking" sends this unpublished manuscript's text to a third-party
+    /// provider for the allowlisted tasks. With <c>task</c> set it writes that task's override; without it, the
+    /// book default, which leaves existing per-task overrides alone (clearing one is <see cref="ClearAiTierTask"/>)
+    /// so an unrelated control never discards a deliberate choice.
+    /// Rejections: an unrecognised tier is a 400, never parsed to "fast" (<c>AiTierPolicy.Parse</c> is lenient for
+    /// reads only), or the UI and the database disagree silently; an unrecognised task is a 400, not a write to
+    /// the book default; "thinking" when the tier is not usable is a 409 with the readiness reason, per task when
+    /// one is named, which also refuses a non-allowlisted task and an English book's Proofread (the language
+    /// rung outranks the tier rung). Switching back to "fast" is always allowed.
     /// </summary>
     [HttpPut("{bookId:guid}/ai-tier")]
     public async Task<ActionResult<BookAiTierDto>> UpdateAiTier(
@@ -248,7 +227,7 @@ public class BooksController : ControllerBase
             "tasks leaves this machine.",
             bookId, task?.ToString() ?? "(book default)", AiTierPolicy.ToStoredValue(tier));
 
-        // CancellationToken.None, not ct (be-f03's rule): the tier write is already committed above, and
+        // CancellationToken.None, not ct: the tier write is already committed above, and
         // this read only assembles the response from it. A client abort here would report a failed tier
         // change that in fact persisted, leaving the caller's idea of the tier and the tier that will
         // actually route disagreeing until it re-reads.
@@ -256,7 +235,7 @@ public class BooksController : ControllerBase
     }
 
     /// <summary>
-    /// DELETE one task's tier override, so the task INHERITS the book default again (tier-ux-rework c1).
+    /// DELETE one task's tier override, so the task INHERITS the book default again.
     ///
     /// It exists as its own verb because the PUT deliberately does not clear overrides: "set the default" and
     /// "forget what I chose for this task" are different intents, and collapsing them into one call means the
@@ -290,9 +269,9 @@ public class BooksController : ControllerBase
         }
 
         // The token depends on whether anything COMMITTED. When an override was removed this read runs after
-        // that write and must not be able to fail it (be-f03), so it drops the request token. On the
+        // that write and must not be able to fail it, so it drops the request token. On the
         // idempotent no-op path nothing was written, the read IS the whole request, and the caller's token
-        // still governs its own observation - the be-c03 distinction between bounding a wait and bounding
+        // still governs its own observation - the distinction between bounding a wait and bounding
         // committed work.
         return Ok(await BuildAiTierDtoAsync(book, cleared ? CancellationToken.None : ct));
     }
@@ -303,7 +282,7 @@ public class BooksController : ControllerBase
     /// UI showed" and "the tier that ran" are one computation. That is the same structural argument as
     /// <see cref="AiTierStatusService"/> resolving routes through <see cref="LinguisticModelResolver"/>.
     ///
-    /// WHAT THE RESOLVER ANSWERS IS THE STORAGE QUESTION (be-c01) - the override, else the book default - and
+    /// WHAT THE RESOLVER ANSWERS IS THE STORAGE QUESTION - the override, else the book default - and
     /// it knows nothing about task eligibility or the language rung. Turning that into the tier that will
     /// actually route is <see cref="AiTierStatusService.DescribeTask"/>'s job, which is why every per-task
     /// value on the wire comes back out of that call rather than out of this dictionary.
@@ -332,11 +311,11 @@ public class BooksController : ControllerBase
             // always a clean token and a client never has to own a second copy of that parse. An absent row
             // stays null, which is the "inherits the default" state and is NOT the same as "fast".
             AiTier? stored = storedByTask.TryGetValue(key, out var raw) ? AiTierPolicy.Parse(raw) : null;
-            // The per-task read model arrives already DE-IDENTIFIED (tier-ux-rework c2, total since be-c03):
+            // The per-task read model arrives already DE-IDENTIFIED:
             // the service resolves the real route and hands back only judgements about it, so this method
             // never holds a provider, a model or a topology token it could project onto the wire.
             //
-            // It also arrives CLAMPED (be-c01): what goes in is the resolver's storage answer, what comes back
+            // It also arrives CLAMPED: what goes in is the resolver's storage answer, what comes back
             // on EffectiveTier is the tier that will actually route. The stored override goes in beside it
             // because the service needs it to tell an ignored per-task opt-in apart from a book default that
             // never applied to this task - see AiTierTaskStatus.FallbackActive.
@@ -381,24 +360,11 @@ public class BooksController : ControllerBase
 
     /// <summary>
     /// Rebuild the book profile: re-summarize stale chapters, then rebuild the profile from them.
-    ///
-    /// THE REQUEST TOKEN GOVERNS THE WAIT, NEVER THE WORK (be-c03, review finding 6). This endpoint used
-    /// to await <see cref="BookIntelligenceService.RefreshProfileAsync"/> inline with <paramref name="ct"/>,
-    /// so an ordinary client teardown - closing the dashboard panel, entering focus mode, switching the
-    /// assistant to Edit help, reloading mid-build - did not merely stop OBSERVING a whole-book build that
-    /// costs minutes, it CANCELED it, and the book profile was silently never built while the row read
-    /// ready. The build now runs on its own DI scope under the SERVER's lifetime token, and
-    /// <c>WaitAsync(ct)</c> bounds only how long this request waits for it: an abandoned request returns,
-    /// the build commits.
-    ///
-    /// CONCURRENT CALLERS ARE DEDUPLICATED SERVER-SIDE (review finding 24). Two reattached tabs, or the
-    /// import-handoff card racing the dashboard's status row, join ONE build - see
-    /// <see cref="BookProfileBuildCoordinator"/> for why running it twice is not merely wasteful.
-    ///
-    /// NOT A TRACKED JOB. Unlike the briefs / review / style-baseline builds this returns no jobId and has
-    /// no progress route, so the response shape is unchanged (<see cref="BookProfileDto"/>) and the client
-    /// has nothing to reattach to. That was a costed decision, recorded in the be-c03 investigation
-    /// findings; do not read the absence as an oversight.
+    /// The request token governs the wait, never the work: the build runs on its own DI scope under the
+    /// server's lifetime token and <c>WaitAsync(ct)</c> bounds only this request's wait, so a client teardown
+    /// (closing the panel, reloading mid-build) returns while the build still commits. Concurrent callers join
+    /// one build (<see cref="BookProfileBuildCoordinator"/>). Deliberately not a tracked job: no jobId and no
+    /// progress route, so the response stays <see cref="BookProfileDto"/>.
     /// </summary>
     [HttpPost("{bookId:guid}/profile/refresh")]
     public async Task<ActionResult<BookProfileDto>> RefreshProfile(Guid bookId, [FromBody] RefreshProfileRequest req, CancellationToken ct)
@@ -406,7 +372,7 @@ public class BooksController : ControllerBase
         if (await _db.Books.FindAsync(new object[] { bookId }, ct) == null) return NotFound();
         // The RAW request value is what reaches the build, unchanged: the persistence layer normalizes for
         // itself (SummarizeChaptersCoreAsync) and the prompts see the caller's value. Normalizing here
-        // would quietly change what the model is asked for, which be-c03 is not allowed to do.
+        // would quietly change what the model is asked for.
         var language = req.Language ?? "he";
 
         var shutdownToken = _appLifetime.ApplicationStopping;
@@ -431,7 +397,7 @@ public class BooksController : ControllerBase
         // return committed state, read the same way.
         //
         // Uses CancellationToken.None, not ct - the SAME rule as the post-commit counts re-query in
-        // <see cref="Update"/> (be-f03). ct bounds the WAIT above, which the caller is entitled to abandon;
+        // <see cref="Update"/>. ct bounds the WAIT above, which the caller is entitled to abandon;
         // it must not bound this read, which only runs once the build has already COMMITTED. A client abort
         // landing in that window would fail a response whose work succeeded, and the caller would be told
         // its profile was never built while the row sits in the database.
@@ -755,20 +721,14 @@ public class BooksController : ControllerBase
         return Ok(dto);
     }
 
-    // ─── Whole-book review (wb2-c03) ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Start a consented whole-book developmental review build. MIRRORS BuildBookSummary's async-job
-    /// background-execution + AnalysisProgressTracker pattern so the FE reuses analysis-progress.service.
-    /// Returns a jobId pollable via GET review/progress/{jobId}.
-    ///
-    /// IDEMPOTENT: when the review is already fresh (built under the active model, not stale vs briefs) the
-    /// build runs synchronously as a no-op and returns ready with no jobId.
-    ///
-    /// BRIEFS-MISSING GUARD: the review reads the structured chapter briefs (the book summary). When the book
-    /// has no usable briefs yet, NO model calls are spent and the response carries BriefsMissing=true plus a
-    /// guidance message ("build the book summary first") so the FE can route the user there. Surfaced as a
-    /// 200 (not an error) carrying the structured flag the FE localizes.
+    /// Start a consented whole-book developmental review build, a background job on the same
+    /// AnalysisProgressTracker pattern as BuildBookSummary so the FE reuses analysis-progress.service; returns
+    /// a jobId pollable via GET review/progress/{jobId}. Already fresh (built under the active model, not stale
+    /// against the briefs): a synchronous no-op that returns ready with no jobId. No usable structured briefs
+    /// yet: no model call, and a 200 (not an error) with BriefsMissing=true and the guidance "build the book
+    /// summary first", which the FE localizes.
     /// </summary>
     [HttpPost("{bookId:guid}/review")]
     public async Task<ActionResult<StartBookReviewBuildResponse>> BuildBookReview(
@@ -897,7 +857,7 @@ public class BooksController : ControllerBase
         if (snapshot.Scope != AnalysisScope.Book || snapshot.AnalysisType != Services.Ai.Contracts.AnalysisType.BookReview)
             return NotFound();
 
-        // wb4-c06: carry the transient review build-shape the BookReview build stamps at its terminal, so the FE
+        // Carry the transient review build-shape the BookReview build stamps at its terminal, so the FE
         // can render the "N windows[, continuity pass]" detail + the "N windows failed" partial warning right
         // after a build (the persisted status probe reports these as 0/false, so this LIVE poll is their channel).
         var dto = new AnalysisProgressDto(
@@ -1004,7 +964,7 @@ public class BooksController : ControllerBase
         s.FailedWindows,
         s.ActiveBuildJobId,
         s.IsReady,
-        // Wave 3 / M3: working-through progress without downloading the ledger.
+        // Working-through progress without downloading the ledger.
         s.OpenFindingCount,
         s.ResolvedFindingCount);
 
@@ -1080,7 +1040,6 @@ public class BooksController : ControllerBase
         return Ok(AnalysisController.ToDto(result));
     }
 
-    // ─── Chapter summary view + edit (wb3-c04) ────────────────────────────────────────────────────
 
     /// <summary>
     /// GET one chapter's cached summary: the flat (user-authoritative, editable) <c>summaryText</c> plus a
@@ -1152,7 +1111,7 @@ public class BooksController : ControllerBase
         }
         else
         {
-            // be-c02 (language-flip guard): the row's Language is the SINGLE identity for BOTH surfaces. The
+            // Language-flip guard: the row's Language is the SINGLE identity for BOTH surfaces. The
             // incoming flat text IS in `lang` (the user just wrote it), so it is never stale; but if this PUT
             // flips the row's Language, the EXISTING structured brief (StructuredJson, built under the OLD
             // language) would masquerade as the new locale's brief once Language flips. Mirror the load path
@@ -1179,7 +1138,7 @@ public class BooksController : ControllerBase
         await _db.SaveChangesAsync(ct);
 
         // Re-read AsNoTracking so the DTO reflects any SaveChanges-override stamps (CreatedAt on Add).
-        // CancellationToken.None, not ct (be-f03's rule): the author's summary edit is already committed, so
+        // CancellationToken.None, not ct: the author's summary edit is already committed, so
         // a client abort in this window must not report a failed save for text that is in the database. The
         // clobber guard makes that worse than cosmetic - the edit counts as the user's from now on.
         var saved = await _db.ChunkSummaries.AsNoTracking()
@@ -1250,7 +1209,7 @@ public class BooksController : ControllerBase
                 StructuredBuiltAt: null,
                 StructuredBrief: null);
 
-        // READ-only enrichment (wb3-c04 fallback): expose the PARSED structured-brief facts so the FE can
+        // READ-only enrichment: expose the PARSED structured-brief facts so the FE can
         // render a human-readable digest when the flat summary is empty. Defensive parse via the single
         // source of truth (StructuredChunkSummaryParser): null/blank/unparseable StructuredJson -> null, so a
         // malformed brief never throws and is simply omitted. HasStructuredBrief stays the cheap presence
@@ -1269,28 +1228,17 @@ public class BooksController : ControllerBase
             StructuredBrief: StructuredChunkSummaryParser.Parse(row.StructuredJson));
     }
 
-    // ─── Active chapter analysis jobs (rf-b01) ────────────────────────────────────────────────────
 
     /// <summary>
-    /// GET all non-terminal (Pending or Running), non-expired in-flight chapter analysis jobs for a
-    /// book. Allows a refreshed web client to rediscover an async Proofread or LineEdit job and
-    /// reattach to its progress without losing the jobId on a browser refresh.
-    ///
-    /// READ-ONLY: no side effects, no DB queries. Reads the existing singleton
-    /// <see cref="AnalysisProgressTracker"/> (in-memory, 30-min TTL). Returns an empty list when no
-    /// active jobs exist. Semantics: survives a BROWSER refresh (server process stays up) but NOT an
-    /// API restart — identical to how the book-level builds (style-baseline, summary, review) already
-    /// behave with their <c>activeBuildJobId</c> fields.
-    ///
-    /// Covers Proofread and LineEdit chapter/scene jobs only (started via POST .../analysis-jobs).
-    /// Book-level jobs (style-baseline, summary, review) are surfaced on their own status endpoints.
+    /// GET the non-terminal (Pending or Running), non-expired Proofread and LineEdit chapter/scene jobs of a
+    /// book (started via POST .../analysis-jobs), so a refreshed client can reattach to a job's progress.
+    /// Read-only, no DB query: the in-memory <see cref="AnalysisProgressTracker"/> (30-min TTL), so it survives a
+    /// browser refresh but not an API restart, like the book-level builds' <c>activeBuildJobId</c>. An empty
+    /// list means no active job. Book-level jobs are on their own status endpoints.
     /// </summary>
-    // SECURITY DEBT (be-c01): this action performs NO ownership check on {bookId}. Any caller who knows
-    // (or guesses) a bookId gets back that book's reattachable jobIds, chapter/scene GUIDs, and free-text
-    // progress messages. This is acceptable under the current SINGLE-USER posture (one operator, no auth,
-    // local/trusted deployment). When the multi-user production service + authentication land, this MUST
-    // be scoped to the caller's own books (verify the authenticated user owns {bookId} before returning).
-    // Out of scope for this change — do NOT add auth here.
+    // SECURITY DEBT: no ownership check on {bookId}; whoever knows a bookId gets its jobIds, chapter/scene ids
+    // and progress messages. Acceptable only under the single-user, no-auth posture: once authentication
+    // lands, verify the caller owns {bookId} before returning.
     [HttpGet("{bookId:guid}/active-analysis-jobs")]
     public ActionResult<List<AnalysisJobSummaryDto>> GetActiveAnalysisJobs(Guid bookId)
     {
@@ -1318,7 +1266,7 @@ public class BooksController : ControllerBase
         book.Language = req.Language ?? book.Language;
         await _db.SaveChangesAsync(ct);
 
-        // The M1 counts are part of the BookDto contract, so the update response has to carry the REAL ones -
+        // The chapter counts are part of the BookDto contract, so the update response has to carry the REAL ones -
         // a renamed book that came back reporting 0 chapters would be a typed lie about that contract, even
         // though no current client caller re-renders from this response today. Symmetric with GetAll: one SQL
         // query aggregating both counts server-side via the same WithCounts projection (ChapterCount and
@@ -1373,7 +1321,7 @@ public class BooksController : ControllerBase
         if (bookFindings.Count > 0)
             _db.BookFindings.RemoveRange(bookFindings);
 
-        // Explicitly remove persisted BookReviewCoverages (data-c01) to satisfy the Restrict FK on BookId.
+        // Explicitly remove persisted BookReviewCoverages to satisfy the Restrict FK on BookId.
         var reviewCoverages = await _db.BookReviewCoverages.Where(c => c.BookId == bookId).ToListAsync(ct);
         if (reviewCoverages.Count > 0)
             _db.BookReviewCoverages.RemoveRange(reviewCoverages);
@@ -1383,38 +1331,19 @@ public class BooksController : ControllerBase
         if (documentVersions.Count > 0)
             _db.DocumentVersions.RemoveRange(documentVersions);
 
-        // Show C1's conversations and their turns, and with them Show C2's tombstone. Both FKs cascade
-        // (Conversation.BookId and ConversationMessage.ConversationId - AppDbContext :329 / :347, and the
-        // AddShowConversationHistory migration's own ON DELETE CASCADE on both), so these rows would go
-        // even if this block did not exist. They are enumerated anyway for the reason every other table
-        // above is, plus one that is theirs alone: the FEEDBACK rows pointing at these turns have to be
-        // STAMPED before their target disappears, and a database cascade offers no server-side step to
-        // stamp from. Deleting a book is the second arrival path of "a target that disappears is
-        // tombstoned"; ConversationsController.Delete is the first.
-        //
-        // Only KEYS are read, never the message rows themselves. ConversationMessage.Text is the full
-        // untruncated turn and GroundingJson is a whole grounding snapshot, both nvarchar(max), so
-        // materialising a busy book's chat history just to delete it would be paid in memory for nothing:
-        // the stamp needs ids, and EF deletes by key. The FOREIGN key is projected alongside the primary
-        // one on purpose - it is what tells EF's save pipeline that a turn depends on its conversation and
-        // a conversation on its book, so the three DELETEs are ordered child-first. Without it the message
-        // DELETE could be emitted after the conversation's, by which time SQL Server's own ON DELETE
-        // CASCADE has already removed the row and the statement would affect zero rows, which EF reports as
-        // a concurrency failure. A keyed stub carrying its FK is, to the save pipeline, indistinguishable
-        // from a loaded row - which is the same ordering ConversationsController.Delete already depends on
-        // one level down, where it removes a conversation and its turns in a single save.
+        // Conversations and their turns cascade from the book in the database, but are removed here so the
+        // feedback rows pointing at those turns are tombstoned before their target disappears; a cascade has no
+        // step to stamp from. ConversationsController.Delete is the other path that tombstones.
+        // Only keys are read: Text and GroundingJson are nvarchar(max), and the stamp needs only ids. Each stub
+        // carries its foreign key so EF orders the DELETEs child-first; without it the cascade can remove a row
+        // first and EF reports the zero-row DELETE as a concurrency failure.
         var conversationIds = await _db.Conversations
             .Where(c => c.BookId == bookId)
             .Select(c => c.Id)
             .ToListAsync(ct);
 
-        // COUNTED HERE, REPORTED AFTER THE SAVE. The log at the bottom of this method asserts a DURABLE
-        // outcome - that feedback rows "were KEPT and tombstoned" - and that sentence is only true once
-        // SaveChangesAsync has committed it. Emitted inside the block below it would stay in the record
-        // even when the save meant to make it true rolled back, which is the same class of lie as a
-        // fail-safe that swallows its fault: the log becomes evidence for something that did not happen.
-        // ConversationsController.Delete has always reported this event after its own save; these three
-        // counters are what let the second path follow the same rule instead of nearly matching it.
+        // Counted here, logged after the save: the log claims the feedback rows "were KEPT and tombstoned",
+        // which is true only once SaveChangesAsync commits, so a rolled-back delete must leave no such line.
         var tombstonedFeedback = 0;
         var deletedConversations = 0;
         var deletedTurns = 0;
@@ -1517,10 +1446,10 @@ public class BooksController : ControllerBase
         s.ChaptersToBuild,
         s.EstimatedSeconds,
         s.EstimatedUsd,
-        // Wave 3 / w1: the third not-ready reason, computed all along and previously dropped on the floor.
+        // The third not-ready reason.
         s.SummaryCoversBuiltChapters);
 
-    // Normalized on the way out (p3-4): the stored column is a nullable free string so a legacy or
+    // Normalized on the way out: the stored column is a nullable free string so a legacy or
     // hand-edited row degrades to the local tier instead of throwing, but the wire value is always exactly
     // "fast" or "thinking". Doing the defensive parse HERE means no client has to own a second copy of it.
     private static BookDto ToDto(Book b, int chapterCount, int chaptersWithTextCount) => new(

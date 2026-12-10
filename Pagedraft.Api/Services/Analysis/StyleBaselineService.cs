@@ -51,7 +51,7 @@ public sealed class BookStyleBaselineStatus
 
     /// <summary>
     /// The jobId of an in-progress build for (BookId, Language), or null when none is running. Lets the FE
-    /// reattach to a build started in another tab/session after a reload (DEF-2).
+    /// reattach to a build started in another tab/session after a reload.
     /// </summary>
     public Guid? ActiveBuildJobId { get; init; }
 
@@ -63,8 +63,6 @@ public sealed class BookStyleBaselineStatus
     /// correctly reports NOT ready, because a rebuild is still required to restamp the average.
     /// </summary>
     public bool IsReady => StaleCount == 0 && HasBaseline && !BuiltWithDifferentModel;
-
-    // ─── Build estimate (a4) ───────────────────────────────────────────────────────────────────────
 
     /// <summary>Chapters that a build would (re)process: missing + stale. Same as StaleCount; surfaced
     /// explicitly so the FE consent prompt does not need to alias it.</summary>
@@ -105,21 +103,16 @@ public sealed class BookStyleBaselineBuildResult
 }
 
 /// <summary>
-/// Heavy "fill coverage" book-wide style baseline builder.
+/// Heavy, explicitly triggered book-wide style baseline build. It (re)builds every chapter profile through
+/// <see cref="IAnalysisContextService.LoadOrBuildChapterStyleProfileAsync"/> (only stale or missing chapters
+/// cost a model call), then averages them with
+/// <see cref="AnalysisContextService.BuildBookStyleAverageProfileAsync"/> and persists the result to
+/// <see cref="BookStyleBaseline"/>. That averaging method on its own is the cheap read-only inline path: it
+/// never builds and excludes stale or cross-model rows.
 ///
-/// CONTRAST with <see cref="AnalysisContextService.BuildBookStyleAverageProfileAsync"/> (a1):
-///   • a1 is READ-ONLY: it AGGREGATES ONLY the already-FRESH, same-model chapter profiles (it never
-///     builds or refreshes anything, and excludes stale/cross-model rows) and returns a SYNTHETIC,
-///     unpersisted average - it is the cheap read path used inline during analysis.
-///   • THIS service (re)builds EVERY chapter via
-///     <see cref="IAnalysisContextService.LoadOrBuildChapterStyleProfileAsync"/> (idempotent: only
-///     stale/missing chapters trigger an LLM call), THEN calls a1's averaging method and PERSISTS the
-///     result to <see cref="BookStyleBaseline"/>. It is the heavy, explicitly-triggered coverage path.
-///
-/// REUSE INTENT: this establishes the async-job + progress-polling contract for book-level cached
-/// builds. Future builders (BookBible, Literary baseline) should extend this shape - per-unit progress
-/// through <see cref="AnalysisProgressTracker"/>, limited parallelism, idempotent skip-when-fresh,
-/// a (BookId, Language) cache row carrying the model id (see docs/LINGUISTIC_SCALE_AND_REUSE.md).
+/// The shape for book-level cached builds: an async job with per-unit progress through
+/// <see cref="AnalysisProgressTracker"/>, limited parallelism, skip-when-fresh, and a (BookId, Language) row
+/// carrying the model id (see docs/LINGUISTIC_SCALE_AND_REUSE.md).
 /// </summary>
 public class StyleBaselineService
 {
@@ -155,7 +148,7 @@ public class StyleBaselineService
     /// <see cref="ChapterStyleProfileFreshness.IsFresh"/>: a chapter is fresh when it has a profile that is
     /// at/after the chapter's UpdatedAt AND was built under the active LinguisticAnalysis model; missing,
     /// timestamp-older, OR built under a different model (incl. legacy null) = stale.
-    /// Also surfaces the cross-model warning (DEF-1) and the in-progress build jobId (DEF-2).
+    /// Also surfaces the cross-model warning and the in-progress build jobId.
     /// </summary>
     public async Task<BookStyleBaselineStatus> GetStatusAsync(
         Guid bookId,
@@ -200,7 +193,7 @@ public class StyleBaselineService
                 });
 
         // The active LinguisticAnalysis model the freshness gate compares against (config-resolved, shared
-        // resolver, at THIS BOOK'S TIER - p3-3). A profile built under a different model is stale, exactly
+        // resolver, at THIS BOOK'S TIER). A profile built under a different model is stale, exactly
         // like a timestamp mismatch, which is how a tier change invalidates this book and only this book.
         // The PROVIDER moves with the tier too, so the USD estimate below is the estimate for the tier the
         // build would actually run on rather than always the local (free) one.
@@ -225,7 +218,7 @@ public class StyleBaselineService
 
         var hasBaseline = baseline != null && !string.IsNullOrWhiteSpace(baseline.MetricsJson);
 
-        // a4: coarse build estimate — same staleness count as StaleCount; resolved via AiRouter-mirror.
+        // Coarse build estimate — same staleness count as StaleCount; resolved via AiRouter-mirror.
         var maxParallel = Math.Max(1, _aiOptions.Value.MaxParallelStyleBaselineChapters);
         var (estimatedSeconds, estimatedUsd) = ComputeEstimate(stale, provider, maxParallel);
 
@@ -254,7 +247,7 @@ public class StyleBaselineService
 
     /// <summary>
     /// Resolves the in-progress build jobId for (bookId, lang) for the status payload, but NEVER reports a
-    /// job that is already finished (DEF-2 hardening). The registry entry can linger if a build crashed
+    /// job that is already finished. The registry entry can linger if a build crashed
     /// before its finally-block cleared it, or in a race where the progress tracker already advanced to a
     /// terminal status; advertising such a jobId as in-progress would make the FE reattach to a dead job
     /// forever. So we cross-check the progress tracker: if the registry holds a jobId but the tracker has
@@ -304,15 +297,11 @@ public class StyleBaselineService
     {
         var lang = NormalizeLanguage(language);
 
-        // p3-3: resolve the book's tier ONCE for the whole build, and THREAD that one value as an explicit
+        // Resolve the book's tier ONCE for the whole build, and THREAD that one value as an explicit
         // argument to every site that needs it - the pre-status, the per-chapter rebuilds, the book average,
         // the post-status and the BookStyleBaseline stamp - so all five agree on which model is active.
-        //
-        // be-c02: two of those five USED to re-read Book.AiTier for themselves
-        // (LoadOrBuildChapterStyleProfileAsync and BuildBookStyleAverageProfileAsync), which made the
-        // "resolve once" claim false at exactly the two sites where a mid-build flip does damage. Both now
-        // take the resolved tier; their `tier` parameter defaults to null (= resolve from the DB) only for
-        // single-shot callers that have none. Pinned by
+        // The `tier` parameter of LoadOrBuildChapterStyleProfileAsync and BuildBookStyleAverageProfileAsync
+        // defaults to null (= resolve from the DB) only for single-shot callers that have none. Pinned by
         // AiTierStalenessTests.ATierFlipMidBuild_StampsEveryChapterUnderOneModel_AndStillPersistsTheBaseline.
         var tier = await ResolveBookTierAsync(bookId, ct);
 
@@ -362,14 +351,14 @@ public class StyleBaselineService
             };
         }
 
-        // DEF-2: register this REAL (non-no-op) build as in-progress so a reload/second tab can reattach
+        // Register this REAL (non-no-op) build as in-progress so a reload/second tab can reattach
         // (GetStatusAsync surfaces it as ActiveBuildJobId). Only the async job path carries a jobId; a
         // jobId-less synchronous call is not reattachable, so it is not registered. The whole build body is
         // wrapped in try/finally so a crash still clears the registration. Registered here (after the
         // no-op early return) so a no-op does not register a build that never runs.
         var registered = jobId.HasValue && _buildRegistry.TryStart(bookId, lang, jobId.Value);
 
-        // be-c02: dedup the residual controller-guard race. TryStart is the atomic compare-and-set that
+        // Dedup the residual controller-guard race. TryStart is the atomic compare-and-set that
         // truly enforces "one active build per (bookId, language)". If this is the async job path
         // (jobId.HasValue) but TryStart lost the race to a concurrent build already holding the slot,
         // BAIL instead of running RunBuildAsync — otherwise the loser re-issues the same paid
@@ -381,7 +370,7 @@ public class StyleBaselineService
             _logger.LogInformation(
                 "Style baseline build {JobId} for book {BookId} ({Lang}) skipped: a build is already in progress.",
                 jobId, bookId, lang);
-            // be-c03: drive this bailed (loser) jobId to a TERMINAL status so the FE progress poll
+            // Drive this bailed (loser) jobId to a TERMINAL status so the FE progress poll
             // resolves instead of hanging in "BUILDING" forever. The controller + this service both
             // StartJob'd it, leaving it Pending/Running; without a terminal status the losing tab
             // polls a jobId that never completes. Use Canceled (NOT Succeeded — Succeeded would flash a
@@ -416,7 +405,7 @@ public class StyleBaselineService
 
     /// <summary>
     /// The real (non-no-op) build body, extracted so <see cref="BuildBookStyleBaselineAsync"/> can wrap it
-    /// in a try/finally that clears the in-progress registry even on a crash (DEF-2).
+    /// in a try/finally that clears the in-progress registry even on a crash.
     /// </summary>
     private async Task<BookStyleBaselineBuildResult> RunBuildAsync(
         Guid bookId,
@@ -449,23 +438,16 @@ public class StyleBaselineService
 
                 try
                 {
-                    // Own DI scope per chapter → own DbContext + scoped IAnalysisContextService, so the
-                    // bounded-parallel builds never share a non-thread-safe DbContext.
-                    // LoadOrBuildChapterStyleProfileAsync already degrades GRACEFULLY to null on any
-                    // per-chapter LLM/parse failure (it does not throw), so a single bad chapter never
-                    // aborts the whole job - it simply stays stale and is reflected in the final status
-                    // (see FailedChapters derived from postStatus below). The try/catch here is defence
-                    // against an unexpected throw escaping that contract; we still log + continue.
-                    // be-c02: hand it the tier this build resolved. Left to resolve for itself it would
-                    // read Book.AiTier once PER CHAPTER (41 extra queries on a 40-chapter book) and, worse,
-                    // a flip landing mid-build would route later chapters to a different model than earlier
-                    // ones - two BuiltWithModel values for one build, which the average below then cannot
-                    // reconcile.
+                    // Own DI scope per chapter (own DbContext), so parallel builds never share one.
+                    // LoadOrBuildChapterStyleProfileAsync returns null on a per-chapter failure, so a bad chapter
+                    // stays stale and counts in FailedChapters; this catch only guards an unexpected throw.
+                    // Pass the tier this build resolved: resolving per chapter would let a mid-build flip route
+                    // later chapters to another model, two BuiltWithModel values the average cannot reconcile.
                     using var scope = _scopeFactory.CreateScope();
                     var chapterContextService = scope.ServiceProvider.GetRequiredService<IAnalysisContextService>();
                     await chapterContextService.LoadOrBuildChapterStyleProfileAsync(bookId, chapterId, lang, ct, tier);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
                 {
                     throw;
                 }
@@ -476,9 +458,8 @@ public class StyleBaselineService
                         chapterId, bookId);
                 }
 
-                // The tracker owns the completion COUNT now — it increments per call under the entry lock —
-                // so pass this chapter's 1-based INDEX, like every other call site. The local Interlocked
-                // tally this used to keep is gone: two counters for one number is how they drift.
+                // The tracker owns the completion COUNT: it increments per call under the entry lock,
+                // so pass this chapter's 1-based INDEX, like every other call site.
                 if (jobId.HasValue)
                     _progress.ChunkCompleted(jobId.Value, chapterNumber, totalForProgress);
             }
@@ -495,13 +476,12 @@ public class StyleBaselineService
 
         ct.ThrowIfCancellationRequested();
 
-        // Recompute the average over the (now-refreshed) chapter profiles via a1's method, then persist.
-        // be-c02: at the SAME tier the chapters were just built under. This aggregator never rebuilds - it
+        // Recompute the average over the (now-refreshed) chapter profiles, then persist.
+        // At the SAME tier the chapters were just built under. This aggregator never rebuilds - it
         // EXCLUDES rows whose BuiltWithModel is not the active model - so resolving the tier again here
         // would, after a mid-build flip, drop every profile this build just wrote and return null. That
         // null short-circuits the persist below, so the build costs its full time (and, on the thinking
-        // tier, real money) and stores nothing, with no exception and no log to say why. p3-3 section 3
-        // named this the riskiest of the three active-model consumers for exactly that reason.
+        // tier, real money) and stores nothing, with no exception and no log to say why.
         var average = await _contextService.BuildBookStyleAverageProfileAsync(bookId, lang, ct, tier);
 
         // How many chapters now have a fresh profile (post-build truth, reused predicate, SAME tier the
@@ -591,22 +571,12 @@ public class StyleBaselineService
     }
 
     /// <summary>
-    /// Resolves the (provider, model) pair for LinguisticAnalysis, using the SAME predicate as
-    /// AiRouter.ResolveSelection (line 104-105): the FeatureModels["LinguisticAnalysis"] entry is only
-    /// applied when BOTH Provider AND Model are non-empty. A half-configured entry (only one set) falls
-    /// back to DefaultProvider / DefaultModel, exactly as the router does, so BuiltWithModel and the
-    /// cost estimate cannot diverge from the model the request is actually routed to.
-    /// Delegates to <see cref="LinguisticModelResolver"/> so this and AnalysisContextService share one
-    /// definition (cross-model staleness must compare against the SAME active-model resolution).
-    /// <para>
-    /// TIER-AWARE since p3-3. <paramref name="tier"/> is the BOOK's tier, and it is the mechanism by which a
-    /// tier change invalidates a baseline: the value returned here is both what
-    /// <see cref="BookStyleBaseline.BuiltWithModel"/> is STAMPED with on a build and what the status gate
-    /// COMPARES a stored stamp against, so flipping a book's tier makes its persisted baseline read
-    /// <c>BuiltWithDifferentModel</c> and its chapter profiles read stale - for that book only. It defaults
-    /// to <see cref="AiTier.Fast"/>, which resolves byte-identically to the pre-tier behaviour, so the tests
-    /// that call this directly are unaffected.
-    /// </para>
+    /// The (provider, model) pair for LinguisticAnalysis through <see cref="LinguisticModelResolver"/>, the
+    /// resolver AiRouter.ResolveSelection and AnalysisContextService also use, so BuiltWithModel and the cost
+    /// estimate match the model a request is routed to (a half-configured FeatureModels entry falls back).
+    /// <paramref name="tier"/> is the book's tier: the result is both the <see cref="BookStyleBaseline.BuiltWithModel"/>
+    /// stamp and what the status gate compares it with, so a tier flip makes that book's baseline read
+    /// <c>BuiltWithDifferentModel</c> and its chapter profiles stale. It defaults to <see cref="AiTier.Fast"/>.
     /// </summary>
     internal (string provider, string? model) ResolveLinguisticProviderAndModel(AiTier tier = AiTier.Fast)
         => LinguisticModelResolver.ResolveForTask(_aiOptions.Value, AiTaskType.LinguisticAnalysis, tier);
@@ -618,7 +588,7 @@ public class StyleBaselineService
     /// this service, <see cref="AnalysisContextService"/> and <c>UnifiedAnalysisService</c> cannot disagree
     /// about which tier a book is on. Fail-safe to <see cref="AiTier.Fast"/> on anything unknown.
     /// <para>
-    /// tier-ux-rework c1: the task is LinguisticAnalysis and not a parameter, because every use of this value
+    /// The task is LinguisticAnalysis and not a parameter, because every use of this value
     /// in this service resolves the LinguisticAnalysis model - it is what
     /// <see cref="BookStyleBaseline.BuiltWithModel"/> is stamped with and what the status gate compares a
     /// stored stamp against. Asking about any other task would gate baselines on a tier that never built them.
@@ -626,8 +596,6 @@ public class StyleBaselineService
     /// </summary>
     private Task<AiTier> ResolveBookTierAsync(Guid bookId, CancellationToken ct)
         => BookAiTierResolver.ResolveAsync(_db, bookId, AiTaskType.LinguisticAnalysis, _logger, ct);
-
-    // ─── Build estimate helpers (a4) ─────────────────────────────────────────────────────────────
 
     // Coarse heuristic constants — intentionally rough; revise as production timings improve.
     // One LinguisticAnalysis call on a typical chapter (~800 Hebrew words) on local Ollama gemma4:12b.
@@ -657,17 +625,10 @@ public class StyleBaselineService
     };
 
     /// <summary>
-    /// Computes a coarse build estimate given the number of chapters to build, the active provider name,
-    /// and the parallelism cap. Pure/side-effect-free so unit tests call it directly.
-    /// <para>
-    /// Wall-clock formula: ceil(chaptersToBuild / maxParallel) * ApproxSecondsPerChapter.
-    /// This accounts for the SemaphoreSlim-capped concurrency in BuildBookStyleBaselineAsync; a higher
-    /// parallelism cap yields a proportionally lower estimate.
-    /// </para>
-    /// <para>
-    /// USD formula (paid providers only): chaptersToBuild * ApproxTokensPerChapter / 1000 * ratePerKToken.
-    /// Returns null for local providers (Ollama) or unknown providers (safe default = free).
-    /// </para>
+    /// Coarse build estimate; pure, so unit tests call it directly. Seconds:
+    /// ceil(chaptersToBuild / maxParallel) * ApproxSecondsPerChapter, matching the build's SemaphoreSlim cap.
+    /// USD, paid providers only: chaptersToBuild * ApproxTokensPerChapter / 1000 * ratePerKToken; null for
+    /// local (Ollama) or unknown providers (safe default = free).
     /// </summary>
     internal static (int estimatedSeconds, decimal? estimatedUsd) ComputeEstimate(
         int chaptersToBuild,

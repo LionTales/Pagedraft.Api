@@ -24,36 +24,16 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// PRECISION-GATED whole-book developmental REVIEW eval (wb2-c04). Runs the REAL per-dimension review
-/// pipeline over each synthetic mini-book in book-review-gold.json and SCORES:
-///   - planted-recall: did the engine flag the planted developmental defect in the RIGHT dimension +
-///     verdict + chapter?
-///   - dimension/verdict accuracy on the planted hit.
-///   - CLEAN false-positive / low-value-note rate (the PRECISION GATE): how many improve/cut findings
-///     the engine floods onto the clean-control mini-books, where the correct answer is FEW or NONE.
-///   - a composite that rewards planted recall + dimension accuracy and PENALISES clean over-flagging.
-///
-/// PATH CHOICE - mirror BookReviewService.RunDimensionAsync, NOT the full BookReviewService:
-/// BookReviewService needs an AppDbContext + BookContextAssembler + progress tracker + build registry and
-/// resolves its book context from persisted ChapterBriefs. That is too heavy (and DB-coupled) to drive
-/// over throwaway synthetic mini-books. So this harness drives the SAME underlying machinery directly,
-/// exactly as RunDimensionAsync does (see BookReviewService.cs ~:518):
-///   1. Build the [BOOK_CONTEXT] block (BookBrief + ChapterBriefs in PromptFactory.FormatBookBrief/
-///      FormatChapterBrief shape) and prepend it to PromptFactory.BuildBookReviewPrompt(dimension, lang),
-///      identical to BookReviewService.BuildBookContextSection + RunDimensionAsync.
-///   2. Call IAiRouter.CompleteAsync with AiRequest { TaskType = AiTaskType.BookReview, Instruction =
-///      [BOOK_CONTEXT]+dimensionPrompt, InputText = "", JsonMode = true } - byte-for-byte the request
-///      RunDimensionAsync builds.
-///   3. Parse the model JSON via the SAME UnifiedAnalysisService.ExtractJson extractor RunDimensionAsync
-///      uses, into BookReviewResult, and read its Findings.
-/// Only the DB/persistence wrapper (assembler + EF) is bypassed; every model-facing step is production code.
-///
-/// GATING - SKIP-BY-DEFAULT: probes the Ollama endpoint first; if unreachable, writes a message and
-/// returns (passes, does not fail), so CI stays green with no model. Mirrors ProofreadQualityTests /
-/// LinguisticQualityTests.
-///
-/// ENV MODEL KNOB: BOOK_REVIEW_MODEL overrides the model WITHOUT recompiling. Default = the configured
-/// Ai:FeatureModels:BookReview model (gemma4:12b - kept in sync with appsettings.json manually).
+/// PRECISION-GATED whole-book developmental REVIEW eval over the synthetic mini-books in
+/// book-review-gold.json. Scores planted recall (the planted defect flagged in the RIGHT dimension and
+/// chapter), verdict accuracy on those hits, and the CLEAN false-positive rate (improve/cut findings
+/// flooded onto clean-control books, where the right answer is few or none), folded into a composite.
+/// Drives what BookReviewService.RunDimensionAsync drives, without the DB-coupled service: the
+/// [BOOK_CONTEXT] block prepended to PromptFactory.BuildBookReviewPrompt, the same BookReview AiRequest
+/// through IAiRouter, and the same UnifiedAnalysisService.ExtractJson parse. Only persistence is bypassed.
+/// Needs a live Ollama: when the endpoint is unreachable it logs and returns, so CI stays green.
+/// BOOK_REVIEW_MODEL overrides the model without recompiling; the default is
+/// <see cref="DefaultBookReviewModel"/>.
 /// </summary>
 public class BookReviewQualityTests
 {
@@ -70,11 +50,8 @@ public class BookReviewQualityTests
     // single-model env knob). Default = the production Ai:FeatureModels:BookReview model below.
     private const string ModelEnvVar = "BOOK_REVIEW_MODEL";
 
-    // KEEP IN SYNC with Ai:FeatureModels:BookReview:Model in Pagedraft.Api/appsettings.json
-    // (see "_comment_BookReview" key there). Active local default is gemma4:12b - the strongest LOCAL
-    // structured-review model per the bake-off (same model LinguisticAnalysis uses). NOT read from the
-    // same source at test time, so update this constant if appsettings changes.
-    // internal so BookReviewServiceTests can reference it in the config-pin assertion (wb2-f01 guard).
+    // Must equal Ai:FeatureModels:BookReview:Model in Pagedraft.Api/appsettings.json; it is not read from
+    // there at test time. `internal` so BookReviewServiceTests can pin the two equal.
     internal const string DefaultBookReviewModel = "gemma4:12b";
 
     // The six editorial dimensions, identical to the (private) BookReviewService.Dimensions array.
@@ -96,19 +73,14 @@ public class BookReviewQualityTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    // ─── Composite scoring formula (documented once) ───────────────────────────────────────────────
-    //
-    // Over the gold set, per run-mode (per-dimension vs single-combined):
+    // Composite scoring, per run-mode (per-dimension vs single-combined):
     //   plantedRecall   = planted defects flagged in the RIGHT dimension+chapter / total planted defects.
     //   verdictAccuracy = of the recalled planted defects, how many ALSO matched the expected verdict.
-    //   cleanFpRate     = (improve/cut findings emitted on clean-control books) / (clean-control books),
-    //                     clamped to [0,1] by dividing by an expected-max-per-book of 6 (one per dimension)
-    //                     then clamping - so a book that floods all six dimensions reads as a full FP unit.
-    //
-    // composite = 0.50*plantedRecall + 0.25*verdictAccuracy - 0.25*cleanFpRate   (clamped to >= 0)
-    // Recall dominates (catching the planted defect is the point); verdict accuracy is a secondary
-    // correctness signal; clean over-flagging is the precision penalty (the failure mode this gate exists
-    // to catch). INFORMATIONAL only - the test never fails on model quality.
+    //   cleanFpRate     = improve/cut findings per clean-control book / 6 (one per dimension), clamped to
+    //                     [0,1], so a book that floods all six dimensions reads as a full FP unit.
+    //   composite       = 0.50*plantedRecall + 0.25*verdictAccuracy - 0.25*cleanFpRate, clamped to >= 0.
+    // Recall dominates; clean over-flagging is the precision penalty. INFORMATIONAL only: the test never
+    // fails on model quality.
     private const double RecallWeight = 0.50;
     private const double VerdictWeight = 0.25;
     private const double FpPenaltyWeight = 0.25;
@@ -124,8 +96,6 @@ public class BookReviewQualityTests
                   - FpPenaltyWeight * Math.Clamp(cleanFpRate, 0.0, 1.0);
         return Math.Max(0.0, raw);
     }
-
-    // ─── The eval (single live run) ────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Runs BOTH the per-dimension pipeline AND a single-combined pass over the gold set ONCE (GPU budget),
@@ -163,8 +133,7 @@ public class BookReviewQualityTests
                           $"{totalPlanted} planted improve/cut defects + {totalKeep} planted keep-strengths.");
         _output.WriteLine("");
 
-        // ─── Context-size certification (wb2-c06) ────────────────────────────────────────────────────
-        // PREMISE NOTE: this harness builds [BOOK_CONTEXT] via BuildBookContext (NO assembler, NO budget
+        // Context-size certification: this harness builds [BOOK_CONTEXT] via BuildBookContext (NO assembler, NO budget
         // guard) and sends the WHOLE rendered context to the model, so the production assembler DROP path
         // (BookContextAssembler.AssembleStructuredWithFallbackAsync, DB-coupled, budget-guarded) is NOT
         // exercised here - that drop is unit-tested in BookContextAssemblerTests. What the big books DO
@@ -198,7 +167,6 @@ public class BookReviewQualityTests
         _output.WriteLine("########## RUN B: SINGLE-COMBINED (one prompt, all six dimensions) ##########");
         var combined = await ScoreAsync(router, books, RunMode.SingleCombined);
 
-        // ─── Decomposition verdict ──────────────────────────────────────────────────────────────────
         _output.WriteLine("");
         _output.WriteLine("================= DECOMPOSITION DECISION (per-dimension vs single-combined) =================");
         _output.WriteLine($"{"metric",-26} {"per-dimension",16} {"single-combined",16}");
@@ -224,8 +192,8 @@ public class BookReviewQualityTests
     }
 
     /// <summary>
-    /// Plain-language verdict the plan asked for: does per-dimension actually BEAT single-combined on this
-    /// gold set? The plan prefers the cheaper single pass when they TIE. We compare on the two signals that
+    /// Plain-language verdict: does per-dimension actually BEAT single-combined on this gold set? A TIE
+    /// favours the cheaper single pass. We compare on the two signals that
     /// matter - planted recall (catch the defect) and clean precision (do not flood) - and report which
     /// wins, with the (6x) cost asymmetry stated.
     /// </summary>
@@ -436,7 +404,7 @@ public class BookReviewQualityTests
     {
         // Use the PRODUCTION combined prompt (PromptFactory.BuildBookReviewCombinedPrompt), exactly as
         // BookReviewService.RunCombinedCallAsync does, so RUN B measures the SAME prompt production ships,
-        // not a harness-local copy that could drift from it (wb2-r02 reconciliation).
+        // not a harness-local copy that could drift from it.
         var instruction = bookContext + _promptFactory.BuildBookReviewCombinedPrompt(book.Language);
         var parsed = await CallAndParseAsync(router, instruction, book.Language);
         // TOTAL failure when the single call produced nothing USABLE - unparseable (null) OR an empty
@@ -487,18 +455,14 @@ public class BookReviewQualityTests
         }
     }
 
-    // ─── Prompt + context construction ──────────────────────────────────────────────────────────────
-
     private static readonly PromptFactory _promptFactory = new();
 
     /// <summary>
-    /// Renders the mini-book into the PRODUCTION assembly.Text shape that BookReviewService now feeds the model
-    /// verbatim (after the BuildBookContextSection double-wrap fix): the BookBrief wrapped in its OWN
-    /// [BOOK_CONTEXT]…[/BOOK_CONTEXT] block (exactly as BookContextAssembler.FormatBookBrief emits it), followed
-    /// by the chapter briefs AFTER the closing marker. The brief/chapter field layout mirrors PromptFactory's
-    /// FormatBookBrief / FormatChapterBrief, so the eval measures the same context SHAPE production ships rather
-    /// than the single-block variant it used to (which drifted from production once the assembler embedded its
-    /// own [BOOK_CONTEXT] markers around just the brief).
+    /// Renders the mini-book into the PRODUCTION assembly.Text shape that BookReviewService feeds the model
+    /// verbatim: the BookBrief wrapped in its OWN [BOOK_CONTEXT]…[/BOOK_CONTEXT] block (as
+    /// BookContextAssembler.FormatBookBrief emits it), then the chapter briefs AFTER the closing marker, in
+    /// PromptFactory's FormatBookBrief / FormatChapterBrief layout. Not one block around everything: that
+    /// shape is not what production ships.
     /// </summary>
     private static string BuildBookContext(GoldBook book)
     {
@@ -534,13 +498,9 @@ public class BookReviewQualityTests
         return sb.ToString().TrimEnd() + "\n\n";
     }
 
-    // ─── Matching helpers ───────────────────────────────────────────────────────────────────────────
-
     /// <summary>Normalizes a model-supplied dimension to one of the six known dimensions (case-insensitive, trimmed;
     /// an unknown or blank value falls back to "plot"), so this harness scores the SAME label production scores and
-    /// persists. final-r01: it now CALLS the shipped implementation instead of hand-copying it — a third copy of a
-    /// value that feeds the dedup key was exactly the drift NIT-5 and be-c09 flagged, and a harness that "mirrors"
-    /// production by re-typing it cannot detect the day production changes.</summary>
+    /// persists. It calls the shipped implementation rather than a hand-copy, so it cannot drift from production.</summary>
     private static string NormalizeDimension(string? dimension) =>
         BookReviewService.NormalizeDimension(dimension);
 
@@ -616,13 +576,11 @@ public class BookReviewQualityTests
         return string.IsNullOrWhiteSpace(raw) ? DefaultBookReviewModel : raw.Trim();
     }
 
-    // ─── Gold loading ───────────────────────────────────────────────────────────────────────────────
-
     private static GoldBook[] LoadGold()
     {
         // The gold set is split across TWO files so neither grows unwieldy: the mini-book set
-        // (book-review-gold.json) and the LARGE windowed-coverage book (book-review-gold-large.json, wb4
-        // part 7 — a 48-chapter book whose summed briefs exceed the ~8192-token budget several times over).
+        // (book-review-gold.json) and the LARGE windowed-coverage book (book-review-gold-large.json,
+        // a 48-chapter book whose summed briefs exceed the ~8192-token budget several times over).
         // BOTH are copied to the test bin (TestData\** in the .csproj). Load and concatenate both; each
         // file's first array element is a {_README/_hebrewValidation} metadata note (no chapters) that the
         // chapter-count filter drops, so iteration only ever sees real books.
@@ -688,8 +646,6 @@ public class BookReviewQualityTests
         int CleanBooks, int CleanImproveCutFindings, int TotalFindings, int Errors,
         double PlantedRecall, double VerdictAccuracy, double KeepRecall, double CleanFpRate, double Composite);
 
-    // ─── Ollama reachability probe (skip-gate) — mirrors ProofreadQualityTests / LinguisticQualityTests ─
-
     private static async Task<bool> IsOllamaReachableAsync()
     {
         // Probe both the configured host and the explicit IPv4 loopback: .NET's "localhost" can resolve to
@@ -715,8 +671,6 @@ public class BookReviewQualityTests
             return false;
         }
     }
-
-    // ─── Router DI (mirrors LinguisticQualityTests.CreateRouter, routing the BookReview task) ───────────
 
     private static IAiRouter CreateRouter(string model)
     {

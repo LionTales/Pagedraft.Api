@@ -59,15 +59,15 @@ public record BookStyleBaselineStatusDto(
     bool HasBaseline,
     bool Ready,
     DateTimeOffset? LastUpdatedAt,
-    // DEF-1: cross-model cache-safety signal for the FE warning. The server compares the model the cached
+    // Cross-model cache-safety signal for the FE warning. The server compares the model the cached
     // baseline was built with against the one now configured for LinguisticAnalysis and sends only the
     // VERDICT: true when a baseline exists and the two differ (rebuild advisable). The two model names
     // themselves stay server-side - model identity is internal IP, and the FE warning names no model.
     bool BuiltWithDifferentModel,
-    // DEF-2: jobId of an in-progress build for (bookId, language), so a reload / second tab can reattach
+    // jobId of an in-progress build for (bookId, language), so a reload / second tab can reattach
     // to its progress; null when no build is running.
     Guid? ActiveBuildJobId,
-    // a4: build estimate fields consumed by the FE consent prompt (a5).
+    // Build estimate fields consumed by the FE consent prompt.
     int ChaptersToBuild,
     int EstimatedSeconds,
     decimal? EstimatedUsd);
@@ -90,28 +90,22 @@ public record StartBookSummaryBuildResponse(
     int StaleCount);
 
 /// <summary>
-/// Response for GET .../summary — coverage + freshness of the cached L2 book summary (BookBrief) rollup.
-/// JSON casing follows the System.Text.Json default (camelCase), mirroring
-/// <see cref="BookStyleBaselineStatusDto"/>: totalChapters, builtChapters, staleCount, hasSummary, ready,
-/// lastUpdatedAt, builtWithDifferentModel, activeBuildJobId, chaptersToBuild,
-/// estimatedSeconds, estimatedUsd, summaryCoversBuiltChapters. Carries no model identity - see
-/// <see cref="BookStyleBaselineStatusDto"/>.
+/// Response for GET .../summary: coverage and freshness of the cached L2 book summary (BookBrief) rollup.
+/// JSON casing is the System.Text.Json default (camelCase), as in <see cref="BookStyleBaselineStatusDto"/>:
+/// totalChapters, builtChapters, staleCount, hasSummary, ready, lastUpdatedAt, builtWithDifferentModel,
+/// activeBuildJobId, chaptersToBuild, estimatedSeconds, estimatedUsd, summaryCoversBuiltChapters. Carries no
+/// model identity (see <see cref="BookStyleBaselineStatusDto"/>).
 ///
-/// THIS IS THE STAGE-2 SIGNAL for the Wave 3 stage spine ("Book briefs"), and it is complete: not-started =
-/// <c>!hasSummary</c>; running = <c>activeBuildJobId != null</c>; ready = <c>ready</c>; behind =
-/// <c>hasSummary &amp;&amp; !ready</c>, whose MAGNITUDE is <c>staleCount</c> and whose REASON is whichever of
-/// the three not-ready inputs is set (<c>staleCount &gt; 0</c>, <c>builtWithDifferentModel</c>,
-/// <c>!summaryCoversBuiltChapters</c>).
+/// Stage-spine signal ("Book briefs"): not-started = <c>!hasSummary</c>; running =
+/// <c>activeBuildJobId != null</c>; ready = <c>ready</c>; behind = <c>hasSummary &amp;&amp; !ready</c>, sized by
+/// <c>staleCount</c>, for whichever of the three not-ready inputs is set (<c>staleCount &gt; 0</c>,
+/// <c>builtWithDifferentModel</c>, <c>!summaryCoversBuiltChapters</c>).
 /// </summary>
 /// <param name="SummaryCoversBuiltChapters">
-/// Wave 3 / w1. The THIRD reason a built summary is not ready, and until now the only one the client could
-/// not see: the cached rollup was composed over FEWER chapters than are individually fresh now (a chapter
-/// gained a brief after the last full build). It was already computed server-side and already part of
-/// <c>ready</c>, so a client rendering `behind` on <c>hasSummary &amp;&amp; !ready</c> could land in the state
-/// "out of date, 0 chapters moved, same model" and have nothing true to say about why. False when no summary
-/// exists (see <see cref="Pagedraft.Api.Services.Analysis.BookSummaryStatus.SummaryCoversBuiltChapters"/>),
-/// so it must only be read as a REASON alongside <c>hasSummary</c> - on a book with no summary at all the
-/// state is not-started, not behind.
+/// False when the cached rollup was composed over fewer chapters than are individually fresh now (a chapter
+/// gained a brief after the last full build): the third reason a built summary is not <c>ready</c>. Also
+/// false when no summary exists (see <see cref="Pagedraft.Api.Services.Analysis.BookSummaryStatus.SummaryCoversBuiltChapters"/>),
+/// so read it only as a reason alongside <c>hasSummary</c>: with no summary the state is not-started, not behind.
 /// </param>
 public record BookSummaryStatusDto(
     Guid BookId,
@@ -131,8 +125,6 @@ public record BookSummaryStatusDto(
 
 /// <summary>POST .../summary/build request body.</summary>
 public record BuildBookSummaryRequest(string? Language = "he");
-
-// ─── Whole-book review (wb2-c03) ────────────────────────────────────────────────────────────────
 
 /// <summary>POST .../review request body.</summary>
 public record BuildBookReviewRequest(string? Language = "he");
@@ -159,45 +151,31 @@ public record StartBookReviewBuildResponse(
 /// rows). JSON casing follows the System.Text.Json default (camelCase): bookId, language, hasReview,
 /// findingCount, lastUpdatedAt, builtWithDifferentModel, staleVsBriefs,
 /// hasBriefs, chaptersReviewed, chaptersTotal, windowCount, ranSynthesis, ranContinuityReduce, failedWindows,
-/// activeBuildJobId, ready.
+/// activeBuildJobId, ready, openFindingCount, resolvedFindingCount. The client mirrors these exact names.
 ///
-/// wb4-c06 coverage provenance (chaptersReviewed / chaptersTotal / windowCount / ranSynthesis /
-/// ranContinuityReduce / failedWindows) makes coverage HONEST end to end. On this STATUS probe, only the
-/// persisted-derivable fields carry real values: chaptersReviewed / chaptersTotal are read from the
-/// persisted BookReviewCoverage row (data-c01), so a PARTIAL/degraded build reports reviewed &lt; total here
-/// too (not a dishonest N/N), and a review built before data-c01 (no coverage row) falls back to
-/// (0, book chapter count). The build-time-only shape (windowCount / ranSynthesis / ranContinuityReduce /
-/// failedWindows) is not persisted, so it reports 0/false here — the precise per-build counts live on
-/// BookReviewBuildResult (the POST /review build response path). wb4-f01 mirrors these EXACT camelCase names.
+/// On this probe only the persisted coverage is real: chaptersReviewed / chaptersTotal come from the
+/// BookReviewCoverage row, so a partial build reports reviewed &lt; total, and a review with no coverage row
+/// reports 0 reviewed against the reviewable chapter count. windowCount / ranSynthesis / ranContinuityReduce /
+/// failedWindows are not persisted and read 0/false here; per-build values exist only on
+/// BookReviewBuildResult, which the background build discards (POST /review returns a start response).
 ///
-/// THIS IS THE STAGE-3 SIGNAL for the Wave 3 stage spine ("Developmental review"), and it is complete:
-/// blocked = <c>!hasBriefs</c> (the product's one hard prerequisite, and the prerequisite a blocked stage
-/// must name inline is the book briefs); running = <c>activeBuildJobId != null</c>; not-started =
+/// Stage-spine signal ("Developmental review"): blocked = <c>!hasBriefs</c> (the one hard prerequisite,
+/// named inline as the book briefs); running = <c>activeBuildJobId != null</c>; not-started =
 /// <c>!hasReview</c>; behind = <c>hasReview &amp;&amp; (staleVsBriefs || builtWithDifferentModel)</c>;
-/// ready = <c>ready</c>. Working-THROUGH progress is <c>resolvedFindingCount</c> over <c>findingCount</c>.
+/// ready = <c>ready</c>, which is <c>BookReviewStatus.IsReady</c>: the client trusts it and never re-derives
+/// it. Progress through the findings is <c>resolvedFindingCount</c> over <c>findingCount</c>.
 /// </summary>
 /// <param name="OpenFindingCount">
-/// Wave 3 / M3. Findings still at status <c>open</c> - never touched by the author. Strictly narrower than
-/// "not resolved": an <c>acknowledged</c> finding is neither open nor resolved, so this cannot be derived
-/// from the other two counts and is carried explicitly.
+/// Findings still at status <c>open</c>, never touched by the author. Narrower than "not resolved": an
+/// <c>acknowledged</c> finding is neither, so this cannot be derived from the other two counts.
 /// </param>
 /// <param name="ResolvedFindingCount">
-/// Wave 3 / M3. Findings at status <c>dismissed</c> or <c>done</c> - the SAME partition the shipped findings
-/// ledger renders (its active group is open + acknowledged, its resolved group is dismissed + done). The
-/// FIELDS themselves can never disagree with the ledger: both read <see cref="FindingStatusPartition"/>,
-/// the one place the vocabulary is spelled (be-c05). That does NOT mean a caller can render just these two
-/// counts as "N resolved, K open" and have the sentence add up to the total - <c>acknowledged</c> is a
-/// third bucket counted by neither field, so <c>FindingCount - ResolvedFindingCount - OpenFindingCount</c>
-/// is that bucket's size, not zero. A caller that renders a progress SENTENCE must account for all three
-/// buckets (or state only one of them) to avoid visibly failing to reconcile beside a ledger that shows a
-/// third group; the wave 3 stage spine does this (see c07-spine-contract-drift, `findingsProgress` in the
-/// client's `stage-spine.copy.ts`).
-///
-/// Why it is on the STATUS payload at all: per-finding status already ships on
-/// <see cref="BookFindingDto"/>, but the only way to turn it into a number was
-/// <c>GET review/findings</c>, i.e. downloading every finding with its evidence and anchors to render
-/// "7 of 23". The spine renders that number on surfaces that never load the ledger. Two integers on a status
-/// probe the client already polls; computed in the same query that already reads the findings rows.
+/// Findings at <c>dismissed</c> or <c>done</c>, the partition the findings ledger renders; both counts read
+/// <see cref="FindingStatusPartition"/>. <c>acknowledged</c> is a third bucket neither field counts, so
+/// <c>FindingCount - ResolvedFindingCount - OpenFindingCount</c> is its size, not zero: a progress sentence
+/// must account for all three buckets or state only one (the client's <c>findingsProgress</c> in
+/// <c>stage-spine.copy.ts</c> does). On the status probe so surfaces that never load the ledger can render
+/// "7 of 23" without downloading every finding.
 /// </param>
 public record BookReviewStatusDto(
     Guid BookId,
@@ -240,7 +218,7 @@ public record FindingEvidenceDto(
 /// <summary>
 /// A single persisted whole-book finding for the FE. JSON casing is the System.Text.Json default
 /// (camelCase): id, dimension, verdict, severity, rationale, evidence, chapterAnchors, suggestedAction,
-/// status, builtWithModel, createdAt, updatedAt.
+/// status, createdAt, updatedAt.
 ///   dimension: plot | character | pacing | tone | theme | continuity
 ///   verdict:   keep | improve | cut
 ///   severity:  1 (minor) | 2 (moderate) | 3 (major)
@@ -286,26 +264,19 @@ public record BookReviewFindingsDto(
 /// </summary>
 public record UpdateFindingStatusRequest(string? Status);
 
-// ─── Chapter summary view + edit (wb3-c04) ──────────────────────────────────────────────────────
-
 /// <summary>
-/// Response for GET .../chapters/{chapterId}/summary — the dual-surface view of one chapter's cached
-/// ChunkSummary. JSON casing is the System.Text.Json default (camelCase). The flat <c>summaryText</c> is the
-/// user's own authoritative understanding (editable); <c>hasStructuredBrief</c> indicates whether the
-/// AI-derived structured surface (read by the whole-book review) exists. Both surfaces carry their OWN
-/// freshness stamp (dual-surface trap: separate stamps, shared <c>language</c>):
+/// Response for GET .../chapters/{chapterId}/summary: the dual-surface view of one chapter's cached
+/// ChunkSummary (camelCase JSON). <c>summaryText</c> is the user's own authoritative, editable understanding;
+/// <c>hasStructuredBrief</c> says whether the AI-derived structured surface (read by the whole-book review)
+/// exists. Each surface has its OWN freshness stamp, and they share <c>language</c>:
 ///   - createdAt:           the flat re-summary stamp (AI), or the row create time;
 ///   - summaryUserEditedAt: when the user last edited the flat summary (null until edited);
 ///   - structuredBuiltAt:   when the structured brief was last (re)built (null when none).
-/// summaryUserEdited is the clobber-guard flag; builtWithModel is the model the structured brief was built
-/// with. hasSummary is true when there is any non-blank flat summary to show/edit.
-///
-/// wb3-c04 fallback (READ-only enrichment): <c>structuredBrief</c> carries the PARSED structured-brief facts
-/// (<see cref="StructuredChunkSummaryData"/>: plotEvents / characterStates / thematicMarkers / toneNotes /
-/// openThreads), so the FE can render a human-readable digest of the AI analysis when the flat
-/// <c>summaryText</c> is empty (built-but-never-flat-summarized chapters). It is null when no structured brief
-/// exists OR when StructuredJson is unparseable (defensive parse via StructuredChunkSummaryParser). This GET is
-/// read-only and never mutates StructuredJson / SummaryText / any freshness stamp (dual-surface trap).
+/// summaryUserEdited is the clobber-guard flag; hasSummary is true when there is any non-blank flat summary.
+/// <c>structuredBrief</c> is the parsed <see cref="StructuredChunkSummaryData"/> (plotEvents / characterStates /
+/// thematicMarkers / toneNotes / openThreads), so the client can show a digest when <c>summaryText</c> is
+/// empty; null when no brief exists or its StructuredJson does not parse. This GET never mutates either
+/// surface or any stamp.
 /// </summary>
 public record ChapterSummaryViewDto(
     Guid BookId,

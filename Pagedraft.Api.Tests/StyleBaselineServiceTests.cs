@@ -22,7 +22,7 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Tests for the heavy "fill coverage" book-wide style baseline builder (a3): idempotency, status math,
+/// Tests for the heavy "fill coverage" book-wide style baseline builder: idempotency, status math,
 /// graceful per-chapter failure, and the persisted round-trip of the cached average.
 /// </summary>
 public class StyleBaselineServiceTests
@@ -49,7 +49,7 @@ public class StyleBaselineServiceTests
         }
         """;
 
-    // ─── 1. Idempotency: second build with everything fresh is a no-op, no LLM call ──────────────
+    // 1. Idempotency: second build with everything fresh is a no-op, no LLM call.
 
     [Fact]
     public async Task BuildBookStyleBaselineAsync_AllFresh_SecondBuildIsNoOp_NoLlmCall()
@@ -87,7 +87,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(1, await db.BookStyleBaselines.CountAsync()); // no duplicate
     }
 
-    // ─── 2. Status math: mixed fresh / stale / missing chapters ─────────────────────────────────
+    // 2. Status math: mixed fresh / stale / missing chapters.
 
     [Fact]
     public async Task GetStatusAsync_MixedFreshStaleMissing_ComputesCorrectCounts()
@@ -130,7 +130,7 @@ public class StyleBaselineServiceTests
 
         // 4. The FRESH chapter's profile last, so it is NEWER than the fresh chapter → fresh. Stamped with
         //    the active model ("test-model" per the configured FeatureModel) so it is ALSO model-fresh; a
-        //    null here would now count as model-stale under the DEF-1 freshness gate.
+        //    null here would count as model-stale under the freshness gate.
         db.ChapterStyleProfiles.Add(new ChapterStyleProfile { Id = Guid.NewGuid(), BookId = bookId, ChapterId = freshChapterId, Language = Lang, MetricsJson = MetricsJson(12.0), BuiltWithModel = "test-model" });
         await db.SaveChangesAsync();
 
@@ -144,7 +144,7 @@ public class StyleBaselineServiceTests
         Assert.Null(status.LastUpdatedAt);
     }
 
-    // ─── 3. Graceful per-chapter failure: one bad chapter does not abort the job ─────────────────
+    // 3. Graceful per-chapter failure: one bad chapter does not abort the job.
 
     [Fact]
     public async Task BuildBookStyleBaselineAsync_OneChapterFails_OthersStillBuild_StatusReflectsFailure()
@@ -188,7 +188,7 @@ public class StyleBaselineServiceTests
         Assert.True(status.HasBaseline);
     }
 
-    // ─── 4. Persisted round-trip of the cached average (write then read) ─────────────────────────
+    // 4. Persisted round-trip of the cached average (write then read).
 
     [Fact]
     public async Task BuildBookStyleBaselineAsync_PersistsAverage_RoundTripsThroughDb()
@@ -238,7 +238,7 @@ public class StyleBaselineServiceTests
         Assert.True(status.IsReady);
     }
 
-    // ─── 4b. Fewer than two usable chapters → not ready, no baseline persisted ───────────────────
+    // 4b. Fewer than two usable chapters → not ready, no baseline persisted.
 
     [Fact]
     public async Task BuildBookStyleBaselineAsync_SingleChapter_NoBaselinePersisted_NotReady()
@@ -260,7 +260,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(1, await db.ChapterStyleProfiles.CountAsync());
     }
 
-    // ─── DEF-1: GetStatusAsync counts a model-mismatched chapter as stale + surfaces cross-model signals ──
+    // GetStatusAsync counts a model-mismatched chapter as stale + surfaces cross-model signals.
     // The active LinguisticAnalysis model in these tests is "test-model" (configured FeatureModel). A
     // chapter profile built under a DIFFERENT model must be counted stale even when timestamp-fresh, and
     // a cached baseline built under a different model must set builtWithDifferentModel=true with activeModel
@@ -325,7 +325,7 @@ public class StyleBaselineServiceTests
         Assert.False(status.BuiltWithDifferentModel);
     }
 
-    // ─── Bug 1: a cross-model cached baseline is NOT "up to date", even when every chapter is fresh ───
+    // A cross-model cached baseline is NOT "up to date", even when every chapter is fresh.
     // StaleCount measures only chapter-profile freshness; the persisted BookStyleBaseline carries its OWN
     // model. When every chapter profile matches the active model but the cached average was built under a
     // different model (BuiltWithDifferentModel), a build must NOT no-op - it must recompute + restamp the
@@ -385,7 +385,7 @@ public class StyleBaselineServiceTests
         Assert.False(post.BuiltWithDifferentModel);
     }
 
-    // Bug 1 (controller surface): the POST build fast path must also honour the cross-model signal, or it
+    // Controller surface: the POST build fast path must also honour the cross-model signal, or it
     // returns NoOp:true with no jobId and the stale cross-model average is never recomputed.
 
     [Fact]
@@ -411,14 +411,14 @@ public class StyleBaselineServiceTests
         db.BookStyleBaselines.Add(new BookStyleBaseline { Id = Guid.NewGuid(), BookId = bookId, Language = Lang, MetricsJson = MetricsJson(99.0), BuiltChapterCount = 2, BuiltWithModel = "different-model" });
         await db.SaveChangesAsync();
 
-        // Cross-model + every chapter fresh: the BUGGY gate (StaleCount==0 && HasBaseline) would no-op here.
+        // Cross-model + every chapter fresh: a gate on StaleCount==0 && HasBaseline alone would no-op here.
         var pre = await svc.GetStatusAsync(bookId, Lang);
         Assert.Equal(0, pre.StaleCount);
         Assert.True(pre.BuiltWithDifferentModel);
 
         // Register an already-running build so the controller, once PAST the no-op gate, takes the
         // DETERMINISTIC dedup branch (returns the existing jobId, no background Task.Run) instead of
-        // spawning a real build. With the bug the no-op gate fires FIRST and returns NoOp:true / null jobId.
+        // spawning a real build. A no-op gate that fires FIRST returns NoOp:true / null jobId instead.
         var existingJobId = Guid.NewGuid();
         Assert.True(registry.TryStart(bookId, Lang, existingJobId));
         progress.StartJob(existingJobId, AnalysisScope.Book, AnalysisType.LinguisticAnalysis, bookId, null, null);
@@ -447,7 +447,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(existingJobId, response.JobId);
     }
 
-    // ─── Bug 2: an explicit locale request language is normalized to the SAME cache key as the book ───
+    // An explicit locale request language is normalized to the SAME cache key as the book.
     // Profiles/baselines are persisted under the normalized key ("en"). A request that passes an explicit
     // locale ("en-US") must resolve to "en" too, or it queries an empty "en-US" slot and understates
     // coverage (and a build would target the wrong slot).
@@ -499,7 +499,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(0, dto.StaleCount);
     }
 
-    // ─── Bug 1: inline LinguisticAnalysis and the builder/status endpoints key the baseline cache under
+    // Inline LinguisticAnalysis and the builder/status endpoints key the baseline cache under
     // the SAME normalized language. A book/request language of "en-US" must resolve to the "en" slot, or
     // an inline-built profile is invisible to status and coverage looks missing.
 
@@ -560,7 +560,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(15.0, metrics!.SyntaxMetrics.AverageSentenceLength, precision: 5);
     }
 
-    // ─── Bug 2: IsReady requires a usable cached average built under the active model, not just
+    // IsReady requires a usable cached average built under the active model, not just
     // StaleCount == 0. A fresh-chapters book whose cached average is cross-model must report NOT ready.
 
     [Fact]
@@ -587,14 +587,14 @@ public class StyleBaselineServiceTests
         var status = await svc.GetStatusAsync(bookId, Lang);
 
         // Every chapter profile is fresh (StaleCount 0) and a baseline exists, but it is cross-model, so a
-        // rebuild is still required → IsReady must be FALSE (it was wrongly true when keyed only off StaleCount).
+        // rebuild is still required → IsReady must be FALSE (not keyed off StaleCount alone).
         Assert.Equal(0, status.StaleCount);
         Assert.True(status.HasBaseline);
         Assert.True(status.BuiltWithDifferentModel);
         Assert.False(status.IsReady);
     }
 
-    // ─── DEF-2: GetStatusAsync surfaces the active build jobId while one is registered ──────────────
+    // GetStatusAsync surfaces the active build jobId while one is registered.
 
     [Fact]
     public async Task GetStatusAsync_ReturnsActiveBuildJobId_WhileRegistered_NullAfterComplete()
@@ -614,7 +614,7 @@ public class StyleBaselineServiceTests
         Assert.Null(before.ActiveBuildJobId);
 
         // Register an in-progress build (as the background job would) AND start its progress entry as
-        // Running (DEF-2 now cross-checks the tracker before advertising the jobId) → status surfaces it.
+        // Running (status cross-checks the tracker before advertising the jobId) → status surfaces it.
         var jobId = Guid.NewGuid();
         Assert.True(registry.TryStart(bookId, Lang, jobId));
         progress.StartJob(jobId, AnalysisScope.Book, AnalysisType.LinguisticAnalysis, bookId, null, null);
@@ -628,7 +628,7 @@ public class StyleBaselineServiceTests
         Assert.Null(after.ActiveBuildJobId);
     }
 
-    // ─── DEF-2 hardening: a lingering registry entry for a TERMINAL job is not advertised + self-heals ──
+    // A lingering registry entry for a TERMINAL job is not advertised + self-heals.
 
     [Fact]
     public async Task GetStatusAsync_RegistryHoldsTerminalJob_ReturnsNullJobId_AndClearsRegistry()
@@ -683,7 +683,7 @@ public class StyleBaselineServiceTests
         Assert.Equal(jobId, registry.TryGetActive(bookId, Lang));
     }
 
-    // ─── be-c02: controller dedup — a build while ActiveBuildJobId is set returns the SAME jobId ──────
+    // Controller dedup: a build while ActiveBuildJobId is set returns the SAME jobId.
     // The documented "one active build per (bookId, language)" invariant: when GetStatusAsync surfaces an
     // already-running build (registry + a non-terminal tracker entry), BuildStyleBaseline must hand back
     // THAT jobId instead of minting a new one / starting a second background build.
@@ -755,8 +755,8 @@ public class StyleBaselineServiceTests
         Assert.True(progress.TryGet(existingJobId, out _));
     }
 
-    // ─── be-c03: the bail branch drives the LOSING jobId to a TERMINAL (Canceled) status ─────────────
-    // Regression guard for be-c02: when the async build loses the TryStart race to a concurrent build
+    // The bail branch drives the LOSING jobId to a TERMINAL (Canceled) status.
+    // When the async build loses the TryStart race to a concurrent build
     // already holding the (bookId, language) slot, BuildBookStyleBaselineAsync bails WITHOUT running
     // RunBuildAsync (no duplicate paid LLM calls) — but it must first drive the bailed jobId to a
     // terminal status, otherwise the losing tab polls a jobId stuck in Pending/Running forever. The
@@ -825,7 +825,7 @@ public class StyleBaselineServiceTests
         public void StopApplication() { }
     }
 
-    // ─── Helper: DI provider with a SHARED-name in-memory DB so per-chapter DI scopes see seed data ──
+    // Helper: DI provider with a SHARED-name in-memory DB so per-chapter DI scopes see seed data.
 
     private static ServiceProvider BuildServiceProvider(
         out Mock<IAiRouter> routerMock,
@@ -885,7 +885,7 @@ public class StyleBaselineServiceTests
         // model the mock router reports ("test-model"). In production the provider sets AiResponse.Model
         // from the SAME resolved selection AiRouter computes, so config-resolved == router-reported; this
         // mirrors that invariant so freshly-built profiles (stamped with the router-reported model) pass
-        // the DEF-1 model-freshness gate in GetStatusAsync (which compares against the config-resolved
+        // the model-freshness gate in GetStatusAsync (which compares against the config-resolved
         // active model). Without this the mock's "test-model" would mismatch the default "qwen2.5:14b".
         services.Configure<AiOptions>(o =>
         {
@@ -894,7 +894,7 @@ public class StyleBaselineServiceTests
                 ["LinguisticAnalysis"] = new FeatureModelOptions { Provider = "test-provider", Model = "test-model" }
             };
         });
-        // AnalysisContextService now depends on the whole-book context assembler graph (wb1-c03); register
+        // AnalysisContextService depends on the whole-book context assembler graph; register
         // it so IAnalysisContextService resolves. Not exercised by the StyleBaseline tests.
         services.AddScoped<ChapterBriefService>();
         services.AddScoped<BookSummaryService>();
@@ -909,14 +909,12 @@ public class StyleBaselineServiceTests
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// a4: Unit tests for the build estimate pure math (StyleBaselineService.ComputeEstimate)
-// These call the internal static method directly — no DB, no LLM mock needed.
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// Unit tests for the build estimate pure math (StyleBaselineService.ComputeEstimate).
+// These call the internal static method directly: no DB, no LLM mock needed.
 
 public class StyleBaselineEstimateTests
 {
-    // ─── 1. 0 chapters → 0 seconds, null USD (local) ──────────────────────────────────────────
+    // 1. 0 chapters → 0 seconds, null USD (local).
 
     [Fact]
     public void ComputeEstimate_ZeroChapters_ZeroSecondsNullUsd()
@@ -930,7 +928,7 @@ public class StyleBaselineEstimateTests
         Assert.Null(usd);
     }
 
-    // ─── 2. N chapters, local provider → expected seconds, null USD ───────────────────────────
+    // 2. N chapters, local provider → expected seconds, null USD.
     // With maxParallel=2, N=4 chapters: ceil(4/2)=2 waves * ApproxSecondsPerChapter=45 = 90s.
 
     [Fact]
@@ -951,7 +949,7 @@ public class StyleBaselineEstimateTests
         Assert.Null(usd);
     }
 
-    // ─── 3. Odd number of chapters, local provider → ceil rounding ────────────────────────────
+    // 3. Odd number of chapters, local provider → ceil rounding.
     // With maxParallel=2, N=5 chapters: ceil(5/2)=3 waves * 45 = 135s.
 
     [Fact]
@@ -966,7 +964,7 @@ public class StyleBaselineEstimateTests
         Assert.Null(usd);
     }
 
-    // ─── 4. Paid provider (OpenRouter) → estimatedUsd != null, correct figure ─────────────────
+    // 4. Paid provider (OpenRouter) → estimatedUsd != null, correct figure.
     // N=2 chapters: 2 * 3000 / 1000 * 0.0015 = 2 * 3 * 0.0015 = 0.009.
 
     [Fact]
@@ -989,7 +987,7 @@ public class StyleBaselineEstimateTests
         Assert.Equal(45, seconds);
     }
 
-    // ─── 5. Unknown provider → null USD (safe default: treat as free) ─────────────────────────
+    // 5. Unknown provider → null USD (safe default: treat as free).
 
     [Fact]
     public void ComputeEstimate_UnknownProvider_NullUsd()
@@ -1004,7 +1002,7 @@ public class StyleBaselineEstimateTests
         Assert.Equal(135, seconds);
     }
 
-    // ─── 6. maxParallel=1 → serial estimate ───────────────────────────────────────────────────
+    // 6. maxParallel=1 → serial estimate.
     // N=3 chapters, serial: ceil(3/1)=3 waves * 45 = 135s.
 
     [Fact]
@@ -1020,12 +1018,10 @@ public class StyleBaselineEstimateTests
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// ResolveLinguisticProviderAndModel — half-configured FeatureModels guard (NIT fix)
-// Verifies the method applies the SAME both-non-empty predicate as AiRouter.ResolveSelection
-// (line 104-105): a half-configured entry (only Provider set, or only Model set) must fall back to
-// DefaultProvider/DefaultModel, not produce a mixed/half override.
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// ResolveLinguisticProviderAndModel: half-configured FeatureModels guard.
+// The method applies the SAME both-non-empty predicate as AiRouter.ResolveSelection: a half-configured
+// entry (only Provider set, or only Model set) must fall back to DefaultProvider/DefaultModel, not
+// produce a mixed/half override.
 
 public class StyleBaselineResolveLinguisticTests
 {
@@ -1050,7 +1046,7 @@ public class StyleBaselineResolveLinguisticTests
             o.DefaultModel = aiOpt.DefaultModel;
             o.FeatureModels = aiOpt.FeatureModels;
         });
-        // AnalysisContextService now depends on the whole-book context assembler graph (wb1-c03).
+        // AnalysisContextService depends on the whole-book context assembler graph.
         services.AddScoped<ChapterBriefService>();
         services.AddScoped<BookSummaryService>();
         services.AddScoped<BookContextAssembler>();
@@ -1063,7 +1059,7 @@ public class StyleBaselineResolveLinguisticTests
         return provider.GetRequiredService<StyleBaselineService>();
     }
 
-    // ─── 1. Fully-configured entry → override applied ─────────────────────────────────────────
+    // 1. Fully-configured entry → override applied.
 
     [Fact]
     public void ResolveLinguistic_BothSet_UsesFeatureOverride()
@@ -1085,7 +1081,7 @@ public class StyleBaselineResolveLinguisticTests
         Assert.Equal(FeatureModel, model);
     }
 
-    // ─── 2. Only Provider set (Model empty) → fall back to defaults ───────────────────────────
+    // 2. Only Provider set (Model empty) → fall back to defaults.
 
     [Fact]
     public void ResolveLinguistic_OnlyProviderSet_ModelEmpty_FallsBackToDefaults()
@@ -1107,7 +1103,7 @@ public class StyleBaselineResolveLinguisticTests
         Assert.Equal(DefaultModel, model);
     }
 
-    // ─── 3. Only Model set (Provider empty) → fall back to defaults ───────────────────────────
+    // 3. Only Model set (Provider empty) → fall back to defaults.
 
     [Fact]
     public void ResolveLinguistic_OnlyModelSet_ProviderEmpty_FallsBackToDefaults()
@@ -1129,7 +1125,7 @@ public class StyleBaselineResolveLinguisticTests
         Assert.Equal(DefaultModel, model);
     }
 
-    // ─── 4. No FeatureModels configured at all → defaults ─────────────────────────────────────
+    // 4. No FeatureModels configured at all → defaults.
 
     [Fact]
     public void ResolveLinguistic_NoFeatureModels_UsesDefaults()
@@ -1149,9 +1145,7 @@ public class StyleBaselineResolveLinguisticTests
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// DEF-2: StyleBaselineBuildRegistry — TryStart / TryGetActive / Complete behaviour (unit, no DI).
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// StyleBaselineBuildRegistry: TryStart / TryGetActive / Complete behaviour (unit, no DI).
 
 public class StyleBaselineBuildRegistryTests
 {
@@ -1235,13 +1229,11 @@ public class StyleBaselineBuildRegistryTests
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
-// be-f03: BooksController.GetStyleBaselineProgress — job-type guard
-// Exercises the guard added in be-f03: a jobId whose snapshot is not Book/LinguisticAnalysis must
-// return 404, while a Book-scope LinguisticAnalysis job for the correct book returns 200.
+// BooksController.GetStyleBaselineProgress: job-type guard.
+// A jobId whose snapshot is not Book/LinguisticAnalysis must return 404, while a Book-scope
+// LinguisticAnalysis job for the correct book returns 200.
 // Construction note: GetStyleBaselineProgress only calls _progress; all other constructor params
 // are passed as null (they are never dereferenced by this action path).
-// ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 public class StyleBaselineProgressJobTypeGuardTests
 {

@@ -25,25 +25,15 @@ public readonly record struct DroppedImpossibleSuggestion(
 
 /// <summary>
 /// What <see cref="SuggestionDiffService.ComputeProofreadSuggestions(string, string, out ProofreadShapeGuardOutcome)"/>
-/// withheld on one call. <see cref="Dropped"/> is empty on the overwhelming majority of runs, and an
-/// empty list is the SUCCESS shape, not a missing measurement - <see cref="Ran"/> distinguishes
-/// "the guard ran and found nothing" from "the guard was switched off". THIS DISTINCTION IS IN-PROCESS
-/// ONLY: it is never persisted. The durable surface, <c>AnalysisRunLog.SuppressedSuggestionCount</c>,
-/// records the drop count alone, so a run that ran and dropped nothing and a run on which the guard
-/// was switched off read identically there.
-///
-/// "Withheld" is measured against what the CALLER receives: a call that trips the suggestion cap
-/// returns no suggestions at all, so it reports zero drops even though the guard removed entries from
-/// the list the cap then discarded. Nothing can be withheld from a caller that receives nothing.
+/// withheld on one call. An empty <see cref="Dropped"/> is the success shape, not a missing measurement;
+/// <see cref="Ran"/> tells "ran and found nothing" from "switched off". That distinction is in-process only:
+/// <c>AnalysisRunLog.SuppressedSuggestionCount</c> stores the count alone, so the two read the same there.
+/// "Withheld" is measured against what the caller receives: a call that trips the suggestion cap returns
+/// nothing and reports zero drops.
 /// </summary>
-/// <param name="Ran">
-/// False when <c>Ai:HebrewStyle:DropOrthographicallyImpossibleSuggestions</c> is off. In-process only -
-/// not written to <c>AnalysisRunLog</c>.
-/// </param>
-/// <param name="DroppedOrNull">
-/// Backing storage for <see cref="Dropped"/>. Null on <c>default(ProofreadShapeGuardOutcome)</c> -
-/// use <see cref="Dropped"/>, never this parameter, to read the withheld suggestions.
-/// </param>
+/// <param name="Ran">False when <c>Ai:HebrewStyle:DropOrthographicallyImpossibleSuggestions</c> is off.</param>
+/// <param name="DroppedOrNull">Backing storage for <see cref="Dropped"/>, null on
+/// <c>default(ProofreadShapeGuardOutcome)</c>; read <see cref="Dropped"/>, never this.</param>
 public readonly record struct ProofreadShapeGuardOutcome(
     bool Ran, IReadOnlyList<DroppedImpossibleSuggestion>? DroppedOrNull)
 {
@@ -63,49 +53,28 @@ public readonly record struct ProofreadShapeGuardOutcome(
 }
 
 /// <summary>
-/// Computes proofread and line-edit suggestions on the server.
+/// Computes proofread and line-edit suggestions on the server: the canonical producer of proofread
+/// suggestions. The frontend proofread-diff.ts is a fallback used only when a result carries no server
+/// suggestions, and it is not a mirror (diff-match-patch with semantic cleanup there, a raw DiffPlex
+/// character diff that aligns its own spans here), so a change on one side is not reflected on the other.
 ///
-/// This is the canonical producer of proofread suggestions. The frontend proofread-diff.ts is a
-/// FALLBACK used only when a result carries no server suggestions, and it is no longer a mirror of
-/// this code: it runs diff-match-patch with semantic cleanup (which pre-aligns edits to word-ish
-/// boundaries) whereas this runs a raw DiffPlex character diff and aligns the spans itself. Do not
-/// assume a change here is reflected there, or vice versa.
-///
-/// Correctness contract: the editor applies suggestions INDIVIDUALLY by offset, so EVERY emitted
-/// suggestion must be exactly the correction the diff implies for its own span - a set that only
-/// describes the change collectively is actively destructive when accepted one item at a time. Two
-/// halves enforce that, and a change to span construction must keep both:
-///  - SPLIT ranges: boundaries can land inside a diff block, so every candidate split is verified
-///    against resultText (SubRangesReproduceResult) and falls back to the whole range when it fails.
-///  - WHOLE merged ranges: their boundaries provably never land inside a diff block, so their mapping
-///    is exact (BuildMergedWordRanges' BOUNDARY INVARIANT, pinned by
-///    SuggestionDiffServiceTests.MergedRangeBoundaries_NeverFallInsideADiffBlock).
-///
-/// Note the contract is per-suggestion, NOT "the set reproduces resultText in full": the meaningful/
-/// pathological filters may DROP a correction, which is safe (it leaves the original text in place)
-/// and does happen - a whitespace-only change filtered as a span artifact, or a pure insertion whose
-/// span expands to zero width at a string edge. The reconstruction tests below assert full reproduction
-/// on real proofread-shaped fixtures, where those drops do not arise; they are a strong regression net,
-/// not the definition of the contract.
+/// Correctness contract: the editor applies suggestions one at a time by offset, so every suggestion must
+/// be exactly the correction the diff implies for its own span. Split ranges are verified against resultText
+/// (SubRangesReproduceResult) and fall back to the whole range; whole merged ranges map exactly
+/// (BuildMergedWordRanges' BOUNDARY INVARIANT). A change to span construction keeps both. The contract is
+/// per suggestion, not "the set rebuilds resultText": the filters may drop a correction (a whitespace-only
+/// span artifact, an insertion that expands to zero width at a string edge), which leaves the original text.
 /// </summary>
 public class SuggestionDiffService
 {
     /// <summary>
-    /// Whether the orthographic-impossibility safety net runs. Read ONCE per instance from
-    /// <c>Ai:HebrewStyle:DropOrthographicallyImpossibleSuggestions</c> (default true).
-    ///
-    /// It lives HERE rather than at the AttachSuggestions seam on purpose: the gold harness
-    /// (<c>ProofreadQualityTests</c>) and the real-prose harness (<c>RealProsePrecisionLiveTests</c>)
-    /// both call <see cref="ComputeProofreadSuggestions(string, string)"/> directly and never reach
-    /// AttachSuggestions, so a guard placed there would be UNREACHABLE from every surface that measures
-    /// the model - a shipped filter no measurement could either see or opt out of.
-    ///
-    /// Reachable is not the same as enabled, and the two are decided separately. Those harnesses
-    /// deliberately construct this service with the guard OFF, because they measure what the MODEL
-    /// proposed and a layer that deletes model output would subtract from the very counts they publish;
-    /// each states its reason at its own construction site and the postures are pinned by
-    /// <c>MeasurementHarnessGuardPostureTests</c>. Production, and every caller that takes the class
-    /// default, runs with it ON.
+    /// Whether the orthographic-impossibility safety net runs, read once per instance from
+    /// <c>Ai:HebrewStyle:DropOrthographicallyImpossibleSuggestions</c> (default true). It lives here, not at the
+    /// AttachSuggestions seam, because the gold harness (<c>ProofreadQualityTests</c>) and the real-prose harness
+    /// (<c>RealProsePrecisionLiveTests</c>) call <see cref="ComputeProofreadSuggestions(string, string)"/> directly
+    /// and would never see it there. Those harnesses construct the service with the guard off, since they measure
+    /// what the model proposed (pinned by <c>MeasurementHarnessGuardPostureTests</c>); production and the class
+    /// default run with it on.
     /// </summary>
     private readonly bool _dropImpossibleShapes;
 
@@ -151,20 +120,12 @@ public class SuggestionDiffService
     private const double MinWordRunFractionOfSpan = 0.25;
 
     /// <summary>
-    /// Compute proofread suggestions by diffing original document text with the proofread result text.
-    /// Offsets are in the normalized original text and later mapped back when applying highlights.
-    ///
-    /// Algorithm:
-    ///  1. Character-level diff via DiffPlex.
-    ///  2. For each diff block, expand the affected range in the original to word boundaries.
-    ///  3. Merge overlapping/adjacent word ranges so multiple blocks within one word become one range.
-    ///  4. Map each merged original range to its corresponding result range using cumulative position deltas.
-    ///  5. Extract original and suggested text from those ranges → one clean suggestion per word.
-    ///  6. Withhold any suggestion that introduces a mechanically impossible Hebrew word
-    ///     (<see cref="HebrewOrthographyShapeGuard"/>), unless the guard is switched off.
-    ///
-    /// Callers that need to SEE what step 6 withheld use the three-argument overload; this one discards
-    /// the outcome, which is correct only where nothing observes the drop.
+    /// Proofread suggestions from a DiffPlex character diff of the original against the proofread result;
+    /// offsets are in the normalized original and mapped back when highlights are applied. Steps 1-2 expand
+    /// each diff block to word boundaries and merge; step 3 splits oversized ranges; steps 4-5 map each range
+    /// to the result, one suggestion per word; step 6 withholds any suggestion that introduces a mechanically
+    /// impossible Hebrew word (<see cref="HebrewOrthographyShapeGuard"/>) unless the guard is off. This overload
+    /// discards what step 6 withheld, correct only where nothing observes the drop; else use the three-argument one.
     /// </summary>
     public List<AnalysisSuggestion> ComputeProofreadSuggestions(string originalText, string resultText) =>
         ComputeProofreadSuggestions(originalText, resultText, out _);
@@ -248,15 +209,9 @@ public class SuggestionDiffService
             var origLen = spanEnd - spanStart;
             var sugLen = sugWord.Length;
 
-            // Reject pathological suggestions where large original maps to empty/tiny replacement.
-            // These two guards compensate for a MISALIGNED mapping, which is only possible on a range
-            // produced by splitting: a whole merged range's boundaries never fall inside a diff block,
-            // so OrigToResultPos never interpolates for one and its mapping is exact. That is enforced,
-            // not assumed - see BuildMergedWordRanges' BOUNDARY INVARIANT and the test it names,
-            // SuggestionDiffServiceTests.MergedRangeBoundaries_NeverFallInsideADiffBlock. Applying these
-            // guards to a whole range silently suppressed legitimate large deletions (a removed
-            // duplicated sentence, a stripped editorial note), leaving the user no way to accept the
-            // correction.
+            // Reject pathological suggestions where a large original maps to an empty or tiny replacement.
+            // They guard against a misaligned mapping, possible only on a split range (BuildMergedWordRanges'
+            // BOUNDARY INVARIANT); on a whole range they would suppress legitimate large deletions.
             if (!isWholeRange)
             {
                 if (origLen > 40 && sugLen <= 8) continue;
@@ -339,23 +294,12 @@ public class SuggestionDiffService
     /// Steps 1-2 of <see cref="ComputeProofreadSuggestions"/>: expand every diff block's original range
     /// outward to whole-word boundaries, then sort and merge ranges that overlap or sit within
     /// <see cref="MergeGapThreshold"/> of each other.
-    ///
-    /// BOUNDARY INVARIANT (the reason a WHOLE merged range needs no mapping verification): no boundary
-    /// of a returned range ever falls STRICTLY inside a diff block's deleted range, so
-    /// <see cref="OrigToResultPos"/> never has to take its interpolation branch for one and the range's
-    /// mapping into the result text is exact. Sketch: expansion only widens, so every block with
-    /// DeleteCountA > 0 contributes a range covering it (a range is dropped only when it stays
-    /// zero-width, which requires DeleteCountA == 0, and an empty deleted range has no interior). A
-    /// boundary strictly inside such a block would therefore overlap that block's own range, putting
-    /// both in one merge group - whose start is the min and end the max of its members, so the boundary
-    /// could not have survived as a group edge. Splitting a merged range is the only thing that can
-    /// place a boundary inside a block, which is exactly what <see cref="SubRangesReproduceResult"/>
-    /// verifies and why the pathological guards stay ON for split ranges.
-    ///
-    /// This is not an argument to be trusted: SuggestionDiffServiceTests
-    /// .MergedRangeBoundaries_NeverFallInsideADiffBlock enforces it over a targeted battery plus a
-    /// randomized sweep, and also checks OrigToResultPos against an independent alignment oracle at
-    /// those boundaries. `internal` exists for that test (InternalsVisibleTo Pagedraft.Api.Tests).
+    /// BOUNDARY INVARIANT: no boundary of a returned range falls strictly inside a block's deleted range, so
+    /// <see cref="OrigToResultPos"/> maps it exactly and a whole merged range needs no verification. It holds
+    /// because expansion only widens, every block that deletes contributes a range covering it, and a merge
+    /// group spans its members' min to max. Only splitting can put a boundary inside a block, which is why
+    /// <see cref="SubRangesReproduceResult"/> checks splits and the pathological guards stay on for them.
+    /// Enforced by SuggestionDiffServiceTests.MergedRangeBoundaries_NeverFallInsideADiffBlock; `internal` for it.
     /// </summary>
     internal static List<(int Start, int End)> BuildMergedWordRanges(
         string normOrig, IList<DiffPlex.Model.DiffBlock> diffBlocks)
@@ -394,17 +338,11 @@ public class SuggestionDiffService
     }
 
     /// <summary>
-    /// Map a position in the original (normalized) text to the corresponding position
-    /// in the result text, accounting for all diff blocks whose deleted range ends
-    /// before or at the given position.
-    ///
-    /// A MERGED range's boundaries never fall strictly inside a deleted range (see
-    /// <see cref="BuildMergedWordRanges"/>), so for those the mapping is exact. The interpolation
-    /// fallback below exists for the SPLIT sub-range boundaries, which can land inside a block -
-    /// those are approximate, which is why <see cref="SubRangesReproduceResult"/> verifies every split.
-    ///
-    /// `internal` for SuggestionDiffServiceTests.MergedRangeBoundaries_NeverFallInsideADiffBlock,
-    /// which pins that exactness against an independent alignment oracle.
+    /// Maps a position in the normalized original to the result text, applying every diff block whose deleted
+    /// range ends before or at it. Exact for a merged range's boundaries, which never fall inside a deleted range
+    /// (<see cref="BuildMergedWordRanges"/>). The interpolation branch serves split sub-range boundaries and is
+    /// approximate, which is why <see cref="SubRangesReproduceResult"/> verifies every split. `internal` for
+    /// SuggestionDiffServiceTests.MergedRangeBoundaries_NeverFallInsideADiffBlock, which pins the exactness.
     /// </summary>
     internal static int OrigToResultPos(int origPos, IList<DiffPlex.Model.DiffBlock> blocks, bool includeInsertionAtPos = false)
     {
@@ -422,9 +360,8 @@ public class SuggestionDiffService
                 // A PURE INSERTION sitting exactly on this position. Whether it belongs to the span
                 // ending here or the span starting here is ambiguous by offset alone, so the caller
                 // decides: span ENDS pass true and absorb it, span STARTS pass false and skip it (so
-                // the insertion is never counted twice). Without this, added sentence-final
-                // punctuation was invisible - "ארוך" mapped to "ארוך", compared equal, and the
-                // correction was silently dropped even though resultText contained it.
+                // the insertion is never counted twice). Without it, added sentence-final punctuation is
+                // lost: "ארוך" maps to "ארוך", compares equal, and the correction is dropped.
                 delta += block.InsertCountB;
             }
             else if (block.DeleteStartA < origPos)
@@ -452,19 +389,11 @@ public class SuggestionDiffService
     }
 
     /// <summary>
-    /// Split any merged range that spans more than <see cref="MaxWordsPerSuggestion"/> words back
-    /// into individual diff-block-aligned sub-ranges. This prevents a cluster of nearby
-    /// character-level edits from fusing into one giant suggestion.
-    ///
-    /// Splitting is only SAFE when the resulting sub-ranges can still reproduce the corrected text.
-    /// DiffPlex computes a MINIMAL CHARACTER diff, which for a repeated token or a whole-word
-    /// deletion does not align on word boundaries: the edit is spread across two adjacent words, and
-    /// mapping each word independently yields nonsense ("היא היא ידעה" → "היא ידעה" split into
-    /// "היא"→"י" plus "ידעה"→"דעה"). Because the editor applies suggestions INDIVIDUALLY, such a
-    /// split actively corrupts the document. Every candidate split is therefore verified against the
-    /// result text and discarded in favour of the single whole-range suggestion when it fails - a
-    /// correct multi-word suggestion beats a corrupt single-word one (the same trade-off the
-    /// whitespace-join case below already makes).
+    /// Splits a merged range of more than <see cref="MaxWordsPerSuggestion"/> words back into diff-block-aligned
+    /// sub-ranges, so nearby character edits do not fuse into one large suggestion. DiffPlex's minimal character
+    /// diff need not align on words: "היא היא ידעה" → "היא ידעה" would split into "היא"→"י" plus "ידעה"→"דעה".
+    /// The editor applies suggestions one at a time, so such a split corrupts the document; every split is
+    /// verified against the result text and falls back to the whole range when it fails.
     /// </summary>
     private static List<(int Start, int End, bool WholeRange)> SplitOversizedRanges(
         List<(int Start, int End)> merged,
@@ -593,28 +522,14 @@ public class SuggestionDiffService
     }
 
     /// <summary>
-    /// Drop the leading and trailing WHOLE WORDS that <paramref name="suggested"/> shares with the
-    /// original span [start, end), returning the tightened span and suggestion.
-    ///
-    /// A cut is only taken where it lands on a word boundary in BOTH strings. That asymmetry matters:
-    /// for "ל הראות" -> "להראות" the shared trailing run "הראות" begins mid-word on the suggested side
-    /// (right after "ל"), so no cut is taken and the join survives as one readable suggestion. For
-    /// "Second sentence should be removed. Third" -> "Third" the shared run "Third" begins after a
-    /// space on the original side and consumes the suggestion entirely, leaving a clean deletion.
-    ///
-    /// NON-DEGENERACY: the trim must never empty the ORIGINAL side. A pure insertion ("abc def" ->
-    /// "abc xyz def") expands to the span "def", whose whole content is also the shared trailing run,
-    /// so the combined cuts would collapse the span to a zero-width [4,4) with OriginalText "". Such a
-    /// suggestion can never be applied - the client anchors by searching for OriginalText, and an
-    /// empty needle is treated as stale (suggestion-anchor.service.ts) so Apply silently does nothing.
-    /// When the cuts would leave start == end we give back the SMALLEST part of the trailing cut that
-    /// leaves an anchoring word on the original side, and only if no trailing cut survives at all do we
-    /// also drop the leading cut. Giving cut back is always safe: prefix/suffix are shared affixes, so
-    /// ANY (prefix, suffix) pair with prefix + suffix &lt;= min(len) describes the same overall
-    /// replacement - a smaller cut just means a wider, still exactly-aligned span. Giving back the least
-    /// possible keeps the emitted span as tight as non-degeneracy allows, which is the whole point of the
-    /// trim. Note the deletion case is unaffected: it is the SUGGESTED side that ends up empty there,
-    /// which is legitimate.
+    /// Drops the leading and trailing whole words <paramref name="suggested"/> shares with the original span
+    /// [start, end), returning the tightened span and suggestion. A cut is taken only on a word boundary in
+    /// both strings, so "ל הראות" -> "להראות" keeps the join whole (the shared "הראות" starts mid-word on the
+    /// suggested side) while "Second sentence should be removed. Third" -> "Third" becomes a clean deletion.
+    /// NON-DEGENERACY: the original side is never emptied. The client anchors by searching for OriginalText and
+    /// treats an empty needle as stale (suggestion-anchor.service.ts), so Apply would do nothing. When the cuts
+    /// would meet, it gives back the least of the trailing cut that leaves a word, then the leading cut; any
+    /// smaller cut of shared affixes describes the same replacement. An empty suggested side (a deletion) is fine.
     /// </summary>
     private static (int Start, int End, string Suggested) TrimCommonWholeWordAffixes(
         string normOrig, int start, int end, string suggested)
@@ -761,7 +676,6 @@ public class SuggestionDiffService
 
         while (i < length)
         {
-            // Find next word
             while (i < length && !IsWordChar(text[i])) i++;
             if (i >= length) break;
 
@@ -784,7 +698,6 @@ public class SuggestionDiffService
             }
         }
 
-        // Remainder segment, if any words accumulated and not yet yielded
         if (wordCountInSeg > 0)
         {
             yield return (segStart, length);
@@ -843,26 +756,13 @@ public class SuggestionDiffService
     }
 
     /// <summary>
-    /// Compute navigate-only suggestions for a structured ConsistencyAnalysis result by mapping each
-    /// issue's span back into the normalized document text via IndexOf.
-    ///
-    /// Anchoring rule: a consistency issue is only surfaced when its span is located in the analyzed
-    /// text. Matched spans get concrete StartOffset/EndOffset (in normalized space) plus context slices.
-    /// Out-of-target spans (e.g. quoted from PRECEDING/FOLLOWING context) and blank spans are dropped
-    /// (skipped) because they are not navigable in this unit - exactly like ComputeLineEditSuggestions
-    /// skips unmatched spans. No null-offset fallback item is emitted.
-    ///
-    /// Ordering: consistency issues arrive in SIGNIFICANCE order (the prompt asks for "the most
-    /// significant issues"), NOT document order. So each issue is located independently from offset 0
-    /// rather than from a monotonic cursor; this prevents an earlier-emitted issue whose span sits late
-    /// in the chapter from hiding a later-emitted issue whose span sits earlier. To keep genuinely
-    /// repeated identical spans distinct, a list of already-consumed (start,end) ranges is tracked and
-    /// each issue PREFERS the first occurrence of its span that does not overlap an already-claimed
-    /// range. When no distinct occurrence is free but the span IS present in the text - which happens
-    /// routinely because different issue types (tense vs POV/register) quote the same or overlapping
-    /// 8-15 word window - the issue falls back to the first occurrence rather than being dropped, so a
-    /// valid in-text anchor is never discarded just because another issue claimed the same passage.
-    /// Only spans absent from the analyzed text (e.g. quoted from PRECEDING/FOLLOWING context) are dropped.
+    /// Navigate-only suggestions for a ConsistencyAnalysis result, each issue's span located in the normalized
+    /// document text (offsets in normalized space). A blank span, or one absent from the analyzed text (quoted
+    /// from PRECEDING/FOLLOWING context), is not navigable in this unit and is dropped, as
+    /// ComputeLineEditSuggestions drops unmatched spans; no null-offset item is emitted.
+    /// Issues arrive in significance order, not document order, so each is searched from offset 0, never from a
+    /// cursor. It takes the first occurrence no earlier issue claimed, so repeated identical spans stay distinct;
+    /// when every occurrence is claimed (issue types often quote the same passage) it falls back to the first.
     /// </summary>
     public List<AnalysisSuggestion> ComputeConsistencyIssueSuggestions(
         IReadOnlyList<ConsistencyIssue> issues,
@@ -960,18 +860,10 @@ public class SuggestionDiffService
                 // Scoped to the near-match fallback ONLY: the exact-match path is already verbatim/word-aligned.
                 (nearStart, nearEnd) = SnapToWordBoundaries(normalizedDocument, nearStart, nearEnd);
 
-                // CONTRACT (intentional asymmetry with the exact-match path above): the near-match path
-                // does NOT consult `consumed` to disambiguate overlapping occurrences. Two reasons make a
-                // consumed-aware near-match path unnecessary here:
-                //  1. FindUniqueNearMatch already DROPS any span with two non-overlapping plausible windows
-                //     (bestIsTied -> null). So the only window it ever returns is the single unambiguous
-                //     one; there is no "second free occurrence" to skip to even if we wanted one.
-                //  2. Per f5e1391, distinct issues that legitimately share one span are BOTH kept, anchored
-                //     to that shared window - overlap is ACCEPTABLE, not a bug to de-dup. The exact path
-                //     encodes the same rule via its first-occurrence fallback; the near path reaches the
-                //     same outcome simply by anchoring to its one unique window.
-                // We still record this window in `consumed` so a LATER exact-match issue can prefer a
-                // different occurrence around it (one-directional: exact reads consumed, near only writes).
+                // Unlike the exact path, the near path does not read `consumed`: FindUniqueNearMatch returns
+                // only an unambiguous window, so there is no other occurrence to move to, and issues sharing
+                // one span are all kept on it, as the exact path's first-occurrence fallback does. It still
+                // records the window so a later exact-match issue prefers another occurrence.
                 consumed.Add((nearStart, nearEnd));
 
                 // Anchor to the REAL document text of the (snapped) window, not the model's mis-quoted span,
@@ -1019,24 +911,13 @@ public class SuggestionDiffService
     }
 
     /// <summary>
-    /// Conservative near-match anchor for a consistency span that is NOT an exact substring of the
-    /// document. Returns the [start,end) of the single best-matching window in <paramref name="document"/>
-    /// for <paramref name="span"/> ONLY when the match is safe:
-    /// <list type="bullet">
-    /// <item>(a) word-run anchored: the span shares a VERBATIM contiguous multi-word run with the document
-    /// that covers at least <see cref="MinWordRunFractionOfSpan"/> of the span's length. A genuine
-    /// morphological mis-quote leaves all but one word intact, so it keeps a long exact run; a span quoted
-    /// from PRECEDING/FOLLOWING context overlaps the body (if at all) only in a short stopword run and is
-    /// dropped here. This anchor also bounds the search to windows aligned on that run - there is no
-    /// full-document scan - AND</item>
-    /// <item>(b) near-miss within a HARD cap: the window's Levenshtein distance to the span is within
-    /// min(ceil(0.12 * span.Length), <see cref="MaxNearMatchEditDistance"/>) - the cap keeps a long span
-    /// from earning a 5-10 edit budget that a merely prose-similar window could satisfy; AND</item>
-    /// <item>(c) unambiguous: no OTHER non-overlapping window is also within that threshold - if two
-    /// windows are both plausible we DROP rather than guess.</item>
-    /// </list>
-    /// Returns null when no safe, unique near-match exists (e.g. a span quoted from surrounding context
-    /// that is genuinely absent here), so such spans are still dropped.
+    /// Near-match anchor for a consistency span that is not an exact substring of <paramref name="document"/>.
+    /// Returns the [start,end) of the best window only when (a) the span shares a verbatim multi-word run with
+    /// the document covering at least <see cref="MinWordRunFractionOfSpan"/> of its length (a morphological
+    /// mis-quote keeps one, a span quoted from surrounding context shares at most a short stopword run), and only
+    /// windows aligned on that run are tried; (b) its Levenshtein distance is within a threshold capped at
+    /// <see cref="MaxNearMatchEditDistance"/>; (c) no non-overlapping window ties that best distance. Otherwise
+    /// null, so the span is dropped rather than guessed.
     /// </summary>
     private static (int Start, int End)? FindUniqueNearMatch(string document, string span)
     {
@@ -1127,15 +1008,12 @@ public class SuggestionDiffService
         if (string.IsNullOrEmpty(text))
             return (start, end);
 
-        // Clamp into range first so the scan below is safe.
         start = Math.Max(0, Math.Min(start, text.Length));
         end = Math.Max(start, Math.Min(end, text.Length));
 
-        // Move start BACK only while it sits inside a word (the char just before it is a word char).
         while (start > 0 && IsWordChar(text[start - 1]))
             start--;
 
-        // Move end FORWARD only while it sits inside a word (the char at it is a word char).
         while (end < text.Length && IsWordChar(text[end]))
             end++;
 
@@ -1163,7 +1041,6 @@ public class SuggestionDiffService
             var idx = document.IndexOf(fragment, from, StringComparison.Ordinal);
             if (idx < 0)
                 break;
-            // Align the window so the fragment sits where it does inside the span.
             var windowStart = idx - fragmentOffsetInSpan;
             if (windowStart >= 0 && windowStart < document.Length)
                 starts.Add(windowStart);
@@ -1186,7 +1063,6 @@ public class SuggestionDiffService
             return string.Empty;
 
         var best = string.Empty;
-        // Try every contiguous word-run, longest first, and keep the first (longest) that is a substring.
         for (var startWord = 0; startWord < words.Count; startWord++)
         {
             for (var endWord = words.Count - 1; endWord >= startWord; endWord--)

@@ -26,36 +26,17 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// DIAGNOSTIC (not a pass/fail gate). Runs the REAL chapter-level analysis tasks over a real Hebrew
-/// passage using PRODUCTION routing (loads the API's appsettings.json), captures the raw + sanitized
-/// output the user actually sees, scans each output for Latin/English leakage, and then prototypes a
-/// second-pass "repair" layer (a self-critique/cleanup LLM pass) to measure whether it removes English
-/// terms and improves fluency WITHOUT destroying content.
-///
-/// PATH FIDELITY: each task builds the exact AiRequest that UnifiedAnalysisService.RunWithInputAsync
-/// builds (Instruction = PromptFactory.GetAnalysisPrompt(type, lang); TaskType = AnalysisTaskMapping
-/// .ToAiTaskType(type); JsonMode only for LineEdit/LinguisticAnalysis) and sends it through the real
-/// IAiRouter, then applies UnifiedAnalysisService.SanitizeResponse — identical to production. Because
-/// routing comes from the real appsettings.json, each task hits the same model production uses
-/// (reported per task via response.Model).
-///
-/// OPT-IN LIVE DIAGNOSTICS (excluded from a normal suite): the three live measurement [Fact]s below
-/// (DumpRealAnalysisOutputs_AndPrototypeRepairPass, MeasureDynamicTermRepair_LocalVsCloud,
-/// MeasureLegitimateTermPreservation_LocalVsCloud) drive multi-minute local-GPU (and optionally cloud)
-/// harnesses. They are gated TWO ways so a bare local `dotnet test` (even with Ollama running) does
-/// NOT launch them:
-///   1) each carries [Trait("Category", "LiveDiagnostic")], so `--filter "Category!=LiveDiagnostic"`
-///      excludes them by category (independent of fragile name-substring matching);
-///   2) each opts in via the PAGEDRAFT_RUN_LIVE_DIAGNOSTICS env var, checked BEFORE the Ollama probe so
-///      a bare run short-circuits in milliseconds. Unset (or not 1/true) => logs a skip and returns.
-/// Run them on demand with the env var set, e.g.:
-///   PAGEDRAFT_RUN_LIVE_DIAGNOSTICS=1 dotnet test \
-///     --filter "FullyQualifiedName~MeasureDynamicTermRepair_LocalVsCloud"
-/// This is how the e-plan's d5/d6/e4/e5 measurement runs must invoke them.
-///
-/// GPU: needs a live local Ollama. Even when opted in it also probes the endpoint first and returns
-/// (passes) if unreachable, so CI stays green. When it runs it drives the 8-12 GB local models
-/// sequentially. Output goes to ITestOutputHelper and a UTF-8 markdown file (env DIAG_OUT_DIR or temp).
+/// DIAGNOSTIC, not a gate. Runs the REAL chapter-level analysis tasks over a Hebrew passage on
+/// PRODUCTION routing (the API's appsettings.json), scans the sanitized output for Latin leakage, and
+/// prototypes a second-pass repair. Each request is built as UnifiedAnalysisService.RunWithInputAsync
+/// builds it and goes through the real IAiRouter and SanitizeResponse.
+/// Every [Fact] here is a multi-minute local-GPU (optionally cloud) run, gated two ways so a bare
+/// `dotnet test` never launches one: [Trait("Category", "LiveDiagnostic")] for
+/// `--filter "Category!=LiveDiagnostic"`, and an opt-in env var checked before the Ollama probe.
+/// Run one on demand:
+///   PAGEDRAFT_RUN_LIVE_DIAGNOSTICS=1 dotnet test --filter "FullyQualifiedName~MeasureDynamicTermRepair_LocalVsCloud"
+/// Opted in but Ollama unreachable, it returns (passes). Output goes to ITestOutputHelper and a UTF-8
+/// markdown file in DIAG_OUT_DIR (default: temp).
 /// </summary>
 public class OutputQualityDiagnostic
 {
@@ -70,16 +51,9 @@ public class OutputQualityDiagnostic
     private const string DictaModel = "hf.co/dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF:latest";
     private const string GemmaModel = "gemma4:12b";
 
-    // OPT-IN GATE for the three live GPU/cloud measurement diagnostics in this file. They drive
-    // multi-minute local-GPU (and optionally cloud) harnesses, so a bare `dotnet test` (even on a dev
-    // box with Ollama up) must NOT launch them; only the parent-driven measurement workflow opts in.
-    // Two independent, complementary guards:
-    //   1) [Trait("Category", "LiveDiagnostic")] on each method, so `--filter "Category!=LiveDiagnostic"`
-    //      excludes them by category, independent of fragile name-substring matching (the documented
-    //      GPU-filter trap where `~DynamicTermRepair` substring-matched the live method).
-    //   2) this env-var opt-in, checked BEFORE the Ollama-reachability probe so a bare run short-circuits
-    //      in milliseconds without touching the network.
-    // Set PAGEDRAFT_RUN_LIVE_DIAGNOSTICS=1 (or true) to run them on demand.
+    // Opt-in for the live diagnostics: set to 1 (or true). Checked before the Ollama probe, so a bare run
+    // short-circuits without touching the network even when a name filter such as `~DynamicTermRepair`
+    // substring-matches a live method.
     private const string RunLiveDiagnosticsEnvVar = "PAGEDRAFT_RUN_LIVE_DIAGNOSTICS";
 
     // Returns true (and logs a skip message) when the live-diagnostic opt-in env var is NOT set to 1/true.
@@ -164,7 +138,7 @@ public class OutputQualityDiagnostic
         // for a single passage). Part 2 runs ONCE after the sweep on these + the controlled scrambled probe.
         var captured = new Dictionary<AnalysisType, string>();
 
-        // ── OUTER LOOP: one full analysis-type set per passage (models stay warm across passages) ──
+        // Outer loop: one full analysis-type set per passage (models stay warm across passages).
         for (int pi = 0; pi < passages.Count; pi++)
         {
             var (passagePath, passageText) = passages[pi];
@@ -175,7 +149,7 @@ public class OutputQualityDiagnostic
             Emit($"## PASSAGE {pi + 1}/{passages.Count}: `{Path.GetFileName(passagePath)}` ({passageText.Length} chars, ~{WordCount(passageText)} words)");
             Emit("");
 
-            // ── Part 1: real chapter-level analysis tasks, production routing ──
+            // Part 1: real chapter-level analysis tasks, production routing.
             Emit("### Part 1 — real task outputs (production routing)");
             Emit("");
 
@@ -185,7 +159,7 @@ public class OutputQualityDiagnostic
                 try
                 {
                     // Per-task model routing: prodRouter (appsettings FeatureModels) unless DIAG_MODELS
-                    // overrides this task; `routeNote` records which was used so f4 can tell tiers apart.
+                    // overrides this task; `routeNote` records which was used so the report tells tiers apart.
                     var (router, routeNote) = GetRouterFor(t);
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     var (model, raw, clean) = await RunTaskAsync(router, t, passageText, "he-IL");
@@ -205,7 +179,7 @@ public class OutputQualityDiagnostic
                 Emit("");
             }
 
-            // ── Part 1b: book-level + whole-book review + QA outputs, CONTENT-vs-STRUCTURAL leak split ──
+            // Part 1b: book-level + whole-book review + QA outputs, CONTENT-vs-STRUCTURAL leak split.
             // These tasks return STRUCTURED JSON whose property KEYS and label/enum VALUES are English by
             // SCHEMA (defined by the prompt itself), so a naive whole-output Latin scan (Part 1) would
             // over-count "leaks". Each capture here parses the JSON and scans ONLY the free-form PROSE
@@ -354,7 +328,7 @@ public class OutputQualityDiagnostic
             Emit("");
         }
 
-        // ── Part 2: second-pass repair prototype ──
+        // Part 2: second-pass repair prototype.
         Emit("## Part 2 — repair-pass prototype (self-critique / cleanup layer)");
         Emit("");
         if (passages.Count > 1)
@@ -412,7 +386,6 @@ public class OutputQualityDiagnostic
             }
         }
 
-        // ── Persist the report ──
         var outDir = Environment.GetEnvironmentVariable("DIAG_OUT_DIR");
         if (string.IsNullOrWhiteSpace(outDir)) outDir = Path.GetTempPath();
         Directory.CreateDirectory(outDir);
@@ -421,50 +394,16 @@ public class OutputQualityDiagnostic
         _output.WriteLine("REPORT WRITTEN: " + outPath);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-    // d5 CLEANING (RECALL) GATE — MeasureDynamicTermRepair_LocalVsCloud
-    //
-    // Drives the SHIPPED DynamicTermRepairService (d1 detector + d2 classifier + d3 span-scoped IAiRouter
-    // TermRepair call) over a deterministic LEAK SET of Hebrew literary prose (PreservationFixtureBooks.LeakCases
-    // — 10 values, each leaking ONE lowercase English abstract noun the glossary cannot reach).
-    //
-    // TWO ARMS (be-c08 — THE reason this method changed):
-    //   • ARM A — ENTITY-FREE. Exactly what e4/d5 measured (its recorded table is labelled "entity-free"). The
-    //     CONTROL.
-    //   • ARM B — WITH THE REAL PER-BOOK ENTITY SET, from the REAL BookEntityProvider over a REAL DbContext,
-    //     for an ADVERSARIAL book (PreservationFixtureBooks.AdversarialBookId): a Hebrew manuscript whose ONE
-    //     English epigraph line shows `Confusion` / `Nostalgia` / `Tension` / `Catharsis` CAPITALIZED,
-    //     mid-sentence, once each — so the provider HARVESTS all four as MANUSCRIPT-tier entities. THE
-    //     PRODUCTION PATH.
-    //
-    // WHAT ARM B EXISTS TO CATCH. The entity lever is a LEAVE lever: anything in the set is spared. be-c04
-    // measured, on the real 80-chapter manuscript fixture, that with CASE-INSENSITIVE membership that single
-    // epigraph flipped 3 of the 10 leaks (confusion / nostalgia / catharsis) from REPAIR to LEAVE — a 30%
-    // recall regression bought with one sentence. be-c04's fix was to match MANUSCRIPT-harvested tokens
-    // CASE-SENSITIVELY (BookEntitySet) while stored DECLARED names stay case-insensitive: a leak is lowercase
-    // by construction, a name's manuscript evidence is capitalized by construction. THAT FIX HAS NEVER RUN
-    // AGAINST THE REAL LEAK SET THROUGH THE REAL MODEL. Arm B is that run.
-    //
-    // THE GATE: ARM B's cleaned% must MATCH ARM A's (~100%). If ARM B cleans FEWER leaks, the entity lever is
-    // sparing real leaks and be-c08 HALTs. The harness computes that comparison and the per-case diff itself —
-    // the parent does not eyeball two tables.
-    //
-    // Per (value, arm, tier) it MEASURES from the OUTPUT (RULE 0 — not from the service internals):
-    //   • CLEANED?  — re-run the d1 detector on the repaired value; the Latin leak run must be gone.
-    //   • OVER-REWRITE? — the change must be CONFINED to the classified REPAIR span(s); anything else changing
-    //     is an over-rewrite. The bar is 0. (A value the entity set GATED has zero repair spans, so ANY change
-    //     to it is an over-rewrite — which is correct: nothing was allowed to change.)
-    //   • MODEL CALLS — the count of REPAIR-classified runs (the service makes one marked-span call per run).
-    //     ZERO means the value never reached the model — for a LEAK that is the regression signal.
-    //   • LATENCY   — the model latency the service reports.
-    // Also a small FIELD-VALUE-SCOPE contrast (whole value handed to the model, no span marking), to show the
-    // Stage-2 blast radius that span-scope avoids.
-    //
-    // TIERS: LOCAL (Ollama|gemma4:12b) is the measured tier — the user scoped be-c08 to LOCAL. The CLOUD tier
-    // (OpenRouter|google/gemma-4-31b-it) stays in the table but SKIPS CLEANLY when no OpenRouter key is
-    // configured (checked BEFORE any call, so it costs nothing and never fails the run).
-    // Report -> DIAG_OUT_DIR/d5-termrepair-measure.md (RULE 0 artifact the parent inspects).
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+    // d5: dynamic TermRepair CLEANING (recall). Drives the shipped DynamicTermRepairService over Hebrew prose
+    // values that each leak one lowercase English noun the glossary cannot reach, in two arms: ARM A entity-free
+    // (the control) and ARM B with the REAL BookEntityProvider set of the ADVERSARIAL book, whose one English
+    // epigraph capitalizes four of the leak words so they are harvested as manuscript-tier entities.
+    // ARM B catches the entity lever (a LEAVE lever) sparing a real leak: manuscript tokens must match
+    // case-SENSITIVELY so `Confusion` never spares `confusion` (docs/ANALYSIS_OUTPUT_REPAIR.md 18.3).
+    // The gate: ARM B's cleaned% must match ARM A's. Measured off the OUTPUT per (value, arm, tier): cleaned
+    // (detector re-run), over-rewrite (any change outside the repair spans; bar 0), model calls (zero on a leak
+    // is the regression signal), latency. LOCAL is the measured tier; CLOUD skips when no OpenRouter key is set.
+    // Report -> DIAG_OUT_DIR/d5-termrepair-measure.md
     [Fact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureDynamicTermRepair_LocalVsCloud()
@@ -489,23 +428,12 @@ public class OutputQualityDiagnostic
         Emit("`DynamicTermRepairService.RepairValueAsync` (d1 detect → d2 classify → d3 span-scoped TermRepair).");
         Emit("");
 
-        // ── MEASUREMENT SET (shared with the deterministic BookEntityFixtureSeedTests) ────────────────────
-        // q1 appends the SYNOPSIS-shaped leak values (the same single-Latin-run contract, at multi-paragraph
-        // synopsis LENGTH) so the cleaning/recall side of the gate is measured for that shape too.
-        //
-        // SCOPING, DERIVED FROM THE SHIPPED CONFIG (be-c01, re-derived after f2). The GATED CORPUS - the values
-        // the d5 aggregate and the d5 CLEANING VERDICT are computed over - comes from `ShippedRepairCorpus`,
-        // which reads the real `Ai:AnalysisRepair:PerType` map out of appsettings.json through the SAME
-        // `AnalysisRepairGate.Evaluate` predicate the production call sites consult. It is NOT a hardcoded
-        // split. be-c01 originally excluded the SYNOPSIS values because `Synopsis` was not a repaired type;
-        // `f2` then ENABLED it in both appsettings files, and the old positional literal (`i < shippedSeedCount`)
-        // left this instrument's ship/HALT decision blind to a type the product DOES repair. Deriving
-        // membership means the next enable or rollback moves the corpus by itself, at both call sites at once
-        // (pinned deterministically by `ShippedRepairCorpusTests`).
-        // The FIXTURE still says which SUBSET a value belongs to, by LABEL IDENTITY rather than position. The
-        // corpus and its scope come from ONE shared builder that `ShippedRepairCorpusTests` also calls, so the
-        // deterministic pin binds THIS scope rather than a look-alike rebuilt beside it.
-        // Index lists over `seeds` (and therefore over every array parallel to it: repairRunsA/B, outcomes).
+        // The leak set (analysis-prose values plus SYNOPSIS-length ones, each leaking one Latin run). The d5
+        // aggregate and verdict run over the GATED CORPUS, which `ShippedRepairCorpus` derives from the shipped
+        // `Ai:AnalysisRepair:PerType` map via `AnalysisRepairGate.Evaluate`, so enabling or rolling back a type
+        // moves the corpus by itself. Never a positional split: the fixture names a value's subset by label.
+        // The same builder feeds `ShippedRepairCorpusTests`, so its pin binds this scope, not a look-alike.
+        // Index lists over `seeds` (and every array parallel to it: repairRunsA/B, outcomes).
         var (seeds, scope) = ShippedRepairCorpus.D5CleaningCorpus();
         var gatedSeedIdx = scope.Gated;
         var proseSeedIdx = scope.AnalysisProse;
@@ -520,10 +448,8 @@ public class OutputQualityDiagnostic
              + "broken out separately below, so the pre-f2 figures of record stay quotable off this report.");
         Emit("");
 
-        // ── THE ADVERSARIAL BOOK + ITS REAL ENTITY SET (be-c08) ───────────────────────────────────────────
-        // The e4 d5 table was labelled "entity-free": the ENTITY lever — the one thing that can make the gate
-        // SPARE a real leak — was never on the measured path. It is now, and through the REAL provider, not a
-        // hand-built stand-in.
+        // The adversarial book's entity set, through the REAL provider: the entity lever is the one thing that
+        // can make the gate spare a real leak, so it must be on the measured path, never a hand-built stand-in.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var adversarialEntities = await fixtureBooks.AdversarialBookEntitiesAsync();
         var advSet = adversarialEntities as BookEntitySet;
@@ -565,17 +491,12 @@ public class OutputQualityDiagnostic
             Emit("");
         }
 
-        // ── Deterministic classification per arm (ZERO model calls) ───────────────────────────────────────
-        // What the entity set does to the LEAK set is decided by the CLASSIFIER, before any model is involved.
-        // Computing it up front means the entity-spared-leak regression is caught deterministically (and is
-        // reported below) rather than being inferred from a model output that could differ for other reasons.
+        // Deterministic classification per arm (zero model calls): the classifier decides what the entity set
+        // spares, so an entity-spared leak is caught here rather than inferred from a model output.
         var repairRunsA = new List<ForeignRun>[seeds.Count];
         var repairRunsB = new List<ForeignRun>[seeds.Count];
-        // SCOPE: this check stays GLOBAL, over BOTH subsets, deliberately, and it does NOT consult the gated
-        // corpus at all. It is DETERMINISTIC and GPU-independent: a leak the classifier refuses to send to the
-        // model is a CODE DEFECT in the entity lever, not a stochastic model quality number, so narrowing it
-        // to the gated corpus would only hide a real be-c04 regression in a subset a future rollback might
-        // un-gate. Only the STOCHASTIC aggregate (cleaned %, over-rewrite) follows the gated corpus.
+        // Runs over BOTH subsets, never narrowed to the gated corpus: a spared leak is a code defect, and
+        // narrowing would hide it in a subset a rollback might un-gate. Only the stochastic aggregate is gated.
         var entitySparedLeaks = new List<string>();
         var entitySparedProse = new List<string>();
         var entitySparedSynopsis = new List<string>();
@@ -614,7 +535,6 @@ public class OutputQualityDiagnostic
         }
         Emit("");
 
-        // ── Tiers × arms ─────────────────────────────────────────────────────────────────────────────────
         var tiers = new (string name, string provider, string model)[]
         {
             ("LOCAL",  "Ollama",     "gemma4:12b"),
@@ -638,8 +558,8 @@ public class OutputQualityDiagnostic
             Emit($"## Tier {tierName}: `{provider}|{model}`");
             Emit("");
 
-            // CLOUD is OUT OF SCOPE for be-c08 (the user scoped the run to LOCAL). Skip it BEFORE any call when
-            // no OpenRouter key is configured, so it costs nothing and never fails the run.
+            // CLOUD is routing-only here: skip it BEFORE any call when no OpenRouter key is configured, so it
+            // costs nothing and never fails the run.
             if (provider == "OpenRouter" && !CloudKeyAvailable())
             {
                 Emit("SKIPPED: no OpenRouter API key configured (env `AI_OPENROUTER_APIKEY`). be-c08 is scoped to the");
@@ -775,7 +695,7 @@ public class OutputQualityDiagnostic
                      + (m.Total > 0 ? $" ({100.0 * m.Cleaned / m.Total:F0}%)" : "")
                      + $"  |  over-rewrite {m.OverRewrite}  |  model calls {m.ModelCalls}"
                      + $"  |  latency median {med} ms / p90 {p90} ms");
-                // LABELLED SUBSETS of that same aggregate, so the pre-f2 ANALYSIS-PROSE figures of record stay
+                // LABELLED SUBSETS of that same aggregate, so the ANALYSIS-PROSE figures of record stay
                 // directly comparable and the SYNOPSIS contribution stays separately visible.
                 void EmitSeedSubsetLine(string label, IReadOnlyList<int> idx, bool gated)
                 {
@@ -792,11 +712,11 @@ public class OutputQualityDiagnostic
                 armOutcomes[(tierName, armName)] = outcomes;
             }
 
-            // ── ARM A vs ARM B — THE be-c08 GATE (computed here, not eyeballed) ──────────────────────────
+            // ARM A vs ARM B: the arm gate (computed here, not eyeballed).
             EmitArmComparison(Emit, tierName, seeds, scope, armOutcomes, harvestedLeakWords);
         }
 
-        // ── FIELD-VALUE-SCOPE CONTRAST (blast-radius) — LOCAL only, 2 cases ────────────────────────────────
+        // Field-value-scope contrast (blast-radius), LOCAL only, 2 cases.
         // Reuses the existing whole-value RepairAsync (Ollama gemma4:12b, verbatim Hebrew cleanup, NO span
         // marking) to CONTRAST the Stage-2 failure mode: the field-scope model re-flows the whole value, so
         // its output does NOT preserve the byte-identical prefix/suffix the span-scope pass guarantees.
@@ -831,7 +751,6 @@ public class OutputQualityDiagnostic
             }
         }
 
-        // ── DECISION TABLE (one row per tier × arm) ────────────────────────────────────────────────────────
         Emit("---");
         Emit("");
         Emit($"## Decision table - GATED CORPUS ({gatedSeedIdx.Count} values)");
@@ -866,7 +785,7 @@ public class OutputQualityDiagnostic
              + $"{(scope.SynopsisRepaired ? "" : " (NOT gated)")}. Per-tier breakdown in the subset section.)");
         Emit("");
 
-        // ── THE be-c08 CLEANING VERDICT (ARM B vs ARM A on the measured tier) ─────────────────────────────
+        // The be-c08 cleaning verdict (ARM B vs ARM A on the measured tier).
         var localA = perTier.FirstOrDefault(x => x.Name == "LOCAL/ARM A" && !x.Blocked);
         var localB = perTier.FirstOrDefault(x => x.Name == "LOCAL/ARM B" && !x.Blocked);
         Emit($"### be-c08 verdict - does the entity lever spare a REAL leak? (GATED CORPUS, {gatedSeedIdx.Count} values)");
@@ -924,7 +843,7 @@ public class OutputQualityDiagnostic
         Emit("  (precision/FP gate on the legitimate-term set) passes. Either one HALTing keeps `Mode=Glossary`.");
         Emit("");
 
-        // ── THE TWO LABELLED SUBSETS OF THE GATED CORPUS ─────────────────────────────────────────────────────
+        // The two labelled subsets of the gated corpus.
         Emit("---");
         Emit("");
         Emit("## Labelled subsets of the gated corpus (same instrument, same bar)");
@@ -965,7 +884,6 @@ public class OutputQualityDiagnostic
             Emit("");
         }
 
-        // ── Persist the RULE-0 artifact ──
         var outDir = Environment.GetEnvironmentVariable("DIAG_OUT_DIR");
         if (string.IsNullOrWhiteSpace(outDir)) outDir = Path.GetTempPath();
         Directory.CreateDirectory(outDir);
@@ -973,10 +891,9 @@ public class OutputQualityDiagnostic
         File.WriteAllText(outPath, report.ToString(), new UTF8Encoding(false));
         _output.WriteLine("REPORT WRITTEN: " + outPath);
 
-        // The ONE hard assertion, and it is DETERMINISTIC (classifier-level, GPU-independent): the per-book
-        // entity lever must not spare a REAL leak. A model that cleans poorly is REPORTED, never asserted (a
-        // model result must not fail the harness) — but a leak the gate refuses to send to the model at all is
-        // a code defect, and it is exactly the be-c04 regression this arm exists to catch.
+        // The one hard assertion, and it is deterministic (classifier-level): the entity lever must not spare a
+        // REAL leak. Poor model cleaning is reported, never asserted; a leak the gate never sends to the model is
+        // a code defect (the "be-c04" regression the message names).
         Assert.True(entitySparedLeaks.Count == 0,
             $"ENTITY LEVER ATE A REAL LEAK: the adversarial book's REAL BookEntityProvider set spares "
             + $"[{string.Join(", ", entitySparedLeaks)}] — they are classified LEAVE and never reach the repair model. "
@@ -985,22 +902,16 @@ public class OutputQualityDiagnostic
     }
 
     /// <summary>True when an OpenRouter API key is reachable (env <c>AI_OPENROUTER_APIKEY</c>). Checked BEFORE any
-    /// call so the CLOUD tier — out of scope for be-c08 — skips cleanly instead of burning a failing preflight.</summary>
+    /// call so a run without a key skips the CLOUD tier cleanly instead of burning a failing preflight.</summary>
     private static bool CloudKeyAvailable()
         => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AI_OPENROUTER_APIKEY"));
 
     /// <summary>
-    /// THE be-c08 GATE, computed rather than eyeballed: ARM B (the REAL per-book entity set) vs ARM A
-    /// (entity-free) on one tier. Emits the cleaning-percentage comparison and a PER-CASE DIFF of every case
-    /// where the two arms disagree — on cleaned, on over-rewrite, or on model-call count — so the parent reads a
-    /// verdict, not two tables.
-    /// <para>
-    /// SCOPE: the AGGREGATE comparison (the gate) is computed over <paramref name="scope"/>'s GATED CORPUS,
-    /// which is derived from the shipped <c>Ai:AnalysisRepair:PerType</c> map, never from a positional split.
-    /// Each labelled subset (ANALYSIS-PROSE, SYNOPSIS) is ALSO summarised on its own line so the pre-f2
-    /// figures of record stay comparable. The PER-CASE DIFF stays over ALL seeds (each row is labelled with
-    /// its subset), since a per-case arm disagreement is diagnostic, not an aggregate.
-    /// </para>
+    /// The arm gate, computed rather than eyeballed: ARM B (the REAL per-book entity set) vs ARM A
+    /// (entity-free) on one tier. Emits the cleaning comparison and a per-case diff of every case where the
+    /// arms disagree (cleaned, over-rewrite or model-call count), so the reader gets a verdict, not two tables.
+    /// The aggregate runs over <paramref name="scope"/>'s GATED CORPUS (from the shipped PerType map, never a
+    /// positional split), with each labelled subset also on its own line; the per-case diff covers ALL seeds.
     /// </summary>
     private static void EmitArmComparison(
         Action<string> emit,
@@ -1111,35 +1022,15 @@ public class OutputQualityDiagnostic
         emit("");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-    // d6 PRECISION / SAFETY GATE — MeasureLegitimateTermPreservation_LocalVsCloud
-    //
-    // The d5 gate proved the dynamic span-scoped pass CLEANS out-of-glossary leaks (cleaned% high, over-
-    // rewrite 0) but only measured leaks it SHOULD change. d6 measures the OPPOSITE risk (the FALSE-POSITIVE
-    // side): does the pipeline WRONGLY alter a LEGITIMATE foreign token that MUST be preserved byte-identical
-    // — a proper noun, a brand, an acronym, an intentional foreign phrase, a URL/email, or a Hebrew name in
-    // an English book? For every legit value the EXPECTED outcome is UNCHANGED (byte-identical); a FALSE
-    // POSITIVE = the repaired value differs from the original in ANY byte.
-    //
-    // Drives the WHOLE shipped pipeline (DynamicTermRepairService.RepairValueAsync = d1 detect -> d2 classify
-    // -> d3 span-repair) over the legit set on BOTH tiers (LOCAL Ollama|gemma4:12b, CLOUD OpenRouter|
-    // google/gemma-4-31b-it), reusing the d5 tier-router / preflight / latency helpers.
-    //
-    // Where the safety comes from is recorded per case (so we know what to trust):
-    //   • GATED — the d1 detector allowlist OR the d2 classifier (Title-Case mid-sentence / ALL-CAPS acronym /
-    //     URL-email-code / number+unit / known book-entity) kept the token AWAY from the model entirely
-    //     (repairRuns.Count == 0 => ZERO model calls). Deterministic + tier-independent.
-    //   • MODEL-PRESERVED — the token DID reach the model (a lowercase name particle "van"/"da"/"de", a
-    //     lowercase code-switch, or a Hebrew run in a Latin book) and the model's "return a proper noun /
-    //     no-equivalent token UNCHANGED" instruction + the IsAcceptableReplacement echo-reject guard preserved
-    //     it. This is the tier-SENSITIVE surface d6 stresses.
-    //
-    // AGREED BAR (parent): a tier is SHIPPABLE iff preservation >= 90% (FP <= 10%) AND over-rewrite == 0.
-    // Over-rewrite here = a value changed OUTSIDE the REPAIR-classified span(s) (structure / a non-flagged
-    // token) — the span-scoped design makes it 0 by construction; a gated case that changes at all is BOTH an
-    // FP and an over-rewrite (a real bug). Report -> DIAG_OUT_DIR/d6-precision-fp-measure.md. Numbers only,
-    // never faked; a dead tier is BLOCKED (a fail-safe revert must not read as clean preservation).
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+    // d6: legitimate-term PRESERVATION (the false-positive side of d5). Drives the shipped
+    // DynamicTermRepairService.RepairValueAsync over legitimate foreign tokens (proper nouns, brands, acronyms,
+    // URLs, a Hebrew name in an English book) on the LOCAL and CLOUD tiers; every value must come back
+    // byte-identical, and any changed byte is a false positive. Each case records where its safety came from:
+    // GATED (detector allowlist or classifier kept it from the model: zero calls, tier-independent) or
+    // MODEL-PRESERVED (it reached the model, the tier-sensitive surface). A tier is shippable iff preservation
+    // >= 90% AND over-rewrite (a change outside the repair spans) == 0; a gated case that changes at all is a bug.
+    // A dead tier is BLOCKED, so a fail-safe revert never reads as clean preservation.
+    // Report -> DIAG_OUT_DIR/d6-precision-fp-measure.md
     [Fact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureLegitimateTermPreservation_LocalVsCloud()
@@ -1165,23 +1056,15 @@ public class OutputQualityDiagnostic
         Emit("Expected outcome for EVERY value = UNCHANGED (byte-identical). FP = any byte changed.");
         Emit("");
 
-        // ── PER-BOOK ENTITY SETS — SOURCED FROM THE REAL BookEntityProvider (be-c07) ────────────────────────
-        // This harness used to HAND-AUTHOR two literal HashSets and describe them as "exactly what a
-        // deterministic BookEntityProvider WOULD surface". That was an ASSUMPTION, not a measurement: it never
-        // constructed the provider, never threaded a bookId, and never touched the DB path that ships — so the
-        // SCRIPT-AWARE harvest and the bookId threading (the entire e2/e3 contribution) were precisely the parts
-        // this gate did NOT measure, and this gate is what flipped the production default ON.
-        //
-        // Now the sets come from the SHIPPED provider reading a REAL DbContext over two synthetic books
-        // (PreservationFixtureBooks — a Hebrew-native book whose chapters carry the Latin names, and a
-        // Latin-native book whose chapters carry the recurring Hebrew names plus a stored CharacterAnalysis).
-        // A regression in the harvest therefore surfaces HERE as a GATE FAILURE, not as a silently-still-passing
-        // hard-coded set. The seeding itself has deterministic coverage in BookEntityFixtureSeedTests.
+        // Per-book entity sets come from the SHIPPED BookEntityProvider over a real DbContext seeded with the
+        // PreservationFixtureBooks, never from a hand-authored set: the script-aware harvest and the bookId
+        // threading must be on the measured path, so a harvest regression fails this gate.
+        // The seeding is pinned deterministically by BookEntityFixtureSeedTests.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var hebrewBookEntities = await fixtureBooks.HebrewBookEntitiesAsync();
         var englishBookEntities = await fixtureBooks.EnglishBookEntitiesAsync();
-        // q1: the SYNOPSIS book — a third seeded book, read through the SAME real provider, because a synopsis
-        // is generated FOR a book and the entity lever must come from that book, not from a hand-authored set.
+        // The SYNOPSIS book, through the same provider: a synopsis is generated FOR a book, so its entity lever
+        // must come from that book.
         var synopsisBookEntities = await fixtureBooks.SynopsisBookEntitiesAsync();
 
         // Per-case entities = the entity set of the case's BOOK, straight from the provider. No hand-fed union,
@@ -1191,30 +1074,14 @@ public class OutputQualityDiagnostic
             => c.BookKey == PreservationFixtureBooks.SynopsisBookKey ? synopsisBookEntities
              : c.Expected == ExpectedScript.Hebrew ? hebrewBookEntities : englishBookEntities;
 
-        // ── LEGITIMATE-TERM SET ────────────────────────────────────────────────────────────────────────────
-        // Each value is realistic Hebrew (or, for the last three, English) analysis prose that contains a
-        // foreign token which MUST survive byte-identical. Cls = the class it stresses; Note records the expected
-        // gate. The REPAIR/LEAVE expectations are UNCHANGED from the e4 fixture — only the SOURCE of the entity
-        // set changed. The set lives in PreservationFixtureBooks.Cases so the deterministic seed test and this
-        // live gate measure the SAME cases against the SAME books.
-
-        // q1 appends the SYNOPSIS-shaped values (multi-paragraph Hebrew editorial prose, dense in legitimate
-        // proper nouns) to the SAME measured set, driven by the SAME instrument against the SAME bar. They are
-        // a SEPARATE fixture list so the analysis-prose set's own pins (BookEntityFixtureSeedTests) stay exact,
-        // and so the report can summarise the two subsets independently, see the subset section below.
-        //
-        // SCOPING, DERIVED FROM THE SHIPPED CONFIG (be-c01, re-derived after f2). The d6 AGGREGATE
-        // (tierPreservationPct / tierOverRewrite) and the **d6 VERDICT** are computed over the GATED CORPUS,
-        // and membership in that corpus comes from `ShippedRepairCorpus`, i.e. from the real
-        // `Ai:AnalysisRepair:PerType` map read through `AnalysisRepairGate.Evaluate` (the SAME predicate the
-        // production call sites consult). It is NOT a hardcoded "everything except Synopsis" split. be-c01
-        // excluded the SYNOPSIS values while `Synopsis` was unrepaired, which was right then; `f2` enabled it
-        // in both appsettings files and the literal split stranded the corpus, so a Synopsis regression could
-        // no longer move a verdict about a type the product DOES repair. The fixture still supplies the SUBSET
-        // attribution (a case routed to the SYNOPSIS book is a `Synopsis` value); the config decides whether
-        // that subset GATES. Pinned deterministically by `ShippedRepairCorpusTests`.
-        // Same shared builder rule as the d5 harness: one definition of the corpus and its scope, called by
-        // both this harness and the deterministic pin in `ShippedRepairCorpusTests`.
+        // Each value is analysis prose (Hebrew, or English for the Latin-native book) carrying a foreign token
+        // that MUST survive byte-identical; Cls = the class it stresses. The cases live in
+        // PreservationFixtureBooks (Cases + SynopsisCases) so the deterministic seed test and this live gate
+        // measure the same cases against the same books.
+        // The d6 aggregate and VERDICT run over the GATED CORPUS, which `ShippedRepairCorpus` derives from the
+        // shipped `Ai:AnalysisRepair:PerType` map via `AnalysisRepairGate.Evaluate`, the predicate production
+        // consults. Never hardcode which subset gates: the fixture says which subset a case belongs to, the
+        // config says whether that subset gates. Shared with, and pinned by, `ShippedRepairCorpusTests`.
         var (cases, scope) = ShippedRepairCorpus.D6PreservationCorpus();
         // Index lists — every array below (predicted, per-tier outcomes) is PARALLEL to `cases`, so all
         // scoping is done by INDEX against these lists, never by re-filtering a projected sequence.
@@ -1262,9 +1129,9 @@ public class OutputQualityDiagnostic
         Emit("(`runs / repair` = N / 0). Deterministically pinned in `BookEntityFixtureSeedTests`.");
         Emit("");
 
-        // ── Deterministic per-case gate prediction (tier-independent, ZERO model calls) ──────────────────────
-        // Runs d1 detect + d2 classify OFF-LINE so the report can attribute WHERE the safety comes from, and —
-        // new in be-c07 — WHETHER the entity that gated a case was actually HARVESTED by the provider. Each case
+        // Deterministic per-case gate prediction (tier-independent, ZERO model calls).
+        // Runs d1 detect + d2 classify OFF-LINE so the report can attribute WHERE the safety comes from, and
+        // WHETHER the entity that gated a case was actually HARVESTED by the provider. Each case
         // is classified TWICE: with the provider's set and with NO set. A run that flips REPAIR -> LEAVE is one
         // the ENTITY LEVER spared (it exercises BookEntityProvider and regresses if the harvest breaks); a run
         // that is LEAVE either way was spared by a CLASSIFIER RULE (Title-Case / ALL-CAPS / name-span / quote /
@@ -1275,7 +1142,7 @@ public class OutputQualityDiagnostic
             predicted[i] = PreservationFixtureBooks.AttributeGate(cases[i], EntitiesFor(cases[i]));
         }
 
-        // ── ENTITY-LEVER PROVENANCE — the be-c07 measurement (deterministic, no model) ───────────────────────
+        // Entity-lever provenance (deterministic, no model).
         Emit("## Entity-lever provenance (which cases the REAL provider actually gates)");
         Emit("");
         Emit("| # | subset | class | token | gated by | provider entity | tier |");
@@ -1344,7 +1211,7 @@ public class OutputQualityDiagnostic
         Emit("listed them as entities, which OVERSTATED what the provider can produce.");
         Emit("");
 
-        // ── Tiers (reuse the d5 tier router + preflight) ─────────────────────────────────────────────────────
+        // Tiers (reuse the d5 tier router + preflight).
         var tiers = new (string name, string provider, string model)[]
         {
             ("LOCAL",  "Ollama",     "gemma4:12b"),
@@ -1361,8 +1228,8 @@ public class OutputQualityDiagnostic
             Emit($"## Tier {tierName}: `{provider}|{model}`");
             Emit("");
 
-            // CLOUD is OUT OF SCOPE for be-c08 (the user scoped the re-measure to LOCAL). Skip it BEFORE any call
-            // when no OpenRouter key is configured, so it costs nothing and never fails the run.
+            // CLOUD is routing-only here: skip it BEFORE any call when no OpenRouter key is configured, so it
+            // costs nothing and never fails the run.
             if (provider == "OpenRouter" && !CloudKeyAvailable())
             {
                 Emit("SKIPPED: no OpenRouter API key configured (env `AI_OPENROUTER_APIKEY`). be-c08 is scoped to the");
@@ -1411,7 +1278,6 @@ public class OutputQualityDiagnostic
             outcomes[tierName] = tierOutcomes;
         }
 
-        // ── FP TABLE (both tiers side by side) ───────────────────────────────────────────────────────────────
         Emit("---");
         Emit("");
         Emit("## Preservation table (per case, both tiers, BOTH subsets; the `subset` column says which)");
@@ -1426,7 +1292,7 @@ public class OutputQualityDiagnostic
         }
         Emit("");
 
-        // ── Per-tier summaries + per-class breakdown + concrete FPs ──────────────────────────────────────────
+        // Per-tier summaries + per-class breakdown + concrete FPs.
         var tierPreservationPct = new Dictionary<string, double>();
         var tierOverRewrite = new Dictionary<string, int>();
         var tierBlocked = new Dictionary<string, bool>();
@@ -1496,7 +1362,7 @@ public class OutputQualityDiagnostic
                 foreach (var i in fps)
                     Emit($"  - [{scope.SubsetLabel(i)}] [{cases[i].Cls}] `{Trunc(cases[i].Token, 24)}`  |  before: `{Trunc(cases[i].Value, 70)}`  →  after: `{Trunc(os[i].Repaired, 70)}`  ({(os[i].OverRewrite ? "OVER-REWRITE" : "token-only")})");
             }
-            // The same aggregate split by LABELLED SUBSET, so the pre-f2 ANALYSIS-PROSE figures of record stay
+            // The same aggregate split by LABELLED SUBSET, so the ANALYSIS-PROSE figures of record stay
             // directly comparable and a synopsis FP is attributable at a glance. Full per-FP detail below.
             void EmitCaseSubsetLine(string label, IReadOnlyList<int> idx, bool isGated)
             {
@@ -1509,13 +1375,10 @@ public class OutputQualityDiagnostic
             Emit("");
         }
 
-        // ── THE TWO LABELLED SUBSETS OF THE GATED CORPUS ─────────────────────────────────────────────────────
-        // The aggregate above is GATED-CORPUS-scoped, so this section is where its two labelled subsets sit
-        // side by side against the SAME bar (preservation >= 90% AND over-rewrite == 0). Keeping them broken
-        // out is what lets the pre-f2 ANALYSIS-PROSE figures of record (21/21) and the q1/q2 SYNOPSIS numbers
-        // stay quotable off the artifact even though both now feed one verdict. Gate ATTRIBUTION is reported
-        // too: a 100% that comes from everything being deterministically gated is a property of the GATE, not
-        // of the model.
+        // The gated corpus's two labelled subsets side by side against the SAME bar (preservation >= 90% AND
+        // over-rewrite == 0), so each subset's figures stay quotable though both feed one verdict. Gate
+        // ATTRIBUTION is reported too: a 100% from everything being deterministically gated is a property of
+        // the GATE, not of the model.
         Emit("---");
         Emit("");
         Emit("## Labelled subsets of the gated corpus (same instrument, same bar)");
@@ -1586,7 +1449,7 @@ public class OutputQualityDiagnostic
         EmitSubset($"ANALYSIS-PROSE subset (the pre-f2 corpus of record; {(scope.AnalysisProseRepaired ? "INSIDE the gated corpus" : "NOT gated")})", proseIdx);
         EmitSubset($"SYNOPSIS subset (q1 fixtures; {(scope.SynopsisRepaired ? "INSIDE the gated corpus since f2 enabled `Synopsis`" : "NOT gated")})", synopsisIdx);
 
-        // ── NON-REGRESSION vs the shipped glossary under GlossaryThenDynamic (deterministic, no GPU) ──────────
+        // Non-regression vs the shipped glossary under GlossaryThenDynamic (deterministic, no GPU).
         // Confirms the closed glossary STILL cleans its known terms under GlossaryThenDynamic: the glossary
         // fast-path replaces the term, and the dynamic pass over the glossary-cleaned residual is a byte-
         // identical no-op (the cleaned value has NO foreign runs, so d1 detects nothing → ZERO model calls →
@@ -1629,7 +1492,7 @@ public class OutputQualityDiagnostic
         Emit($"**Non-regression: {(nonRegressionOk ? "PASS" : "FAIL")}** — glossary terms still clean under GlossaryThenDynamic and the dynamic stage does not undo them.");
         Emit("");
 
-        // ── DECISION vs the AGREED BAR (preservation >= 90% AND over-rewrite == 0) ───────────────────────────
+        // Decision vs the agreed bar (preservation >= 90% AND over-rewrite == 0).
         Emit("---");
         Emit("");
         Emit($"## Decision vs agreed bar: GATED CORPUS ({gatedIdx.Count} values) "
@@ -1682,7 +1545,7 @@ public class OutputQualityDiagnostic
         Emit("(d6 records the precision-gated recommendation only; d7 owns the documented rollout / appsettings default.)");
         Emit("");
 
-        // ── RESIDUAL WEAKNESSES / DEFERRALS (honest limits of this measure) ──────────────────────────────────
+        // Residual weaknesses / deferrals (honest limits of this measure).
         Emit("## Residual weaknesses / deferrals");
         Emit("");
         Emit($"(Denominators in this section are the GATED CORPUS, {gatedIdx.Count} values, matching the verdict above. "
@@ -1720,7 +1583,6 @@ public class OutputQualityDiagnostic
         Emit("  and the two-tier matching; the DENSITY of a real book's harvest is still unmeasured here.");
         Emit("");
 
-        // ── Persist the RULE-0 artifact ──
         var outDir = Environment.GetEnvironmentVariable("DIAG_OUT_DIR");
         if (string.IsNullOrWhiteSpace(outDir)) outDir = Path.GetTempPath();
         Directory.CreateDirectory(outDir);
@@ -1736,46 +1598,17 @@ public class OutputQualityDiagnostic
             "or the dynamic stage undid a glossary substitution. See d6-precision-fp-measure.md.");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-    // q2 SCOPE (i) — THE c2 PROFILE PATH: MeasureProfilePathTermRepair_Local
-    //
-    // WHAT c2 CHANGED. `BookIntelligenceService.RepairStructuredProfileJsonAsync` used to call
-    // `GlossaryRepairPass.RepairFields` and NOTHING else, so the PERSISTED `BookProfile.CharactersJson` /
-    // `StoryStructureJson` received the closed 23-term glossary and 0% of the span-scoped dynamic stage. c2
-    // made that hook two-stage. d5/d6 measure the dynamic stage at the `RepairValueAsync` seam; NEITHER of
-    // them touches the profile path, because that path never reaches `UnifiedAnalysisService.RunAsync`.
-    //
-    // WHY A NEW HARNESS AND NOT A d5/d6 FIXTURE ROW. RULE 0: the artifact scope (i) is about is the string
-    // that lands in the `BookProfile.CharactersJson` COLUMN. So this drives the REAL
-    // `BookIntelligenceService.BuildBookProfileAsync` end to end and reads the measurement OFF THE PERSISTED
-    // JSON — through the real `RepairableFields` accessors, the real reserialize, the real fail-safes.
-    // d5's and d6's SCORING is untouched (their config-derived gated corpus, their verdicts): this is
-    // an additional instrument for a path they cannot reach, not a change to theirs.
-    //
-    // WHAT IS CONTROLLED AND WHAT IS MEASURED. The four profile prompts are answered by a SCRIPTED router so
-    // the corpus is deterministic (the same reason d5/d6 feed fixed values); ONLY `AiTaskType.TermRepair` is
-    // forwarded to the REAL `Ollama|gemma4:12b` router that d5/d6 use. So the model is on exactly the surface
-    // being measured and nowhere else, and the TermRepair call COUNT is an exact probe of the dynamic stage.
-    //
-    // THE ENTITY SET IS THE REAL ONE. The DI graph registers the production
-    // `AddSingleton<IBookEntityProvider, BookEntityProvider>()` over the SAME in-memory `AppDbContext` the
-    // service reads, seeded with `PreservationFixtureBooks`' HEBREW-native manuscript VERBATIM — so the hook's
-    // own `GetEntitiesAsync(bookId, language, ct)` call produces a genuinely harvested set, never a hand-fed
-    // one (the failure that invalidated the e4 tables).
-    //
-    // TWO CORPORA, TWO BOOKS (never the same book twice — a second build would harvest the FIRST build's
-    // persisted CharactersJson, per be-c03's invalidation, and pollute the entity set):
-    //   • CLEANING  — the 10 `PreservationFixtureBooks.LeakCases`, embedded in whitelisted prose fields.
-    //     MEASURED: is the Latin leak run GONE from the PERSISTED value (d1 detector re-run on the output)?
-    //   • PRESERVATION — the 18 HEBREW-expected `PreservationFixtureBooks.Cases`. (The 3 Latin-expected cases
-    //     are structurally unreachable here: the hook derives ExpectedScript from the ANALYSIS language, so a
-    //     Hebrew profile build cannot exercise the Hebrew-in-English direction. Stated, not hidden.)
-    //     MEASURED: is the persisted value BYTE-IDENTICAL?
-    // Both also measure OVER-REWRITE the same way d5/d6 do (`ChangeConfinedToRepairSpans` against THIS value's
-    // classifier-predicted repair spans) and report model calls, so a 100% that comes from full deterministic
-    // gating is visible AS a property of the gate.
+    // Profile-path TermRepair ("q2 scope (i)" in the report). Drives the REAL
+    // `BookIntelligenceService.BuildBookProfileAsync` and reads every number off the PERSISTED
+    // `BookProfile.CharactersJson` / `StoryStructureJson`, a path the d5/d6 harnesses never reach. The profile
+    // prompts are answered by a SCRIPTED router; only `AiTaskType.TermRepair` goes to the real model, so the
+    // TermRepair call count probes the dynamic stage exactly. The entity set is harvested by the production
+    // `BookEntityProvider` over the seeded manuscript, never hand-fed.
+    // Two corpora on two books: a second build of one book would harvest the first build's persisted
+    // CharactersJson. CLEANING (`LeakCases`): is the Latin run gone from the persisted value? PRESERVATION
+    // (the Hebrew-expected `Cases`): is the value byte-identical? Latin-expected cases cannot run here, because
+    // ExpectedScript follows the analysis language. Both report over-rewrite and model calls.
     // Report -> DIAG_OUT_DIR/q2-scope-i-profile-path.md
-    // ═══════════════════════════════════════════════════════════════════════════════════════════════════
     [Fact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureProfilePathTermRepair_Local()
@@ -1814,13 +1647,13 @@ public class OutputQualityDiagnostic
         Emit($"preflight OK -> served by `{preInfo}` (TermRepair is the ONLY task routed to the real model here)");
         Emit("");
 
-        // ── CORPUS 1: CLEANING (the d5 leak set, on the profile path) ─────────────────────────────────────
+        // Corpus 1: cleaning (the d5 leak set, on the profile path).
         var leakItems = PreservationFixtureBooks.LeakCases
             .Select(l => (l.Label, l.Value)).ToList();
         var (cleanChars, cleanStory, cleanSlots) = BuildProfileFixture(leakItems);
         var cleanRun = await RunProfileBuildAsync(termRepairRouter, cleanChars, cleanStory);
 
-        // ── CORPUS 2: PRESERVATION (the d6 legit set, Hebrew direction, on the profile path) ──────────────
+        // Corpus 2: preservation (the d6 legit set, Hebrew direction, on the profile path).
         var legitCases = PreservationFixtureBooks.Cases
             .Where(c => c.Expected == ExpectedScript.Hebrew).ToList();
         var legitSkipped = PreservationFixtureBooks.Cases.Count - legitCases.Count;
@@ -1828,7 +1661,7 @@ public class OutputQualityDiagnostic
         var (legitChars, legitStory, legitSlots) = BuildProfileFixture(legitItems);
         var legitRun = await RunProfileBuildAsync(termRepairRouter, legitChars, legitStory);
 
-        // ── The REAL entity set both builds' hooks used ───────────────────────────────────────────────────
+        // The REAL entity set both builds' hooks used.
         Emit("## The entity lever (REAL `BookEntityProvider.GetEntitiesAsync`, not hand-fed)");
         Emit("");
         foreach (var (name, run) in new[] { ("CLEANING book", cleanRun), ("PRESERVATION book", legitRun) })
@@ -1846,7 +1679,6 @@ public class OutputQualityDiagnostic
              + $"(`{string.Join("`, `", harvested)}`)");
         Emit("");
 
-        // ── CLEANING table ────────────────────────────────────────────────────────────────────────────────
         Emit("---");
         Emit("");
         Emit($"## (i-a) CLEANING on the PERSISTED profile JSON — {cleanSlots.Count} values (`PreservationFixtureBooks.LeakCases`)");
@@ -1890,7 +1722,6 @@ public class OutputQualityDiagnostic
              + $"(router observed {cleanRun.TermRepairCalls}).**");
         Emit("");
 
-        // ── PRESERVATION table ────────────────────────────────────────────────────────────────────────────
         Emit("---");
         Emit("");
         Emit($"## (i-b) PRESERVATION on the PERSISTED profile JSON — {legitSlots.Count} values (Hebrew-direction `PreservationFixtureBooks.Cases`)");
@@ -1947,7 +1778,7 @@ public class OutputQualityDiagnostic
         }
         Emit("");
 
-        // ── MUST-NOT-TOUCH (the non-repairable fields the hook must never reach) ──────────────────────────
+        // Must-not-touch: the non-repairable fields the hook must never reach.
         Emit("---");
         Emit("");
         Emit("## Must-not-touch fields (non-repairable by `RepairableFields`, and LATIN — so a whole-value pass would eat them)");
@@ -1968,7 +1799,6 @@ public class OutputQualityDiagnostic
              + $"PRESERVATION `{(legitRun.CharactersJson.Contains("```") ? "FENCE PRESENT (regression)" : "clean")}`.");
         Emit("");
 
-        // ── VERDICT ───────────────────────────────────────────────────────────────────────────────────────
         Emit("---");
         Emit("");
         Emit("## Scope (i) verdict vs the shipped bar (preservation >= 90% AND over-rewrite EXACTLY 0)");
@@ -2005,7 +1835,7 @@ public class OutputQualityDiagnostic
     }
 
     /// <summary>True when the DETERMINISTIC glossary alone would alter this value — so a change observed on the
-    /// profile path can never be mis-credited to the dynamic stage (the glossary ran on this path before c2).</summary>
+    /// profile path can never be mis-credited to the dynamic stage.</summary>
     private static bool GlossaryAltersValue(string value)
     {
         var g = GlossaryRepairPass.Apply(
@@ -2199,8 +2029,8 @@ public class OutputQualityDiagnostic
     /// Builds a PRODUCTION-shaped DI graph (the same one `BookIntelligenceProfileDynamicRepairTests` uses, plus
     /// the REAL `BookEntityProvider` over the SAME DbContext), seeds `PreservationFixtureBooks`' Hebrew-native
     /// manuscript under a FRESH book id, runs the real `BuildBookProfileAsync`, and returns the PERSISTED JSON
-    /// together with the entity set the hook itself resolved. A fresh graph + book per corpus, because be-c03's
-    /// invalidation makes a second build on the SAME book harvest the FIRST build's persisted CharactersJson.
+    /// together with the entity set the hook itself resolved. A fresh graph + book per corpus, because a second
+    /// build on the SAME book would harvest the FIRST build's persisted CharactersJson.
     /// </summary>
     private static async Task<ProfileRunResult> RunProfileBuildAsync(
         IAiRouter termRepairRouter, string charactersJson, string storyJson)
@@ -2278,10 +2108,8 @@ public class OutputQualityDiagnostic
         };
     }
 
-    // NOTE (be-c07): the LegitCase record and the legit-term fixture itself now live in
-    // PreservationFixtureBooks, alongside the two synthetic books whose entity sets the REAL
-    // BookEntityProvider harvests. They are shared with the DETERMINISTIC BookEntityFixtureSeedTests, so the
-    // seeding and the gate attribution this live gate depends on are pinned without a GPU.
+    // The LegitCase record and the legit-term fixture live in PreservationFixtureBooks, shared with the
+    // deterministic BookEntityFixtureSeedTests, so the seeding and gate attribution are pinned without a GPU.
 
     /// <summary>Per-case, per-tier preservation outcome for the d6 measure.</summary>
     private sealed class LegitOutcome
@@ -2394,7 +2222,7 @@ public class OutputQualityDiagnostic
 
         /// <summary>Marked-span model calls this tier/arm made (the service makes ONE per REPAIR-classified run).
         /// For a LEAK set, a call count BELOW the case count means the gate kept a leak away from the model —
-        /// the be-c08 regression signal, not an efficiency win.</summary>
+        /// the entity-lever regression signal, not an efficiency win.</summary>
         public int ModelCalls;
 
         public long MedianMs;
@@ -2402,7 +2230,7 @@ public class OutputQualityDiagnostic
         public List<long> Latencies { get; } = new();
     }
 
-    /// <summary>Per-case, per-ARM cleaning outcome for the d5 measure (be-c08). <see cref="EntitySpared"/> is the
+    /// <summary>Per-case, per-ARM cleaning outcome for the d5 measure. <see cref="EntitySpared"/> is the
     /// one that matters: the value has ZERO repair spans in this arm but WOULD have had them entity-free — i.e.
     /// the per-book entity set ate a real leak.</summary>
     private sealed class LeakOutcome
@@ -2504,7 +2332,7 @@ public class OutputQualityDiagnostic
         return s.Length <= max ? s : s.Substring(0, max) + "…";
     }
 
-    // ─── Task runner: mirrors UnifiedAnalysisService.RunWithInputAsync request construction ───
+    // Task runner: mirrors UnifiedAnalysisService.RunWithInputAsync request construction.
     private static async Task<(string model, string raw, string clean)> RunTaskAsync(
         IAiRouter router, AnalysisType type, string input, string language)
     {
@@ -2523,7 +2351,7 @@ public class OutputQualityDiagnostic
         return ($"{response.Provider}:{response.Model}", raw, clean);
     }
 
-    // ─── BookReview capture: reproduces BookReviewService.RunCombinedCallAsync's request verbatim ───
+    // BookReview capture: reproduces BookReviewService.RunCombinedCallAsync's request verbatim.
     //
     // SHORTCUT (documented, build-only): a REAL whole-book review run stands up the DB + BookContextAssembler
     // to assemble a [BOOK_CONTEXT] from the BookBrief + ChapterBriefs (and windows it for big books). That is
@@ -2554,7 +2382,7 @@ public class OutputQualityDiagnostic
         return ($"{response.Provider}:{response.Model}", raw, clean);
     }
 
-    // ─── CONTENT-vs-STRUCTURAL leak split for structured JSON outputs ───
+    // CONTENT-vs-STRUCTURAL leak split for structured JSON outputs.
     // Case-insensitive + camelCase to match BookReviewService/UnifiedAnalysisService deserialize options.
     private static readonly JsonSerializerOptions DiagJsonOpts = new()
     {
@@ -2607,20 +2435,11 @@ public class OutputQualityDiagnostic
         emit($"STRUCTURAL scan (schema keys + English enums, expected NOT a leak): {ScanForLatin(structural)}");
     }
 
-    // ─── Per-task model override (DIAG_MODELS) so the SAME diagnostic runs local-small vs a cloud tier ───
-    //
-    // FORMAT: DIAG_MODELS = "Task=Provider|Model" entries separated by ';'. Task is the AnalysisType enum name
-    // (case-insensitive): BookReview, BookOverview, CharacterAnalysis, StoryAnalysis, QA, Summarization,
-    // LiteraryAnalysis, LinguisticAnalysis, Proofread, LineEdit. Provider|Model uses '|' (NOT ':', because
-    // Ollama model ids contain ':' e.g. "gemma4:12b" / "hf.co/dicta-il/...:latest"); when '|' is absent the
-    // Provider defaults to "Ollama" and the whole value is the Model. Any task WITHOUT an entry keeps the prod
-    // appsettings FeatureModels model (current behavior).
-    //   Local-small (unset): DIAG_MODELS unset → every task uses appsettings routing.
-    //   Point a task at a cloud tier: DIAG_MODELS="BookReview=OpenAI|gpt-4o-mini;QA=Anthropic|claude-3-5-sonnet-latest"
-    // NOTE for f4: an override changes only Ai:FeatureModels:{AiTaskType}:{Provider,Model}. Cloud providers also
-    // need their credentials/base-url in appsettings.json (the router is built from that file); Ollama BaseUrl
-    // already comes from appsettings. The Ollama-reachability skip-gate is unchanged, so a run still needs a
-    // reachable Ollama even when a task is pointed at the cloud.
+    // Per-task model override: DIAG_MODELS = "Task=Provider|Model" entries separated by ';', Task being the
+    // AnalysisType name (case-insensitive), e.g. "BookReview=OpenAI|gpt-4o-mini;QA=Anthropic|claude-3-5-sonnet-latest".
+    // '|' not ':' because Ollama ids contain ':'; without '|' the provider is Ollama. A task without an entry,
+    // or DIAG_MODELS unset, keeps the appsettings FeatureModels routing. Only the model moves: a cloud
+    // provider still needs its credentials in appsettings.json, and the run still needs a reachable Ollama.
     private static Dictionary<AnalysisType, (string Provider, string Model)> ParseDiagModels()
     {
         var result = new Dictionary<AnalysisType, (string, string)>();
@@ -2676,8 +2495,8 @@ public class OutputQualityDiagnostic
         return BuildRouter(config);
     }
 
-    // ─── Repair pass: force `model`, use the LinguisticAnalysis task key so the router uses our custom
-    //     instruction VERBATIM (ShouldUseUnifiedInstructionVerbatim) under the Hebrew analysis system frame ───
+    // Repair pass: force `model`, use the LinguisticAnalysis task key so the router uses our custom
+    // instruction VERBATIM (ShouldUseUnifiedInstructionVerbatim) under the Hebrew analysis system frame.
     private static async Task<string> RepairAsync(string model, string text)
     {
         var router = BuildRouter(new ConfigurationBuilder()
@@ -2717,7 +2536,6 @@ public class OutputQualityDiagnostic
         return UnifiedAnalysisService.SanitizeResponse(response.Content ?? string.Empty);
     }
 
-    // ─── Router DI (mirrors the quality harnesses' CreateRouter) ───
     private static IAiRouter BuildRouter(IConfiguration config)
     {
         var services = new ServiceCollection();
@@ -2743,7 +2561,6 @@ public class OutputQualityDiagnostic
         return services.BuildServiceProvider().GetRequiredService<IAiRouter>();
     }
 
-    // ─── Helpers ───
     private static string LoadInputText(out string path)
     {
         path = FindUpward(Path.Combine("docs", "test-text.txt"));

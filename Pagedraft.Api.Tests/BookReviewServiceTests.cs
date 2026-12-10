@@ -23,25 +23,16 @@ using static Pagedraft.Api.Tests.BookReviewTestHelpers;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Tests for <see cref="BookReviewService"/> (wb2-c02): the whole-book developmental review orchestrator.
-/// Assembles the budgeted book context ONCE via <see cref="BookContextAssembler"/>, fans out the six
-/// per-dimension review prompts through a MOCKED <see cref="IAiRouter"/> (no live model), parses each
-/// dimension's findings, unions + dedups them across dimensions, rolls up per-dimension scores, and persists
-/// <see cref="BookFinding"/> rows preserving any user-set Status across rebuilds.
-///
-/// Covers BOTH fan-out strategies (wb2-r02): with BookReviewSingleCombined=false the per-dimension fan-out
-/// (6 prompts), union/dedup, status-preservation-on-rebuild (acknowledged/dismissed/done survive; open
-/// regenerated rows refresh; vanished-open removed; vanished-touched preserved), score rollup counts,
-/// idempotency (skip-when-fresh), the briefs-absent guard (returns "build summary first" + spends NO model
-/// calls), partial/total-failure reporting, and one-bad-dimension does not abort the build; with
-/// BookReviewSingleCombined=true (the DEFAULT) the single combined call (exactly ONE router call, not six),
-/// multi-dimension parse + dedup + rollup, defensive dimension normalisation, combined total-failure -> Failed,
-/// and combined status-preservation on rebuild. Mirrors the <see cref="BookSummaryServiceTests"/> conventions
-/// (fixed in-memory DB name, mock router).
+/// Tests for <see cref="BookReviewService"/>, the whole-book developmental review orchestrator, through a MOCKED
+/// <see cref="IAiRouter"/> (no live model) and an in-memory DB. Covers both strategies: the per-dimension fan-out
+/// (BookReviewSingleCombined=false, six prompts) and the single-combined windowed path (the DEFAULT). Groups:
+/// union/dedup, status preservation across rebuilds (acknowledged/dismissed/done survive; open regenerated rows
+/// refresh; vanished-open removed), score rollup, skip-when-fresh, the briefs-absent guard (spends NO model calls),
+/// partial/total-failure reporting, anchor validation, the synthesis and continuity reduces, and the merge map.
 /// </summary>
 public class BookReviewServiceTests
 {
-    // ─── 1. Dimension fan-out: all six per-dimension prompts are issued ───────────────────────────
+    // 1. Dimension fan-out: all six per-dimension prompts are issued
 
     [Fact]
     public async Task BuildBookReviewAsync_FansOutSixDimensionPrompts()
@@ -83,7 +74,7 @@ public class BookReviewServiceTests
             persisted.Select(f => f.Dimension).OrderBy(d => d).ToArray());
     }
 
-    // ─── 2. Union + dedup across dimensions ───────────────────────────────────────────────────────
+    // 2. Union + dedup across dimensions
 
     [Fact]
     public async Task BuildBookReviewAsync_DedupsIdenticalFindingsAcrossDimensions()
@@ -114,7 +105,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, plot.Severity);
     }
 
-    // ─── 2a. b4: near-duplicate (RE-WORDED) findings collapse on the REAL build path ───────────────
+    // 2a. Near-duplicate (RE-WORDED) findings collapse on the REAL build path
 
     [Fact]
     public async Task BuildBookReviewAsync_CollapsesRewordedDuplicateFindings_KeepingOneRowPerRealFinding()
@@ -156,16 +147,15 @@ public class BookReviewServiceTests
         Assert.Equal(morganLong, plot.Rationale);
     }
 
-    // ─── 2a-bis. b4c: the SAME finding filed under TWO DIMENSIONS collapses on the REAL build path ──
+    // 2a-bis. The SAME finding filed under TWO DIMENSIONS collapses on the REAL build path
 
     [Fact]
     public async Task BuildBookReviewAsync_SameFindingFiledUnderTwoDimensions_PersistsOnceUnderTheAnchoredOne()
     {
-        // WIRING PROOF for b4c. Both rationales are REAL rows of book A63A6E02, read from the DB on 2026-07-13 —
-        // the pair the user saw on screen as cards 3 and 5. The model emitted ONE criticism twice: once under
-        // CHARACTER anchored to chapter 2, once under CONTINUITY with no anchor at all (the second is the first
-        // minus the words "בפרק Ktiv"). Different dimension AND different anchor, so the two dedup keys differ and
-        // b4's (dimension, order) bucketing never compared them: pre-b4c BOTH rows persisted and BOTH rendered.
+        // WIRING PROOF. Both rationales are REAL rows of book A63A6E02: ONE criticism emitted twice, once under
+        // CHARACTER anchored to chapter 2, once under CONTINUITY with no anchor at all (the second is the first minus
+        // the words "בפרק Ktiv"). Different dimension AND different anchor, so the dedup keys differ and (dimension,
+        // order) bucketing never compares them: without the cross-dimension collapse BOTH rows persist and render.
         const string characterAnchored =
             "המעבר לדמות הסופר בפרק Ktiv יוצר שינוי חד בטון ובמצב הנפשי של הגיבור, מה שעלול ליצור תחושת ניתוק.";
         const string continuityNoAnchor =
@@ -201,7 +191,7 @@ public class BookReviewServiceTests
 
         var persisted = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
 
-        // ONE row, not two. The ANCHORED copy survives (b4b's constraint, carried across dimensions), so the user
+        // ONE row, not two. The ANCHORED copy survives (anchoredness is a constraint, carried across dimensions), so the user
         // reads the finding under דמויות with its chapter-2 link instead of twice under two headings.
         var survivor = Assert.Single(persisted);
         Assert.Equal("character", survivor.Dimension);
@@ -213,7 +203,7 @@ public class BookReviewServiceTests
         Assert.Equal(3, survivor.Severity);
     }
 
-    // ─── 2b. Null anchors/evidence (model omits / emits JSON null) must NOT crash the build ─────────
+    // 2b. Null anchors/evidence (model omits / emits JSON null) must NOT crash the build
 
     [Fact]
     public async Task BuildBookReviewAsync_FindingWithNullAnchorsAndEvidence_PersistsInsteadOfCrashing()
@@ -270,7 +260,7 @@ public class BookReviewServiceTests
         Assert.Equal("[]", finding.EvidenceJson);
     }
 
-    // ─── 3. Status preservation on rebuild ────────────────────────────────────────────────────────
+    // 3. Status preservation on rebuild
 
     [Fact]
     public async Task BuildBookReviewAsync_Rebuild_PreservesUserStatusAndHandlesVanished()
@@ -346,12 +336,10 @@ public class BookReviewServiceTests
         Assert.Equal(5, afterBuild2.Count);
     }
 
-    // ─── 3b. GLOSSARY REPAIR e2e: a leak-containing rationale is CLEANED on persist, yet its DedupKey (derived
-    //         from the RAW rationale in UnionAndDedup) stays STABLE across a rebuild — so the user's Status is
-    //         PRESERVED and the row is not duplicated. Drives the full build→UnionAndDedup→ApplyGlossaryToFindings
-    //         →persist→rebuild path (f5-wire JOB 2) that BookReviewGlossaryRepairTests only exercises in isolated
-    //         pieces (DedupKey byte-identity after ONE repair pass; rebuild status-preservation with CLEAN findings
-    //         where the repair is a no-op). This is the single test where a LEAK flows through the whole path. ──
+    // 3b. GLOSSARY REPAIR e2e: a leak-containing rationale is CLEANED on persist, yet its DedupKey (derived from the
+    // RAW rationale in UnionAndDedup) stays STABLE across a rebuild, so the user's Status is PRESERVED and the row is
+    // not duplicated. BookReviewGlossaryRepairTests covers the pieces in isolation; this is the one test where a LEAK
+    // flows through build → UnionAndDedup → ApplyGlossaryToFindings → persist → rebuild.
     [Fact]
     public async Task BuildBookReviewAsync_LeakInRationale_CleanedOnPersist_DedupKeyStable_StatusSurvivesRebuild()
     {
@@ -421,13 +409,10 @@ public class BookReviewServiceTests
         Assert.DoesNotContain("Action", preserved.Rationale);
     }
 
-    // ─── 3c. GLOSSARY MODE GATE (P1): the step-5b deterministic glossary must obey Ai:AnalysisRepair.Mode,
-    //         mirroring UnifiedAnalysisService.ApplyAnalysisRepairAsync — Mode is a stage-selection knob layered
-    //         UNDER the Enabled/PerType gate. With Mode=Off (Enabled=true, PerType allowing "BookReview") the
-    //         glossary is SKIPPED even though Enabled/PerType would open the gate, so a closed-glossary English
-    //         leak ("(Action)") stays un-Hebraised. With Mode=Glossary (the SHIPPED default) the SAME leak IS
-    //         Hebraised, so the shipped behaviour is unchanged. Regression guard for the P1 where step 5b ignored
-    //         Mode and ran the glossary regardless (Off did not disable it; Dynamic ran glossary+dynamic). ──
+    // 3c. GLOSSARY MODE GATE: the step-5b deterministic glossary obeys Ai:AnalysisRepair.Mode, a stage-selection
+    // knob layered UNDER the Enabled/PerType gate. With Mode=Off (Enabled=true, PerType allowing "BookReview") the
+    // glossary is SKIPPED though Enabled/PerType would open the gate, so a closed-glossary English leak ("(Action)")
+    // stays un-Hebraised. With Mode=Glossary (the options default) the SAME leak IS Hebraised.
     [Fact]
     public async Task BuildBookReviewAsync_Step5bGlossary_ObeysAnalysisRepairMode()
     {
@@ -461,8 +446,8 @@ public class BookReviewServiceTests
             Assert.DoesNotContain("(פעולה)", finding.Rationale);
         }
 
-        // (B) Mode=Glossary (the SHIPPED default): the SAME gate is open AND the glossary stage runs, so the
-        //     leak IS Hebraised. This pins the shipped-default behaviour unchanged by the Mode gate.
+        // (B) Mode=Glossary (the options default): the SAME gate is open AND the glossary stage runs, so the
+        //     leak IS Hebraised.
         {
             var byDim = FindingsPerDimension(perDimensionCount: 0);
             byDim["plot"] = JsonFindings(new FindingSpec("improve", 2, rawRationale, anchorOrder));
@@ -472,7 +457,7 @@ public class BookReviewServiceTests
             aiOptions.AnalysisRepair = new AnalysisRepairOptions
             {
                 Enabled = true,
-                Mode = AnalysisRepairMode.Glossary, // shipped default → glossary stage runs
+                Mode = AnalysisRepairMode.Glossary, // options default → glossary stage runs
                 PerType = new Dictionary<string, bool> { ["BookReview"] = true },
             };
 
@@ -489,23 +474,12 @@ public class BookReviewServiceTests
         }
     }
 
-    // ─── 3d. h1-observable-gate-skip / be-c02: the Enabled+PerType gate over the BookReview repair layer must
-    //     leave an observable trace naming WHICH of the three reasons closed it (null block / Enabled=false /
-    //     PerType exclusion — each has a different fix), Debug-only (a routine PerType exclusion must never
-    //     rise to INFO/WARN).
-    //
-    //     be-c02 REWROTE these from a DYNAMIC-stage contract to a LAYER contract. h1 left the two sibling hooks
-    //     reporting the SAME closed gate asymmetrically: the glossary skip was logged only from INSIDE
-    //     ApplyGlossaryToFindings, which Mode=Off/Dynamic never CALL, while the dynamic skip was logged
-    //     unconditionally. So a Mode=Off build emitted exactly ONE line, naming only the dynamic stage — an
-    //     operator read "the dynamic stage was gated out" when the ENTIRE layer was, and the glossary half of
-    //     the path was invisible under 2 of the 4 Modes; a Mode=GlossaryThenDynamic build logged the same
-    //     reason TWICE. The gate is now evaluated + logged ONCE for the whole layer (mirroring
-    //     UnifiedAnalysisService.ApplyAnalysisRepairAsync's single per-call gate log), naming BOTH stages.
-    //
-    //     These tests therefore assert the line is UNIQUE across the whole build (pinning the de-duplication)
-    //     and that it names BOTH stages (pinning the symmetry) — not merely that "a line mentioning dynamic"
-    //     exists, which is what they checked before. ───
+    // 3d. The Enabled+PerType gate over the BookReview repair layer leaves an observable trace naming WHICH of the
+    // three reasons closed it (null block / Enabled=false / PerType exclusion; each has a different fix), Debug-only
+    // (a routine PerType exclusion must never rise to INFO/WARN). The gate is evaluated and logged ONCE for the whole
+    // layer, naming BOTH stages: ApplyGlossaryToFindings is never CALLED under Mode=Off/Dynamic, so a skip logged
+    // from inside it would leave the glossary half invisible, and per-stage lines would repeat the reason under
+    // GlossaryThenDynamic. These tests assert the line is UNIQUE across the build and names BOTH stages.
 
     /// <summary>Every "gate closed" line the build emitted, across ALL categories — deliberately NOT filtered
     /// to one stage, so a per-stage duplicate would show up as an extra entry.</summary>
@@ -537,8 +511,8 @@ public class BookReviewServiceTests
         aiOptions.AnalysisRepair = new AnalysisRepairOptions
         {
             Enabled = true,
-            // Mode WOULD select BOTH stages — so pre-be-c02 this build logged the same reason twice (once from
-            // inside ApplyGlossaryToFindings, once from the dynamic block). Assert.Single now pins that down.
+            // Mode WOULD select BOTH stages — so the same reason must not be logged twice (once from
+            // inside ApplyGlossaryToFindings, once from the dynamic block). Assert.Single pins that down.
             Mode = AnalysisRepairMode.GlossaryThenDynamic,
             PerType = new Dictionary<string, bool> { ["LiteraryAnalysis"] = true }, // ...but PerType excludes BookReview
         };
@@ -610,13 +584,10 @@ public class BookReviewServiceTests
         Assert.Empty(RepairGateSkipLines(logCapture));
     }
 
-    // ─── be-c02 REGRESSION (the case with NO test before this todo): under a Mode that does NOT select the
-    //     glossary stage (Off / Dynamic), the glossary hook is never CALLED, so its INTERNAL gate line can
-    //     never fire. Before the hoist that meant a closed Enabled/PerType gate produced exactly ONE line,
-    //     about the DYNAMIC stage only — the glossary half of the BookReview repair path was completely
-    //     unobservable, the very failure h1 exists to eliminate. The layer line must name the glossary stage
-    //     under these Modes too. Mode is reported (never consulted) so the operator can also see that the
-    //     stage selection was irrelevant: Enabled/PerType closed everything. ───
+    // Under a Mode that does NOT select the glossary stage (Off / Dynamic), the glossary hook is never CALLED, so its
+    // INTERNAL gate line can never fire. The layer gate line must still name the glossary stage, or a closed
+    // Enabled/PerType gate leaves the glossary half of the BookReview repair path unobservable. Mode is reported
+    // (never consulted) so the operator can see the stage selection was irrelevant: Enabled/PerType closed everything.
     [Theory]
     [InlineData(AnalysisRepairMode.Off)]
     [InlineData(AnalysisRepairMode.Dynamic)]
@@ -650,7 +621,7 @@ public class BookReviewServiceTests
         Assert.Contains($"Mode={mode}", entry.Message, StringComparison.Ordinal);
     }
 
-    // ─── 4. DimensionScore rollup counts ──────────────────────────────────────────────────────────
+    // 4. DimensionScore rollup counts
 
     [Fact]
     public async Task GetFindingsAsync_RollsUpDimensionScoresFromKeepImproveCut()
@@ -704,7 +675,7 @@ public class BookReviewServiceTests
         Assert.False(scores.ContainsKey("continuity"));
     }
 
-    // ─── 5. Idempotency: skip-when-fresh ──────────────────────────────────────────────────────────
+    // 5. Idempotency: skip-when-fresh
 
     [Fact]
     public async Task BuildBookReviewAsync_SecondBuildUnchanged_IsNoOp_NoLlmCalls()
@@ -755,7 +726,7 @@ public class BookReviewServiceTests
         Assert.False(status.BuiltWithDifferentModel);
     }
 
-    // ─── 6. Briefs-absent guard: returns "build summary first", spends NO model calls ─────────────
+    // 6. Briefs-absent guard: returns "build summary first", spends NO model calls
 
     [Fact]
     public async Task BuildBookReviewAsync_NoStructuredBriefs_ReturnsBriefsMissing_NoLlmCalls()
@@ -789,7 +760,7 @@ public class BookReviewServiceTests
         Assert.False(status.HasReview);
     }
 
-    // ─── 6b. Briefs-absent guard with a jobId must NOT report a SUCCEEDED job (no review produced) ───
+    // 6b. Briefs-absent guard with a jobId must NOT report a SUCCEEDED job (no review produced)
 
     [Fact]
     public async Task BuildBookReviewAsync_NoBriefs_WithJobId_DoesNotReportSucceededProgress()
@@ -824,7 +795,7 @@ public class BookReviewServiceTests
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // ─── 6c. Registry-race bail reports Ready via the IsReady gate, NOT HasReview ───────────────────
+    // 6c. Registry-race bail reports Ready via the IsReady gate, NOT HasReview
 
     [Fact]
     public async Task BuildBookReviewAsync_RegistryRaceLost_StaleReview_ReportsNotReady()
@@ -865,7 +836,7 @@ public class BookReviewServiceTests
         Assert.Equal(AnalysisProgressStatus.Canceled, snap!.Status);
     }
 
-    // ─── 6d. IsReady requires HasBriefs: a fresh review with the briefs gone is NOT ready ───────────
+    // 6d. IsReady requires HasBriefs: a fresh review with the briefs gone is NOT ready
 
     [Fact]
     public async Task IsReady_RequiresHasBriefs_BriefsGoneAfterBuild_NotReady_AndBuildReportsBriefsMissing()
@@ -909,7 +880,7 @@ public class BookReviewServiceTests
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(6));
     }
 
-    // ─── 7. One bad dimension does not abort the build; the other five still persist ──────────────
+    // 7. One bad dimension does not abort the build; the other five still persist
 
     [Fact]
     public async Task BuildBookReviewAsync_OneDimensionFails_OtherFivePersist()
@@ -938,7 +909,7 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(persisted, f => f.Dimension == "character");
     }
 
-    // ─── 8. chapterId backfill by Order for anchors/evidence (Phase-3 navigation) ─────────────────
+    // 8. chapterId backfill by Order for anchors/evidence
 
     [Fact]
     public async Task BuildBookReviewAsync_BackfillsChapterIdByOrder()
@@ -976,7 +947,7 @@ public class BookReviewServiceTests
         Assert.Equal(ch1Id, evidence![0].ChapterId);
     }
 
-    // ─── 9. TOTAL failure (all dimensions fail) surfaces FAILED, not a silent green finish (wb2-c05) ─
+    // 9. TOTAL failure (all dimensions fail) surfaces FAILED, not a silent green finish
 
     [Fact]
     public async Task BuildBookReviewAsync_AllDimensionsFail_SurfacesFailedStatus_NotReady()
@@ -1022,17 +993,16 @@ public class BookReviewServiceTests
         Assert.False(status.IsReady);
     }
 
-    // ─── 9b. TOTAL failure via ALL-EMPTY (parseable) findings must NOT report success NOR wipe the cache ─
+    // 9b. TOTAL failure via ALL-EMPTY (parseable) findings must NOT report success NOR wipe the cache
 
     [Fact]
     public async Task BuildBookReviewAsync_AllDimensionsEmpty_NotReady_AndPreservesCache()
     {
         // Build 1 produces real findings on plot; the user leaves one open and acknowledges another. Build 2
         // returns PARSEABLE but EMPTY findings ({"findings": []}) for every dimension — the degenerate /
-        // truncation symptom. The old gate counted only NULL (unparseable) dimensions as failed, so this
-        // all-empty build slipped through as a green SUCCESS and the persist step then DELETED every still-open
-        // cached finding. The fix: zero fresh findings is a TOTAL failure → not ready, FAILED job, and the
-        // destructive persist is SKIPPED so the prior review survives intact.
+        // truncation symptom. Zero fresh findings is a TOTAL failure (not only NULL, unparseable dimensions): not
+        // ready, FAILED job, and the destructive persist is SKIPPED so the prior review survives intact instead of
+        // every still-open cached finding being deleted.
         var build1 = FindingsPerDimension(perDimensionCount: 0);
         build1["plot"] = JsonFindings(
             new FindingSpec("improve", 2, "Open finding that must survive", 1),
@@ -1072,7 +1042,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, result.FindingCount); // reports the preserved cache count, not 0
     }
 
-    // ─── 10. PARTIAL failure carries a warning but still succeeds with the findings that parsed ────────
+    // 10. PARTIAL failure carries a warning but still succeeds with the findings that parsed
 
     [Fact]
     public async Task BuildBookReviewAsync_SomeDimensionsFail_SucceedsWithWarning()
@@ -1117,12 +1087,12 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(persisted, f => f.Dimension is "plot" or "tone");
     }
 
-    // ─── 11. Config pin: BookReview task resolves the raised Ollama_BookReview tuning (wb2-c05) ───────
+    // 11. Config pin: BookReview task resolves the raised Ollama_BookReview tuning
 
     [Fact]
     public void Appsettings_HasOllamaBookReviewTuning_WithRaisedContextAndPredict()
     {
-        // ROOT-CAUSE GUARD (wb2-c05): without an Ollama_BookReview ProviderSettings entry, AiTaskType.BookReview
+        // ROOT-CAUSE GUARD: without an Ollama_BookReview ProviderSettings entry, AiTaskType.BookReview
         // falls back to the implicit ProviderTuningOptions default (NumCtx=4096), which TRUNCATES a 15+ chapter
         // book's input prompt -> the model returns a lone '{' -> ExtractJson null -> all six dimensions fail.
         // Pin the raised tuning so a config regression that drops/lowers it is caught WITHOUT a live model.
@@ -1145,7 +1115,7 @@ public class BookReviewServiceTests
         Assert.True(numCtx >= 16384, $"Ollama_BookReview NumCtx must be >= 16384 to fit a large book (was {numCtx}).");
         Assert.True(numPredict >= 4096, $"Ollama_BookReview NumPredict must be >= 4096 for the findings output (was {numPredict}).");
 
-        // ROOT-CAUSE GUARD (wb2-f01): the eval harness constant BookReviewQualityTests.DefaultBookReviewModel
+        // ROOT-CAUSE GUARD: the eval harness constant BookReviewQualityTests.DefaultBookReviewModel
         // must mirror Ai:FeatureModels:BookReview:Model so an appsettings model change cannot silently
         // benchmark a stale model without a compile-time-visible constant update.
         var featureModel = doc.RootElement
@@ -1178,7 +1148,7 @@ public class BookReviewServiceTests
             "..", "..", "..", "..", "Pagedraft.Api", "appsettings.json"));
     }
 
-    // ─── 12. SINGLE-COMBINED (default): ONE call, multi-dimension parse + dedup + rollup (wb2-r02) ──────
+    // 12. SINGLE-COMBINED (default): ONE call, multi-dimension parse + dedup + rollup
 
     [Fact]
     public async Task BuildBookReviewAsync_SingleCombined_IssuesOneCall_ParsesMultiDimension()
@@ -1205,8 +1175,8 @@ public class BookReviewServiceTests
         Assert.False(result.BriefsMissing);
         Assert.Equal(0, result.FailedDimensions);
 
-        // ONE combined window call + ONE synthesis reduce call (wb4-c04) + ONE continuity reduce call (wb4-c05,
-        // the 3-chapter skeleton fits the generous budget in one window → auto-collapse to a single call) =
+        // ONE combined window call + ONE synthesis reduce call + ONE continuity reduce call
+        // (the 3-chapter skeleton fits the generous budget in one window → auto-collapse to a single call) =
         // THREE calls — NOT six. The point of the single-combined default is no per-dimension fan-out; the two
         // reduce passes add exactly one call each.
         routerMock.Verify(
@@ -1257,7 +1227,7 @@ public class BookReviewServiceTests
         Assert.False(scores.ContainsKey("continuity"));
     }
 
-    // ─── 13. SINGLE-COMBINED: a bad/unknown self-labelled dimension is normalised, never poisons dedup ──
+    // 13. SINGLE-COMBINED: a bad/unknown self-labelled dimension is normalised, never poisons dedup
 
     [Fact]
     public async Task BuildBookReviewAsync_SingleCombined_NormalisesUnknownDimension()
@@ -1287,14 +1257,14 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Dimension == "character");
     }
 
-    // ─── 14. SINGLE-COMBINED: the single call fails to parse → TOTAL failure → FAILED, not Succeeded ────
+    // 14. SINGLE-COMBINED: the single call fails to parse → TOTAL failure → FAILED, not Succeeded
 
     [Fact]
     public async Task BuildBookReviewAsync_SingleCombined_UnparseableOutput_SurfacesFailed_NotReady()
     {
         // The ONE combined call returns unparseable output (the truncation symptom: ExtractJson finds no
         // balanced JSON). In combined mode the single call is the only producer, so this is a TOTAL failure:
-        // not ready, FAILED job, zero findings — mirroring the per-dimension all-failed case (wb2-c05).
+        // not ready, FAILED job, zero findings — mirroring the per-dimension all-failed case.
         using var provider = BuildCombinedProvider(out var routerMock, "{ truncated mid-stream, no closing brace");
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 3);
@@ -1306,8 +1276,8 @@ public class BookReviewServiceTests
         var result = await svc.BuildBookReviewAsync(bookId, "he", jobId);
 
         // One combined window call + one synthesis reduce call + one continuity reduce call (a combined failure
-        // does not retry as a fan-out). Both reduces run but add nothing here (the briefs are present so both
-        // are attempted), so the total-failure outcome below is unchanged.
+        // does not retry as a fan-out). Both reduces run (the briefs are present) but add nothing, so the build is
+        // still a total failure.
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
 
         Assert.False(result.Ready, "a combined build whose single call failed must not be Ready");
@@ -1330,7 +1300,7 @@ public class BookReviewServiceTests
         Assert.False(status.IsReady);
     }
 
-    // ─── 14b. SINGLE-COMBINED: a parseable-but-EMPTY findings[] is a total failure and preserves the cache ─
+    // 14b. SINGLE-COMBINED: a parseable-but-EMPTY findings[] is a total failure and preserves the cache
 
     [Fact]
     public async Task BuildBookReviewAsync_SingleCombined_EmptyFindings_SurfacesFailed_NotReady_PreservesCache()
@@ -1338,8 +1308,7 @@ public class BookReviewServiceTests
         // Build 1 (combined) produces a plot finding the user leaves open. Build 2's single combined call
         // returns a PARSEABLE-but-EMPTY findings array. In combined mode the single call is the only producer,
         // so empty (not just null) is a TOTAL failure — like the unparseable case above: not ready, FAILED job,
-        // all six dimensions reported failed, and the destructive persist is SKIPPED so the open cached finding
-        // survives. The old gate treated empty as a green success and would have deleted the open row.
+        // and the destructive persist is SKIPPED so the open cached finding survives.
         var build1 = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Open finding that must survive", 1));
         using var provider = BuildCombinedProvider(out var routerMock, build1);
         var db = provider.GetRequiredService<AppDbContext>();
@@ -1357,18 +1326,18 @@ public class BookReviewServiceTests
         var jobId = Guid.NewGuid();
         var result = await svc.BuildBookReviewAsync(bookId, "he", jobId);
 
-        // Each build issues one combined window call + one synthesis reduce (wb4-c04) + one continuity reduce
-        // (wb4-c05, 2-chapter skeleton fits the budget → single call): 2 builds × 3 = 6.
+        // Each build issues one combined window call + one synthesis reduce + one continuity reduce
+        // (2-chapter skeleton fits the budget → single call): 2 builds × 3 = 6.
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(6));
 
         Assert.False(result.Ready, "a combined build that produced no findings must not be Ready");
         Assert.False(result.NoOp);
         // Windowed MAP: an EMPTY (parseable but zero findings) window is not counted as a FAILED window — we did
-        // not observe a failure, only a suspected truncation (be-c01), so FailedDimensions stays 0. It is not
+        // not observe a failure, only a suspected truncation, so FailedDimensions stays 0. It is not
         // counted as REVIEWED either. With no findings across the whole set the build is a TOTAL failure
         // (deduped.Count == 0) regardless, asserted via Ready=false + FAILED status + the preserved cache below.
         Assert.Equal(0, result.FailedDimensions);
-        Assert.Equal(0, result.ChaptersReviewed); // the empty window reviewed nothing (be-c01)
+        Assert.Equal(0, result.ChaptersReviewed); // the empty window reviewed nothing
         Assert.Contains("failed", result.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(AnalysisProgressStatus.Failed, progress.TryGet(jobId, out var snap) ? snap!.Status : AnalysisProgressStatus.Succeeded);
 
@@ -1380,7 +1349,7 @@ public class BookReviewServiceTests
         Assert.Equal(1, result.FindingCount);
     }
 
-    // ─── 15. SINGLE-COMBINED: status preservation on rebuild still works ───────────────────────────────
+    // 15. SINGLE-COMBINED: status preservation on rebuild still works
 
     [Fact]
     public async Task BuildBookReviewAsync_SingleCombined_Rebuild_PreservesUserStatus()
@@ -1435,29 +1404,24 @@ public class BookReviewServiceTests
         Assert.Equal(4, afterBuild2.Count);
     }
 
-    // ─── 16. DATA: a he + en finding with the SAME DedupKey for the SAME book COEXIST (data-c01) ───────
+    // 16. DATA: a he + en finding with the SAME DedupKey for the SAME book COEXIST
 
     [Fact]
     public async Task BookFinding_SameDedupKey_DifferentLanguage_BothRowsCoexist()
     {
-        // data-c01: ComputeDedupKey hashes (dimension, primaryChapterOrder, rationale) — NOT Language — yet
-        // every query scopes BookFinding by (BookId, Language). A he finding and an en finding for the SAME
-        // book whose (dimension, order, rationale) are identical therefore share a DedupKey. The unique index
-        // must key on (BookId, Language, DedupKey) so BOTH rows coexist; an index that omits Language would
-        // throw a unique-constraint DbUpdateException on the second insert (the bug this guards).
-        //
-        // ENFORCEMENT MECHANISM: this suite uses EF InMemory (see BuildProvider), which does NOT enforce unique
-        // indexes, so the coexistence INSERT alone cannot prove RED. The model-metadata assertion below (the
-        // configured index includes Language) is the revert-verify surface: reverting AppDbContext to
-        // { BookId, DedupKey } drops Language from context.Model and FAILS that assertion. We keep BOTH: the
-        // metadata check proves the constraint shape, the behavioral check proves the two rows actually persist
-        // and read back as distinct languages under the configured model.
+        // ComputeDedupKey hashes (dimension, primaryChapterOrder, rationale), NOT Language, yet the review's reads
+        // scope BookFinding by (BookId, Language), so a he and an en finding with identical inputs share a DedupKey. The
+        // unique index must key on (BookId, Language, DedupKey) so BOTH rows coexist; without Language the second
+        // insert throws a unique-constraint DbUpdateException.
+        // EF InMemory (see BuildProvider) does NOT enforce unique indexes, so the INSERT alone cannot go RED: the
+        // model-metadata assertion below fails if AppDbContext's index drops Language. The behavioral check proves
+        // the two rows persist and read back as distinct languages.
         using var provider = BuildProvider(out _, FindingsPerDimension(perDimensionCount: 0));
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 1);
 
-        // CONSTRAINT-SHAPE (RED on revert): the configured unique index on BookFinding includes Language. This
-        // reads the EF model, not the DB, so it holds under InMemory AND would catch a revert of the index.
+        // CONSTRAINT-SHAPE: the configured unique index on BookFinding includes Language. This reads the EF model,
+        // not the DB, so it holds under InMemory AND fails if Language is dropped from the index.
         var entityType = db.Model.FindEntityType(typeof(BookFinding))!;
         var uniqueIndex = entityType.GetIndexes().Single(ix => ix.IsUnique);
         var indexColumns = uniqueIndex.Properties.Select(p => p.Name).ToArray();
@@ -1501,10 +1465,10 @@ public class BookReviewServiceTests
         Assert.All(rows, f => Assert.Equal(sharedKey, f.DedupKey));
     }
 
-    // ═══ WINDOWED MAP (wb4-c07): AssembleWindowsAsync → sequential per-window combined calls → accumulate →
-    //     union/dedup → persist ONCE. Every test forces one window PER CHAPTER via a tiny budget. ═══
+    // WINDOWED MAP: AssembleWindowsAsync → sequential per-window combined calls → accumulate → union/dedup →
+    // persist ONCE. Every test forces one window PER CHAPTER via a tiny budget.
 
-    // ─── W1. N windows produce N combined calls, and findings from ALL windows persist ──────────────────
+    // W1. N windows produce N combined calls, and findings from ALL windows persist
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ThreeWindows_IssuesThreeCalls_AllWindowsPersist()
@@ -1533,7 +1497,7 @@ public class BookReviewServiceTests
         Assert.False(result.BriefsMissing);
         Assert.Equal(0, result.FailedDimensions); // no window failed
 
-        // wb4-c06 HONEST COVERAGE: three windows, one primary chapter each, so N/N coverage across 3 windows,
+        // HONEST COVERAGE: three windows, one primary chapter each, so N/N coverage across 3 windows,
         // zero failed windows, and both reduce passes ran (a full BookBrief + ordered chapter briefs existed).
         Assert.Equal(3, result.ChaptersTotal);
         Assert.Equal(3, result.ChaptersReviewed);
@@ -1546,8 +1510,8 @@ public class BookReviewServiceTests
         Assert.Contains("Reviewed 3/3 chapters across 3 window(s)", result.Message);
         Assert.DoesNotContain('—', result.Message);
 
-        // THREE window calls (the sequential MAP) + ONE synthesis reduce call (wb4-c04) + THREE continuity
-        // GROUP calls (wb4-c05: the tiny budget forces one skeleton group per chapter; the final reduce is
+        // THREE window calls (the sequential MAP) + ONE synthesis reduce call + THREE continuity
+        // GROUP calls (the tiny budget forces one skeleton group per chapter; the final reduce is
         // skipped because every empty group produced nothing to merge) = SEVEN — not one whole-book call and
         // not six per-dimension calls.
         routerMock.Verify(
@@ -1574,8 +1538,8 @@ public class BookReviewServiceTests
                 It.IsAny<CancellationToken>()),
             Times.Exactly(3));
 
-        // ALL THREE windows' findings survive the ONE persist (the cross-window-deletion regression guard for
-        // three windows): a per-window persist would have deleted windows 1 and 2 when window 3 persisted.
+        // ALL THREE windows' findings survive the ONE persist: a per-window persist would delete windows 1 and 2
+        // when window 3 persisted.
         var persisted = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         Assert.Equal(3, persisted.Count);
         Assert.Single(persisted, f => f.Rationale == "Window 1 finding");
@@ -1587,15 +1551,14 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Dimension == "pacing");
     }
 
-    // ─── W2. THE cross-window-deletion regression guard: a 2-window build keeps BOTH windows' findings ───
+    // W2. NO CROSS-WINDOW DELETION: a 2-window build keeps BOTH windows' findings
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_TwoWindows_PersistsBothWindowsFindings_NoCrossWindowDeletion()
     {
-        // The core regression this todo guards: persisting per window would run the delete-vanished-open loop
-        // for each window, so window 2's persist (whose incoming set lacks window 1's DedupKeys) would DELETE
-        // window 1's just-persisted open findings. Because we accumulate in memory and persist the whole set
-        // ONCE, BOTH windows' findings must be present after the build.
+        // Persisting per window would run the delete-vanished-open loop for each window, so window 2's persist
+        // (whose incoming set lacks window 1's DedupKeys) would DELETE window 1's just-persisted open findings.
+        // Findings accumulate in memory and the whole set persists ONCE, so BOTH windows' findings must be present.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -1617,8 +1580,8 @@ public class BookReviewServiceTests
         Assert.True(result.Ready);
         routerMock.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()),
-            Times.Exactly(5)); // two windows + one synthesis reduce (wb4-c04) + two continuity group calls
-                               // (wb4-c05: tiny budget → one group per chapter; empty groups skip the final reduce)
+            Times.Exactly(5)); // two windows + one synthesis reduce + two continuity group calls
+                               // (tiny budget → one group per chapter; empty groups skip the final reduce)
 
         var persisted = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         // Window 1's TWO findings AND window 2's one finding all coexist — window 1 was NOT wiped by window 2.
@@ -1629,7 +1592,7 @@ public class BookReviewServiceTests
         Assert.Equal(3, result.FindingCount);
     }
 
-    // ─── W3. One bad window does not abort the build; the other windows persist (partial → warning) ──────
+    // W3. One bad window does not abort the build; the other windows persist (partial → warning)
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_OneWindowFails_OthersPersist_SucceedsWithWarning()
@@ -1655,7 +1618,7 @@ public class BookReviewServiceTests
         var result = await svc.BuildBookReviewAsync(bookId, "he", jobId);
 
         // THREE window calls (the bad window is attempted, it just yields nothing) + ONE synthesis reduce call
-        // + THREE continuity group calls (wb4-c05, one skeleton group per chapter; empty groups skip the final
+        // + THREE continuity group calls (one skeleton group per chapter; empty groups skip the final
         // reduce) = SEVEN.
         routerMock.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()),
@@ -1667,11 +1630,10 @@ public class BookReviewServiceTests
         Assert.Equal(1, result.FailedDimensions); // one failed window (back-compat field)
         Assert.Contains("warning", result.Message, StringComparison.OrdinalIgnoreCase);
 
-        // wb4-c06 PARTIAL coverage (be-c01 HONEST-COVERAGE FIX): the failed window's chapter (order 1) is still
-        // IN SCOPE for the DENOMINATOR (the build was responsible for it), so ChaptersTotal stays 3. But it is
-        // NOT counted as REVIEWED — only windows whose call succeeded (1 and 3, orders 0 and 2) count toward the
-        // numerator, so ChaptersReviewed is 2, and reviewed < total. The failure is surfaced explicitly via
-        // FailedWindows and the warning message; the coverage claim no longer over-reports a failed window.
+        // PARTIAL coverage: the failed window's chapter (order 1) is still IN SCOPE for the DENOMINATOR (the build
+        // was responsible for it), so ChaptersTotal stays 3. But it is NOT counted as REVIEWED: only windows whose
+        // call succeeded (1 and 3, orders 0 and 2) count toward the numerator, so ChaptersReviewed is 2, and
+        // reviewed < total. The failure is surfaced via FailedWindows and the warning message.
         Assert.Equal(3, result.ChaptersTotal);
         Assert.Equal(2, result.ChaptersReviewed);
         Assert.True(result.ChaptersReviewed < result.ChaptersTotal); // failed window lowers reviewed below total
@@ -1693,7 +1655,7 @@ public class BookReviewServiceTests
         Assert.Equal(AnalysisProgressStatus.Succeeded, snap!.Status);
     }
 
-    // ─── W4. TOTAL failure (every window fails) → Failed + no persist → the prior cache survives ─────────
+    // W4. TOTAL failure (every window fails) → Failed + no persist → the prior cache survives
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AllWindowsFail_SurfacesFailed_PreservesPriorCache()
@@ -1735,7 +1697,7 @@ public class BookReviewServiceTests
         Assert.Contains("failed", result.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(AnalysisProgressStatus.Failed, progress.TryGet(jobId, out var snap) ? snap!.Status : AnalysisProgressStatus.Succeeded);
 
-        // wb4-c06: even on a TOTAL failure the coverage shape is reported (both windows attempted → both failed),
+        // Even on a TOTAL failure the coverage shape is reported (both windows attempted → both failed),
         // so the FE can show which windows failed without treating the build as successful.
         Assert.Equal(2, result.WindowCount);
         Assert.Equal(2, result.FailedWindows);
@@ -1749,20 +1711,19 @@ public class BookReviewServiceTests
         Assert.Equal(2, result.FindingCount);
     }
 
-    // ─── W5. be-c02 SCOPED DELETE: a rebuild where a window's call FAILS (its chapter not re-reviewed) must
-    //         PRESERVE that chapter's prior open findings, while a window that SUCCEEDED still refreshes its own
-    //         (deletes vanished-open). Stops the partial-empty destructive wipe. ─────────────────────────────
+    // W5. SCOPED DELETE: a rebuild where a window's call FAILS (its chapter not re-reviewed) must PRESERVE that
+    // chapter's prior open findings, while a window that SUCCEEDED still refreshes its own (deletes vanished-open).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_FailedWindow_PreservesThatChaptersPriorFinding_RefreshesReviewedWindow()
     {
         // Six chapters at the tiny budget → six windows (one primary each, orders 0..5). Build 1: window 1 and
         // window 6 each emit an open finding (on ch 0 and ch 5); the other windows are parsed-empty. The user
         // leaves both open. Build 2: window 1 emits a DIFFERENT ch-0 finding (the old one vanishes) and window 6
-        // FAILS (null output → a window-level failure, so ch 5 is NOT in the reviewed set). be-c02: ch 0 IS
-        // reviewed so its vanished-open finding is deleted/replaced (unchanged behavior); ch 5 is NOT reviewed
-        // (its window failed) so its PRIOR open finding SURVIVES — the fix stops the partial wipe.
+        // FAILS (null output → a window-level failure, so ch 5 is NOT in the reviewed set). ch 0 IS
+        // reviewed so its vanished-open finding is deleted/replaced; ch 5 is NOT reviewed (its window failed) so
+        // its PRIOR open finding SURVIVES.
         // Windows 2..5 are PARSED-EMPTY filler. They anchor nothing in this test, so their outcome does not affect
-        // it; note that under be-c01 they are NOT reviewed either (an empty window is a suspected truncation), they
+        // it; note that they are NOT reviewed either (an empty window is a suspected truncation), they
         // are simply not a hard FAILURE, which is what the FailedWindows assertion below pins.
         var holder = new WindowedResponseHolder
         {
@@ -1804,17 +1765,15 @@ public class BookReviewServiceTests
         // ch 0 (a REVIEWED window): the old vanished-open finding was deleted, the fresh one inserted.
         Assert.DoesNotContain(afterBuild2, f => f.Rationale == "Old ch0 finding");
         Assert.Single(afterBuild2, f => f.Rationale == "Fresh ch0 finding");
-        // ch 5 (a FAILED window, NOT re-reviewed): its prior open finding SURVIVES — the be-c02 fix.
+        // ch 5 (a FAILED window, NOT re-reviewed): its prior open finding SURVIVES.
         Assert.Single(afterBuild2, f => f.Rationale == "Ch5 finding must survive");
         Assert.Equal(2, afterBuild2.Count);
     }
 
-    // ─── W6 (be-c01 P0, INVERTED 2026-07-13 — this test used to PIN THE BUG). A PARSED-EMPTY window is NOT a
-    //         "clean success": it is a SUSPECTED TRUNCATION, so its chapters are NOT re-reviewed and a still-open
-    //         finding on them is PRESERVED. Previously window 6's empty result marked ch 5 REVIEWED and DELETED the
-    //         open finding there — a build that produced NOTHING for ch 5 destroyed ch 5's finding.
-    //         The model cannot express "these chapters are fine" distinctly from "my output was cut off" (see
-    //         WindowOutcome), so the pessimistic reading is the only safe one. ─────────────────────────────────
+    // W6. A PARSED-EMPTY window is NOT a "clean success": it is a SUSPECTED TRUNCATION, so its chapters are NOT
+    // re-reviewed and a still-open finding on them is PRESERVED; a build that produced NOTHING for ch 5 must not
+    // destroy ch 5's finding. The model cannot express "these chapters are fine" distinctly from "my output was cut
+    // off" (see WindowOutcome), so the pessimistic reading is the only safe one.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ParsedEmptyWindow_IsNotReviewed_PreservesItsStillOpenFinding()
     {
@@ -1870,11 +1829,11 @@ public class BookReviewServiceTests
         Assert.Equal(2, afterBuild2.Count);
     }
 
-    // ─── W6a (be-c01 P0, THE HEADLINE DATA-LOSS CASE). A 2-window build where window 2's model call silently
-    //         truncates to a bare `{}` must NOT delete the still-open BOOK-WIDE finding. `{}` deserializes to
-    //         Findings = new() (EMPTY but NOT null), which the old code read as a clean success: window 2's chapter
-    //         joined reviewedPrimaryOrders, `reviewed ⊇ real` became TRUE, and b3's book-wide rule deleted the row.
-    //         The build persists (window 1 produced findings), so the total-failure guard does not save it. ───────
+    // W6a. THE HEADLINE DATA-LOSS CASE. A 2-window build where window 2's model call silently truncates to a bare `{}`
+    // must NOT delete the still-open BOOK-WIDE finding. `{}` deserializes to Findings = new() (EMPTY but NOT null); read
+    // as a clean success, window 2's chapter would join reviewedPrimaryOrders, `reviewed ⊇ real` would hold, and the
+    // book-wide rule would delete the row. The build persists (window 1 produced findings), so the total-failure
+    // guard does not save it.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_TruncatedWindow_DoesNotDeleteAStillOpenBookWideFinding()
     {
@@ -1904,15 +1863,15 @@ public class BookReviewServiceTests
         Assert.Equal(2, result.ChaptersTotal);
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // THE P0: the book-wide finding is PRESERVED. Its scope is the whole book, and ch 1 was never reviewed.
+        // The book-wide finding is PRESERVED. Its scope is the whole book, and ch 1 was never reviewed.
         Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
         Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W6b (be-c01 P0). The SAME build must not delete a still-open finding ANCHORED INSIDE the truncated
-    //         window's chapters — while the finding anchored in the window that DID produce findings is still
-    //         deleted (proving the guard is SCOPED to the truncated window, not a blanket "preserve everything"). ─
+    // W6b. The SAME build must not delete a still-open finding ANCHORED INSIDE the truncated window's chapters, while
+    // the finding anchored in the window that DID produce findings is still deleted (the guard is SCOPED to the
+    // truncated window, not a blanket "preserve everything").
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_TruncatedWindow_DoesNotDeleteAStillOpenFindingAnchoredInIt()
     {
@@ -1945,9 +1904,8 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W6c (be-c01). An ALL-EMPTY windowed build produces zero findings, so it is a TOTAL FAILURE and the
-    //         destructive persist is SKIPPED ENTIRELY (pre-existing guard — must not regress). Every prior open
-    //         row survives, including ones anchored in chapters this build "looked at". ──────────────────────────
+    // W6c. An ALL-EMPTY windowed build produces zero findings, so it is a TOTAL FAILURE and the destructive persist is
+    // SKIPPED ENTIRELY. Every prior open row survives, including ones anchored in chapters this build "looked at".
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AllWindowsTruncateToEmpty_SkipsThePersist_PreservesEveryOpenRow()
     {
@@ -1987,9 +1945,9 @@ public class BookReviewServiceTests
         Assert.Single(rows, f => f.Rationale == "Prior ch1 finding");
     }
 
-    // ─── W6d (be-c01). The CLASSIFIER itself, in isolation: the three shapes a window call can come back as, and
-    //         the ONE that licenses the destructive delete. `{}` and `{"findings":[]}` are the same thing to the
-    //         parser, which is exactly why "empty" cannot mean "clean". ─────────────────────────────────────────
+    // W6d. The CLASSIFIER itself, in isolation: the three shapes a window call can come back as, and the ONE that
+    // licenses the destructive delete. `{}` and `{"findings":[]}` are the same thing to the parser, which is exactly
+    // why "empty" cannot mean "clean".
     [Fact]
     public void WindowOutcomes_Classify_OnlyAWindowThatProducedFindingsCountsAsReviewed()
     {
@@ -2016,19 +1974,10 @@ public class BookReviewServiceTests
     [Fact]
     public void WindowOutcomes_CountsAsReviewed_IsFALSEForEveryOutcomeExceptReviewed_SoANewMemberIsFailClosed()
     {
-        // final-r01 — THE PREDICATE IS NOW WIRED, AND THIS PINS THE PROPERTY THAT MAKES WIRING IT WORTH ANYTHING.
-        //
-        // CountsAsReviewed shipped with ZERO production callers: the window loop switched on the enum directly and
-        // added the primaries from its catch-all `default:` arm. So this helper — and the test above it — stated the
-        // DESTRUCTIVE-path contract ("only a window that produced findings may license a delete") while nothing
-        // enforced it. A helper that reads as a guarantee and is not one is worse than no helper. Worse still, that
-        // `default:` arm was FAIL-OPEN: a WindowOutcome member added tomorrow would land in it, have its chapters
-        // marked REVIEWED, and license the delete-vanished-open pass — the exact P0 be-c01 exists to close — while
-        // this predicate went on returning false about it.
-        //
-        // The loop now asks THIS method for the licence and its `default:` arm is fail-closed. The property that
-        // makes that safe is the one asserted here, over EVERY member the enum has or ever gains: anything that is
-        // not explicitly `Reviewed` is NOT a review. A new member must be added to CountsAsReviewed DELIBERATELY.
+        // The window loop asks CountsAsReviewed for the licence to run the destructive delete-vanished-open pass,
+        // and its `default:` arm is fail-closed. What makes that safe is asserted here, over EVERY member the enum
+        // has or gains: anything not explicitly `Reviewed` is NOT a review, so a new WindowOutcome member cannot
+        // default into marking its chapters REVIEWED. A new member must be added to CountsAsReviewed DELIBERATELY.
         foreach (var outcome in Enum.GetValues<WindowOutcome>())
         {
             if (outcome == WindowOutcome.Reviewed)
@@ -2045,17 +1994,16 @@ public class BookReviewServiceTests
         Assert.Equal(3, Enum.GetValues<WindowOutcome>().Length);
     }
 
-    // ─── W7. be-c02 NO REGRESSION + be-c01 NO OVER-CORRECTION: a GENUINELY successful multi-window rebuild (every
-    //         window PRODUCED findings) still deletes vanished-open findings for the reviewed chapters. The be-c01
-    //         guard must not turn every rebuild into a preserve-everything build — that would recreate the
-    //         unbounded accumulation b2 was written to kill. ───────────────────────────────────────────────────
+    // W7. NO OVER-CORRECTION: a GENUINELY successful multi-window rebuild (every window PRODUCED findings) still
+    // deletes vanished-open findings for the reviewed chapters. The truncation guard must not turn every rebuild into
+    // a preserve-everything build, or findings accumulate without bound.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_FullySuccessfulRebuild_StillDeletesVanishedOpen()
     {
         // Two windows, both PRODUCE findings on both builds. Build 1: ch 0 finding + ch 1 finding, both left open.
         // Build 2: each window emits a DIFFERENT finding (both old ones vanish). Both chapters really were
         // re-reviewed, so BOTH vanished-open findings are deleted — the scoping never preserves a reviewed
-        // chapter's stale open row. (be-c01: "reviewed" now means the window produced findings, which it did.)
+        // chapter's stale open row. ("reviewed" means the window produced findings, which it did.)
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -2094,12 +2042,10 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W6b (be-c05, ONE CASING POLICY). A row whose Status reads "Open" is counted as OPEN by the status
-    //         probe (FindingStatusPartition is case-insensitive, deliberately: the SQL column is CI-collated and a
-    //         differently-cased value carries no author decision). The reconciler used to ask the same question with
-    //         StringComparison.Ordinal, so it read that SAME row as user-acted and preserved it forever - the spine
-    //         would report it as still open on every rebuild while the row could never be cleared. Both sides now
-    //         route through FindingStatusPartition, so the two answers cannot diverge. ──────────────────────────────
+    // W6b. ONE CASING POLICY. A row whose Status reads "Open" is counted as OPEN by the status probe
+    // (FindingStatusPartition is case-insensitive, deliberately: the SQL column is CI-collated and a differently-cased
+    // value carries no author decision). The persist step's user-acted check routes through FindingStatusPartition
+    // too; an Ordinal check would read that row as user-acted and keep it forever while the spine reports it open.
     [Fact]
     public async Task BuildBookReviewAsync_VanishedOpenRow_IsDeletedRegardlessOfStatusCasing()
     {
@@ -2141,12 +2087,10 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W7a (be-c03 P1-2, THE HEADLINE FIX). A book with ONE GENUINELY EMPTY chapter (order 1: no brief, no
-    //         summary, blank ContentText — a title-only "Part I" divider or a DOCX artefact). BookContextAssembler
-    //         SKIPS it, so it is never a window primary and can NEVER be in reviewedPrimaryOrders — on this build or
-    //         any future one. Pre-be-c03 the book-wide rule asked `reviewed ⊇ real`, which was therefore PERMANENTLY
-    //         false, so a vanished-open BOOK-WIDE finding was preserved on EVERY rebuild = immortal. On a FULLY
-    //         successful build it must now be DELETED. ─────────────────────────────────────────────────────────────
+    // W7a. A book with ONE GENUINELY EMPTY chapter (order 1: no brief, no summary, blank ContentText; a title-only
+    // "Part I" divider or a DOCX artefact). BookContextAssembler SKIPS it, so it is never a window primary and can
+    // NEVER be in reviewedPrimaryOrders. Measured as `reviewed ⊇ real`, the book-wide rule would be PERMANENTLY false
+    // and a vanished-open BOOK-WIDE finding immortal. On a FULLY successful build it must be DELETED.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_EmptyChapter_FullySuccessfulBuild_DeletesTheVanishedOpenBookWideFinding()
     {
@@ -2163,8 +2107,8 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedBookWithEmptyChapterAsync(db, chapterCount: 3, emptyChapterOrder: 1);
 
-        // A prior BOOK-WIDE (no-anchor) finding, still open, which this build does not re-emit. Pre-be-c03 it was
-        // IMMORTAL on this book. Plus a phantom-anchored orphan, to prove b2's fix still holds here.
+        // A prior BOOK-WIDE (no-anchor) finding, still open, which this build does not re-emit. Under `reviewed ⊇ real` it would be
+        // IMMORTAL on this book. Plus a phantom-anchored orphan, to prove the orphan delete still holds here.
         await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
         await SeedOpenFindingAsync(db, bookId, "phantom-16", "Anchored to phantom chapter 16", 16);
         // ...and one anchored to the EMPTY chapter itself: a STATED RESIDUAL, preserved (see below).
@@ -2183,24 +2127,22 @@ public class BookReviewServiceTests
         Assert.Equal(3, await db.Chapters.CountAsync(c => c.BookId == bookId)); // ...while the book really has 3.
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // THE P1-2 FIX: the book-wide finding is RETRACTED. Pre-fix it survived here, and on every rebuild forever.
+        // The book-wide finding is RETRACTED.
         Assert.DoesNotContain(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        // b2 NO REGRESSION: a phantom anchor still carries no preservation weight.
+        // A phantom anchor carries no preservation weight.
         Assert.DoesNotContain(rows, f => f.Rationale == "Anchored to phantom chapter 16");
         // STATED RESIDUAL (fail-safe): a row anchored to the real-but-unreviewable chapter is PRESERVED. The
-        // anchored branch still asks for REVIEWED, which an empty chapter never is. Only a pre-b7 row can carry such
-        // an anchor (the visibility gate makes it unproducible now); repairing those is b6's charter, not this pass's.
+        // anchored branch asks for REVIEWED, which an empty chapter never is. Only a row written before the
+        // visibility gate can carry such an anchor.
         Assert.Single(rows, f => f.Rationale == "Anchored to the empty chapter (order 1)");
         Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
         Assert.Single(rows, f => f.Rationale == "Fresh ch2 finding");
         Assert.Equal(3, rows.Count);
     }
 
-    // ─── W7b (be-c03 + be-c02, NO REGRESSION). The SAME book with the SAME empty chapter, but window 2's call
-    //         FAILS. The build did NOT review everything it COULD, so the book-wide finding is PRESERVED — and so is
-    //         the finding anchored in the failed window's chapter (the b2/be-c02 rule, which must not regress). The
-    //         reviewable set makes an UNREVIEWABLE chapter stop vetoing forever; it must not make an UNREVIEWED one
-    //         stop vetoing at all. ────────────────────────────────────────────────────────────────────────────────
+    // W7b. The SAME book with the SAME empty chapter, but window 2's call FAILS. The build did NOT review everything
+    // it COULD, so the book-wide finding is PRESERVED, and so is the finding anchored in the failed window's chapter.
+    // The reviewable set stops an UNREVIEWABLE chapter vetoing forever; it must not stop an UNREVIEWED one vetoing.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_EmptyChapter_FailedWindow_StillPreservesBookWideAndUnreviewedAnchors()
     {
@@ -2232,17 +2174,16 @@ public class BookReviewServiceTests
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         // PRESERVED: the build reviewed 1 of the 2 chapters it COULD review → its book-wide scope was not covered.
         Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        // PRESERVED (be-c02): chapter 2's window failed, so its absence from `incoming` proves nothing.
+        // PRESERVED: chapter 2's window failed, so its absence from `incoming` proves nothing.
         Assert.Single(rows, f => f.Rationale == "Anchored to real chapter 2 (window failed)");
         // DELETED: chapter 0's window DID produce findings and no longer surfaces this one → regenerated noise.
         Assert.DoesNotContain(rows, f => f.Rationale == "Anchored in the window that produced findings (ch 0)");
     }
 
-    // ─── W7c (be-c03 x be-c01 COMPOSITION, belt and braces). The two fixes push in OPPOSITE directions on the SAME
-    //         superset test: be-c01 makes FEWER windows count as reviewed (harder to satisfy), be-c03 shrinks the set
-    //         that must be covered (easier). They must compose so that a book WITH an empty chapter still PRESERVES a
-    //         book-wide finding when a window silently TRUNCATES to `{}` — the empty chapter must not make a
-    //         truncated build look complete. Same book as W7a, whose successful build DID delete it. ──────────────
+    // W7c. COMPOSITION. Two rules push in OPPOSITE directions on the SAME superset test: the truncation guard makes
+    // FEWER windows count as reviewed (harder to satisfy), the reviewable set shrinks the set that must be covered
+    // (easier). They must compose so that a book WITH an empty chapter still PRESERVES a book-wide finding when a
+    // window silently TRUNCATES to `{}`. Same book as W7a, whose successful build DID delete it.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_EmptyChapter_TruncatedWindow_StillPreservesTheBookWideFinding()
     {
@@ -2251,7 +2192,7 @@ public class BookReviewServiceTests
             ByWindowIndex = new Dictionary<int, string?>
             {
                 [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = TruncatedEmptyObject, // PARSES, carries nothing → be-c01: chapter 2 is NOT reviewed
+                [2] = TruncatedEmptyObject, // PARSES, carries nothing → chapter 2 is NOT reviewed
             }
         };
         using var provider = BuildWindowedProvider(out _, holder);
@@ -2265,25 +2206,24 @@ public class BookReviewServiceTests
         var result = await svc.BuildBookReviewAsync(bookId, "he");
 
         Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);  // an EMPTY window is not an OBSERVED failure (be-c01)...
+        Assert.Equal(0, result.FailedWindows);  // an EMPTY window is not an OBSERVED failure...
         Assert.Equal(1, result.ChaptersReviewed); // ...it surfaces as a COVERAGE gap: 1 of the 2 reviewable chapters.
         Assert.Equal(2, result.ChaptersTotal);
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // THE COMPOSITION: reviewable = {0, 2} (the empty chapter is out — be-c03), reviewed = {0} (the truncated
-        // window is out — be-c01). reviewed ⊉ reviewable → the book-wide finding SURVIVES. Neither fix cancels the
-        // other: be-c03 alone would have deleted it here if it had also swallowed be-c01's truncation guard.
+        // THE COMPOSITION: reviewable = {0, 2} (the empty chapter is out), reviewed = {0} (the truncated
+        // window is out). reviewed ⊉ reviewable → the book-wide finding SURVIVES. Neither rule cancels the
+        // other.
         Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
         Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W7d (be-c03, the LEGACY per-dimension path). That path reviews the whole book in ONE concatenated context,
-    //         so it seeds `reviewed` AND `reviewable` from the same source (every chapter order) — reviewed ⊇
-    //         reviewable holds by construction and a book-wide finding is retractable even on a book with an empty
-    //         chapter. This test is GREEN before be-c03 too (the P1-2 bug is windowed-only, because only that path
-    //         derives `reviewed` from window primaries); its job is to keep the two sets WELDED on this path, so
-    //         un-welding them (e.g. seeding `reviewed` from the rendered chapters alone) turns it RED. ─────────────
+    // W7d. The per-dimension path reviews the whole book in ONE concatenated context, so it seeds `reviewed` AND
+    // `reviewable` from the same source (every chapter order): reviewed ⊇ reviewable holds and a book-wide finding is
+    // retractable even on a book with an empty chapter. Only the windowed path derives `reviewed` from window
+    // primaries. This test keeps the two sets WELDED here: seeding `reviewed` from the rendered chapters alone turns
+    // it RED.
     [Fact]
     public async Task BuildBookReviewAsync_PerDimension_EmptyChapter_StillDeletesTheVanishedOpenBookWideFinding()
     {
@@ -2303,17 +2243,16 @@ public class BookReviewServiceTests
         Assert.NotEmpty(rows); // the six per-dimension findings persisted
     }
 
-    // ─── W8. be-c02 MULTI-ANCHOR SCOPE (bug fix): a vanished-open finding anchored to SEVERAL chapters must be
-    //         PRESERVED when ANY of those chapters was NOT re-reviewed — even if its FIRST anchor was. The old
-    //         first-anchor-only scope (PrimaryChapterOrderOf) wrongly deleted such multi-chapter continuity
-    //         findings whenever the first anchor happened to be reviewed. ───────────────────────────────────────
+    // W8. MULTI-ANCHOR SCOPE: a vanished-open finding anchored to SEVERAL chapters must be PRESERVED when ANY of those
+    // chapters was NOT re-reviewed, even if its FIRST anchor was. A first-anchor-only scope would delete such
+    // multi-chapter continuity findings whenever the first anchor happened to be reviewed.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_LaterAnchorWindowFails_IsPreserved()
     {
         // A continuity finding anchored to BOTH ch 0 and ch 1 is open. On rebuild window 1 (ch 0) SUCCEEDS but
         // window 2 (ch 1) FAILS, so ch 1 is NOT re-reviewed. The finding vanishes from `incoming`. Because it
         // anchors an UN-reviewed chapter (ch 1), it must be PRESERVED — its absence is a failure artifact, not a
-        // retraction. Pre-fix, the scope keyed on the FIRST anchor (ch 0, which WAS reviewed) and deleted it.
+        // retraction, even though its FIRST anchor (ch 0) WAS reviewed.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -2344,14 +2283,14 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── W9. be-c02 MULTI-ANCHOR BOUNDARY: the SAME multi-chapter finding IS deleted when EVERY anchored chapter
-    //         was re-reviewed (both windows succeed). Proves the fix requires ALL anchors reviewed to delete — it
-    //         does not blanket-preserve every multi-chapter finding. ────────────────────────────────────────────
+    // W9. MULTI-ANCHOR BOUNDARY: the SAME multi-chapter finding IS deleted when EVERY anchored chapter was re-reviewed
+    // (both windows succeed). Deletion requires ALL anchors reviewed; it does not blanket-preserve every
+    // multi-chapter finding.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_AllAnchorsReviewed_IsDeleted()
     {
         // Window 1 emits a fresh ch-0 finding and window 2 emits a fresh ch-1 finding, so BOTH chapters really were
-        // re-reviewed (be-c01: a window is reviewed only if it PRODUCED findings). Every anchored chapter of the
+        // re-reviewed (a window is reviewed only if it PRODUCED findings). Every anchored chapter of the
         // seeded [0,1] finding was re-reviewed and the model no longer surfaces it, so it IS deleted (regenerated
         // noise) — the opposite outcome to W8's failed window.
         var holder = new WindowedResponseHolder
@@ -2383,23 +2322,21 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ═══ b2. IMMORTAL ORPHANS: an anchor order the book does not have must NOT block the scoped delete ═══
-    //
-    // The be-c02 scope preserved a vanished-open finding when ANY anchored chapter was not reviewed this build.
-    // reviewedChapterOrders is built from the book's REAL chapters, so a PHANTOM order (the model invented it —
-    // live book 2cf6fcf2: a 1-chapter book at Order=0 whose findings claimed orders 1 and 16) could never be in
-    // it, and the row was preserved on EVERY rebuild, forever — the across-builds accumulation the user saw.
-    // b1 stops NEW phantom anchors being written; these tests pin that EXISTING (pre-b1) phantom rows are now
-    // deletable, WITHOUT weakening the be-c02 preservation rule for REAL un-reviewed chapters.
+    // IMMORTAL ORPHANS: an anchor order the book does not have must NOT block the scoped delete. The scoped delete
+    // preserves a vanished-open finding when ANY anchored chapter was not reviewed this build, and
+    // reviewedChapterOrders is built from the book's REAL chapters, so a PHANTOM order (one the model invented) could
+    // never be in it and its row would be preserved on every rebuild. The anchor resolver stops NEW phantom anchors
+    // being written; these tests pin that EXISTING phantom rows are deletable, WITHOUT weakening the preservation rule
+    // for REAL un-reviewed chapters.
 
-    // ─── B1. ORPHAN: a vanished-open finding anchored ONLY to a non-existent chapter order IS deleted, even
-    //         though that order is (necessarily) not in the reviewed set. ────────────────────────────────────
+    // B1. ORPHAN: a vanished-open finding anchored ONLY to a non-existent chapter order IS deleted, even though that
+    // order is (necessarily) not in the reviewed set.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_OrphanAnchoredToNonExistentChapter_IsDeleted()
     {
         // Two chapters (orders 0, 1) → two windows, BOTH succeed. The seeded orphan anchors order 16, which is no
-        // chapter of this book. Pre-b2 the scope demanded 16 ∈ reviewedChapterOrders ({0,1}) — impossible — so it
-        // survived every rebuild. Now an invalid anchor carries no preservation weight and the row is deleted.
+        // chapter of this book, so 16 ∈ reviewedChapterOrders ({0,1}) is impossible. An invalid anchor carries no
+        // preservation weight, so the row is deleted.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -2428,9 +2365,9 @@ public class BookReviewServiceTests
         Assert.Single(rows);
     }
 
-    // ─── B2. THE DISCRIMINATOR: in ONE build, a phantom-anchored orphan is DELETED while a finding anchored to a
-    //         REAL-but-unreviewed chapter is PRESERVED. Both are vanished-open and both anchor an order that is
-    //         NOT in the reviewed set — the ONLY difference is whether that order is a real chapter. ──────────
+    // B2. THE DISCRIMINATOR: in ONE build, a phantom-anchored orphan is DELETED while a finding anchored to a
+    // REAL-but-unreviewed chapter is PRESERVED. Both are vanished-open and both anchor an order that is NOT in the
+    // reviewed set; the ONLY difference is whether that order is a real chapter.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_PhantomAnchorDeleted_RealUnreviewedAnchorPreserved()
     {
@@ -2457,24 +2394,23 @@ public class BookReviewServiceTests
         Assert.Equal(1, result.FailedWindows); // ch 1 not in the reviewed set
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // REAL chapter 1 was not re-reviewed → its finding's absence is a failure artifact → PRESERVED (be-c02).
+        // REAL chapter 1 was not re-reviewed → its finding's absence is a failure artifact → PRESERVED.
         Assert.Single(rows, f => f.Rationale == "Anchored to real chapter 1 (not reviewed)");
-        // Chapter 16 does not exist → the anchor is INVALID → it cannot pin the row alive → DELETED (b2).
+        // Chapter 16 does not exist → the anchor is INVALID → it cannot pin the row alive → DELETED.
         Assert.DoesNotContain(rows, f => f.Rationale == "Anchored to phantom chapter 16");
         Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── B3. be-c02 REGRESSION (must never come back): a genuine MULTI-chapter continuity finding whose LATER
-    //         anchor's window FAILED is STILL preserved once the invalid-anchor filter is in the path. ───────
+    // B3. A genuine MULTI-chapter continuity finding whose LATER anchor's window FAILED is STILL preserved with the
+    // invalid-anchor filter in the path.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_LaterAnchorWindowFails_StillPreservedUnderInvalidAnchorFilter()
     {
         // Six chapters → six windows. The continuity finding anchors ch 0 (reviewed) AND ch 5 (its window FAILS).
-        // Every anchor is a REAL chapter, so the b2 filter removes NOTHING and the be-c02 rule applies in full:
-        // ch 5 was not re-reviewed, so the vanished finding is PRESERVED. This is the exact regression the
-        // PrimaryChapterOrderOf → ChapterOrdersOf fix closed (memory pagedraft-bookreview-multianchor-delete);
-        // b2 must not re-open it by loosening the scope.
+        // Every anchor is a REAL chapter, so the invalid-anchor filter removes NOTHING and the multi-anchor rule
+        // applies in full: ch 5 was not re-reviewed, so the vanished finding is PRESERVED. The filter must not
+        // loosen the all-anchors scope.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -2502,10 +2438,10 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── B4. MIXED anchors (one REAL + one PHANTOM). SEMANTICS: ignoring an invalid anchor must never REDUCE the
-    //         protection a VALID anchor earns. So a mix of {real-UNREVIEWED, phantom} is PRESERVED (the real
-    //         chapter genuinely was not re-reviewed), while a mix of {real-REVIEWED, phantom} is DELETED (every
-    //         real chapter it names WAS re-reviewed; the phantom adds no information either way). ─────────────
+    // B4. MIXED anchors (one REAL + one PHANTOM). SEMANTICS: ignoring an invalid anchor must never REDUCE the
+    // protection a VALID anchor earns. So a mix of {real-UNREVIEWED, phantom} is PRESERVED (the real chapter genuinely
+    // was not re-reviewed), while a mix of {real-REVIEWED, phantom} is DELETED (every real chapter it names WAS
+    // re-reviewed; the phantom adds no information either way).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_MixedRealAndPhantomAnchors_PhantomNeitherPreservesNorDeletes()
     {
@@ -2541,8 +2477,8 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── B5. IDEMPOTENCE: re-persisting the SAME incoming set does not grow the row count (and does not re-insert
-    //         rows — the same Ids are refreshed in place). This is the accumulation regression in miniature. ──
+    // B5. IDEMPOTENCE: re-persisting the SAME incoming set does not grow the row count (and does not re-insert rows:
+    // the same Ids are refreshed in place).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_RebuildingTheSameFindings_DoesNotGrowTheRowCount()
     {
@@ -2558,7 +2494,7 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // A pre-b1 phantom row is present too: the rebuild must CLEAR it, not stack on top of it. Touch the
+        // A phantom-anchored row is present too: the rebuild must CLEAR it, not stack on top of it. Touch the
         // baseline so the seeded row does not make the review read FRESH (which would make build 1 a no-op).
         await SeedOpenFindingAsync(db, bookId, "phantom-16", "Legacy phantom row", 16);
         await TouchSummaryBaselineAsync(db, bookId);
@@ -2567,7 +2503,7 @@ public class BookReviewServiceTests
         Assert.True((await svc.BuildBookReviewAsync(bookId, "he")).Ready);
 
         var afterFirst = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        Assert.Equal(2, afterFirst.Count); // the two fresh findings; the legacy phantom is gone
+        Assert.Equal(2, afterFirst.Count); // the two fresh findings; the phantom row is gone
         Assert.DoesNotContain(afterFirst, f => f.Rationale == "Legacy phantom row");
 
         // Rebuild with the IDENTICAL model output (force a real rebuild, not a freshness no-op).
@@ -2581,14 +2517,14 @@ public class BookReviewServiceTests
             afterSecond.Select(f => f.Id).OrderBy(id => id));
     }
 
-    // ─── B6. The scoped-delete predicate itself, exhaustively (it is the whole of the b2 fix). Includes the
-    //         degenerate no-chapters case, which the end-to-end build cannot reach (a chapter-less book produces
-    //         no findings to persist) but which must never wipe content. ────────────────────────────────────
+    // B6. The scoped-delete predicate itself, exhaustively. Includes the degenerate no-chapters case, which the
+    // end-to-end build cannot reach (a chapter-less book produces no findings to persist) but which must never wipe
+    // content.
     [Fact]
     public void IsVanishedOpenDeletable_DistinguishesInvalidAnchorsFromRealUnreviewedOnes()
     {
         var real = new HashSet<int> { 0, 1, 2, 3, 4, 5 };
-        // be-c03: this book has NO genuinely empty chapters, so every real chapter is also REVIEWABLE (the windower
+        // This book has NO genuinely empty chapters, so every real chapter is also REVIEWABLE (the windower
         // renders all six). The reviewable set only diverges from `real` on a book with an empty chapter — that is
         // the subject of IsVanishedOpenDeletable_NoAnchorFinding_MeasuresCoverageAgainstTheReviewableSet below.
         // The ANCHORED cases in this test do not read it at all: the anchored branch asks REVIEWED vs REAL.
@@ -2598,7 +2534,7 @@ public class BookReviewServiceTests
 
         // Every anchored chapter is real AND reviewed → deletable (regenerated noise).
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0, 2 }, reviewed, reviewable, real));
-        // A REAL chapter that was not reviewed → PRESERVE (be-c02), whether it is the only or a later anchor.
+        // A REAL chapter that was not reviewed → PRESERVE, whether it is the only or a later anchor.
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 4 }, reviewed, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0, 5 }, reviewed, reviewable, real));
         // ALL anchors invalid (the orphan) → nothing real protects it → deletable. It must NOT be laundered into
@@ -2612,27 +2548,26 @@ public class BookReviewServiceTests
         // preserved). An invalid anchor never changes the answer a valid one gives.
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0, 16 }, reviewed, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 4, 16 }, reviewed, reviewable, real));
-        // An anchor on chapter 0 is now ONLY ever a real first-chapter anchor (b3 removed the {0} no-anchor
-        // sentinel), so it follows the ordinary be-c02 rule: deletable exactly when chapter 0 was reviewed.
+        // An anchor on chapter 0 is ONLY ever a real first-chapter anchor (there is no {0} no-anchor
+        // sentinel), so it follows the ordinary rule: deletable exactly when chapter 0 was reviewed.
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0 }, reviewed, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0 }, new HashSet<int> { 1, 2 }, reviewable, real));
-        // DEGENERATE: a book with no real chapters has no scope to reason in → never delete (pre-b2 behavior).
+        // DEGENERATE: a book with no real chapters has no scope to reason in → never delete.
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0 }, nothing, nothing, nothing));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 16 }, nothing, nothing, nothing));
     }
 
-    // ─── B7 (b3). The NO-ANCHOR case of the same predicate, RE-PINNED to its new, deliberate semantics. b2 mapped
-    //         an anchor-less row to {0} and noted that a `-1`-style sentinel would silently fall through the
-    //         invalid-order filter and become unconditionally deletable "by side effect". b3 does NOT emit any
-    //         numeric sentinel: no-anchor is the EMPTY order set, and it gets its OWN short-circuit above the
-    //         per-order loop. STATED RULE: a no-anchor finding is BOOK-WIDE, so it is deletable ONLY on a build
-    //         that re-reviewed EVERY real chapter. Its deletability no longer depends on chapter 0. ────────────
+    // B7. The NO-ANCHOR case of the same predicate. A `-1`-style sentinel would silently fall through the
+    // invalid-order filter and become unconditionally deletable "by side effect", so no numeric sentinel is emitted:
+    // no-anchor is the EMPTY order set, with its OWN short-circuit above the per-order loop. STATED RULE: a no-anchor
+    // finding is BOOK-WIDE, so it is deletable ONLY on a build that re-reviewed EVERY real chapter. Its deletability
+    // does not depend on chapter 0.
     [Fact]
     public void IsVanishedOpenDeletable_NoAnchorFinding_IsBookWide_DeletableOnlyOnACompleteBuild()
     {
         var real = new HashSet<int> { 0, 1, 2, 3, 4, 5 };
-        // be-c03: a book with NO empty chapters — every real chapter is reviewable, so `reviewed ⊇ reviewable` and
-        // the pre-be-c03 `reviewed ⊇ real` agree on every row below and this test's semantics are unchanged.
+        // A book with NO empty chapters — every real chapter is reviewable, so `reviewed ⊇ reviewable` and
+        // `reviewed ⊇ real` agree on every row below.
         var reviewable = new HashSet<int>(real);
         var noAnchor = Array.Empty<int>(); // ChapterOrdersOf's representation of "this finding anchors no chapter"
 
@@ -2645,9 +2580,9 @@ public class BookReviewServiceTests
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int> { 0, 1, 2 }, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int>(), reviewable, real));
 
-        // THE COLLISION, PINNED. Chapter 0 reviewed, chapters 1-5 not: pre-b3 the no-anchor row WAS {0}, so this
-        // deleted it. Now the two cases give OPPOSITE answers — a no-anchor finding is preserved (the book was not
-        // fully re-reviewed) while a genuine chapter-0 finding is deleted (its one chapter WAS re-reviewed).
+        // THE COLLISION, PINNED. Chapter 0 reviewed, chapters 1-5 not: the two cases give OPPOSITE answers — a
+        // no-anchor finding is preserved (the book was not fully re-reviewed) while a genuine chapter-0 finding is
+        // deleted (its one chapter WAS re-reviewed).
         var onlyChapterZeroReviewed = new HashSet<int> { 0 };
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, onlyChapterZeroReviewed, reviewable, real));
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0 }, onlyChapterZeroReviewed, reviewable, real));
@@ -2665,18 +2600,16 @@ public class BookReviewServiceTests
 
         // DEGENERATE (no chapters): the no-chapters guard still wins over the no-anchor rule. Note that without
         // that guard the superset test would be vacuously TRUE here (every element of an empty set is reviewed),
-        // which is precisely the "deletable by side effect" trap b2 warned about.
+        // which is precisely the "deletable by side effect" trap.
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(
             noAnchor, new HashSet<int>(), new HashSet<int>(), new HashSet<int>()));
     }
 
-    // ─── B7a (be-c03, P1-2). THE REVIEWABLE-vs-REAL SET. A genuinely EMPTY chapter (a title-only "Part I" divider,
-    //         a DOCX artefact) is skipped by BookContextAssembler, so it is never any window's primary and can NEVER
-    //         enter the REVIEWED set — on any build, forever. Measuring the book-wide (no-anchor) rule against the
-    //         RAW chapter set therefore made `reviewed ⊇ real` PERMANENTLY unsatisfiable on such a book, and every
-    //         vanished-open book-wide finding became IMMORTAL (the b2 orphan class, resurrected). The rule now
-    //         measures against what the build COULD review. Note this test's `real` and `reviewable` DIFFER, so an
-    //         accidental transposition of the two arguments turns it red. ────────────────────────────────────────
+    // B7a. THE REVIEWABLE-vs-REAL SET. A genuinely EMPTY chapter (a title-only "Part I" divider, a DOCX artefact) is
+    // skipped by BookContextAssembler, so it is never any window's primary and can NEVER enter the REVIEWED set.
+    // Against the RAW chapter set, `reviewed ⊇ real` would be permanently unsatisfiable on such a book and every
+    // vanished-open book-wide finding IMMORTAL, so the no-anchor rule measures against what the build COULD review.
+    // This test's `real` and `reviewable` DIFFER, so transposing the two arguments turns it red.
     [Fact]
     public void IsVanishedOpenDeletable_NoAnchorFinding_MeasuresCoverageAgainstTheReviewableSet()
     {
@@ -2685,31 +2618,31 @@ public class BookReviewServiceTests
         var reviewable = new HashSet<int> { 0, 1, 3 };
         var noAnchor = Array.Empty<int>();
 
-        // THE FIX. A FULLY successful build reviews every REVIEWABLE chapter — which is the most any build can ever
-        // do on this book — so the vanished-open book-wide finding IS retracted. Pre-be-c03 this was FALSE (reviewed
-        // could never contain 2), on this build and on every future one: unbounded accumulation.
+        // A FULLY successful build reviews every REVIEWABLE chapter, the most any build can do on this book, so the
+        // vanished-open book-wide finding IS retracted. Against the raw chapter set it never could be (reviewed never
+        // contains 2), on any build: unbounded accumulation.
         var fullySuccessful = new HashSet<int> { 0, 1, 3 };
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, fullySuccessful, reviewable, real));
-        // ...and the old test would have said preserve. Pinned so the regression is named, not implied.
+        // ...where a raw-set test (reviewed ⊇ real) would say preserve.
         Assert.False(fullySuccessful.IsSupersetOf(real), "premise: the reviewed set can never cover the empty chapter");
 
-        // PARTIAL builds still PRESERVE — the be-c02/be-c01 protection is fully intact on this book. Chapter 3's
-        // window failed (or came back empty, which be-c01 treats the same way), so the build did NOT review
+        // PARTIAL builds still PRESERVE — the protection is fully intact on this book. Chapter 3's
+        // window failed (or came back empty, which is treated the same way), so the build did NOT review
         // everything it could.
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int> { 0, 1 }, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int>(), reviewable, real));
 
-        // The ANCHORED branch is untouched and still reads REVIEWED vs REAL (be-c02): a real, non-empty chapter that
+        // The ANCHORED branch reads REVIEWED vs REAL: a real, non-empty chapter that
         // was not reviewed still PRESERVES its finding...
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 3 }, new HashSet<int> { 0, 1 }, reviewable, real));
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 0, 3 }, new HashSet<int> { 0, 1 }, reviewable, real));
-        // ...while a phantom anchor (no such chapter) is still deletable (b2's fix, unchanged).
+        // ...while a phantom anchor (no such chapter) is still deletable.
         Assert.True(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 16 }, fullySuccessful, reviewable, real));
 
         // STATED RESIDUAL: a finding anchored ONLY to the real-but-UNREVIEWABLE chapter 2 is PRESERVED, not deleted.
         // The anchored branch asks for REVIEWED, which an empty chapter never is. Fail-safe by design (this
-        // subsystem loses a duplicate before it loses a finding), and structurally unproducible after b7's
-        // visibility gate — only a pre-b7 legacy row can carry such an anchor, and repairing those is b6's charter.
+        // subsystem loses a duplicate before it loses a finding), and unproducible through the visibility gate:
+        // only a row written before the gate can carry such an anchor.
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 2 }, fullySuccessful, reviewable, real));
 
         // DEGENERATE: real chapters exist but NOTHING is reviewable (every chapter empty → no window was ever built).
@@ -2717,11 +2650,10 @@ public class BookReviewServiceTests
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int>(), new HashSet<int>(), real));
     }
 
-    // ─── B8 (b3). THE SENTINEL COLLISION, at the key. A NO-ANCHOR finding and a CHAPTER-0 finding with the SAME
-    //         dimension + rationale used to hash to the SAME DedupKey (order 0 doubled as "no anchor", but 0 is a
-    //         real chapter in every 0-based book), so the union's first-occurrence-wins rule SILENTLY DISCARDED one
-    //         of them - and had both reached the DB the UNIQUE (BookId, Language, DedupKey) index would have
-    //         rejected the second. They are different findings and must key differently. ────────────────────────
+    // B8. THE SENTINEL COLLISION, at the key. A NO-ANCHOR finding and a CHAPTER-0 finding with the SAME dimension +
+    // rationale are different findings and must key differently: with order 0 doubling as "no anchor" (0 is a real
+    // chapter in every 0-based book), the union's first-occurrence-wins rule would SILENTLY DISCARD one, and the
+    // UNIQUE (BookId, Language, DedupKey) index would reject the second.
     [Fact]
     public void ComputeDedupKey_NoAnchorAndChapterZero_ProduceDifferentKeys()
     {
@@ -2750,16 +2682,11 @@ public class BookReviewServiceTests
         Assert.NotEqual(BookFinding.ComputeLegacyDedupKeyV1(dim, 0, rationale), noAnchorKey);
     }
 
-    // ─── B9 (b3, RE-PINNED BY b4b). The same collision END-TO-END: one build emits a book-wide (no-anchor) finding
-    //         AND a chapter-0 finding with identical dimension + rationale.
-    //
-    //         b3 asserted BOTH rows persist (pre-b3 they COLLIDED on one dedup key and one was silently dropped).
-    //         b4b changes the OUTCOME on purpose: chapter 0 is a REAL, anchored chapter (0-based, not a sentinel),
-    //         so a book-wide copy of the same finding FOLDS into it, and ONE row persists. What b3 actually fixed
-    //         is untouched and is a DIFFERENT property, asserted below: the two still derive DIFFERENT keys. That
-    //         distinction is load-bearing — a hash collision drops an ARBITRARY row (it could just as easily lose
-    //         the navigable chapter-0 copy, which is what pre-b3 risked), whereas the fold is a stated rule that
-    //         ALWAYS keeps the anchored copy. Same row count, opposite guarantees. ─────────────────────────────
+    // B9. The same collision END-TO-END: one build emits a book-wide (no-anchor) finding AND a chapter-0 finding with
+    // identical dimension + rationale. Chapter 0 is a REAL, anchored chapter (0-based, not a sentinel), so the
+    // book-wide copy FOLDS into it and ONE row persists, though the two derive DIFFERENT keys (asserted below). That
+    // distinction is load-bearing: a hash collision drops an ARBITRARY row (possibly the navigable chapter-0 copy),
+    // whereas the fold ALWAYS keeps the anchored copy. Same row count, opposite guarantees.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoAnchorAndChapterZeroFinding_FoldIntoTheAnchoredRow()
     {
@@ -2779,7 +2706,7 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // b3's de-collision, still intact at the KEY: the two findings do NOT hash to the same value.
+        // The de-collision, still intact at the KEY: the two findings do NOT hash to the same value.
         Assert.NotEqual(
             BookFinding.ComputeDedupKey("pacing", null, rationale),
             BookFinding.ComputeDedupKey("pacing", 0, rationale));
@@ -2788,7 +2715,7 @@ public class BookReviewServiceTests
         Assert.True((await svc.BuildBookReviewAsync(bookId, "he")).Ready);
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        var row = Assert.Single(rows); // b4b: the book-wide copy folded into the anchored one.
+        var row = Assert.Single(rows); // the book-wide copy folded into the anchored one.
 
         // ...and the survivor is the CHAPTER-0 copy, with its anchor intact. This is the guarantee a key collision
         // could never make: the user keeps the navigable finding, never the anchor-less one.
@@ -2796,24 +2723,21 @@ public class BookReviewServiceTests
         Assert.Equal(BookFinding.ComputeDedupKey("pacing", 0, rationale), row.DedupKey);
     }
 
-    // ═══ b4b INCOMING-vs-PERSISTED. The collapse above only ever sees ONE build's incoming set. A row the user
-    //     ACTED on is deliberately never deleted, so it is still there next build; when the model re-emits that
-    //     same finding RE-WORDED, its exact key no longer matches, it is inserted as a NEW open row, and the user
-    //     reads the same criticism twice. (Live: book 2cf6fcf2 renders an acknowledged נושא card and a fresh נושא
-    //     card side by side.) A hit on the re-wording tier means exactly what an exact-key hit means — "this fresh
-    //     finding IS that row" — so it is handled the SAME way: the ROW survives, its Status is untouched, its
-    //     content is refreshed, and the fresh copy is not inserted. Every Hebrew rationale below is REAL (book
-    //     A63A6E02, 2026-07-12); the pair scores 0.889. ═══
+    // INCOMING-vs-PERSISTED. The collapse above sees only ONE build's incoming set. A row the user ACTED on is never
+    // deleted, so it is still there next build; re-emitted RE-WORDED, its exact key no longer matches and the fresh copy
+    // would be inserted as a NEW open row beside it. A re-wording-tier hit means what an exact-key hit means ("this
+    // fresh finding IS that row"), so it is handled the SAME way: the ROW survives, its Status is untouched, its
+    // content is refreshed, and the fresh copy is not inserted. Every Hebrew rationale below is REAL (book A63A6E02);
+    // the pair scores 0.889.
 
     // The character/מררה pair: the model emitted this finding once anchored and once book-wide, re-worded.
     private const string MararaShort = "דמותה של מררה מוסיפה רובד רגשי חשוב דרך דאגה שאינה מתבטאת.";
     private const string MararaLong = "הדמות של מררה מוסיפה רובד רגשי חשוב; הדאגה שלה שאינה מתבטאת יוצרת עומק ומתח פנימי.";
 
-    // ─── P1. Incoming near-duplicates a persisted OPEN row → ONE row, refreshed IN PLACE (same Id), still open.
-    //         The build is PARTIAL so the b3 no-anchor rule PRESERVES the cached row: without the fold it would sit
-    //         beside the fresh copy as a visible duplicate pair. Claiming the row is also what keeps the finding
-    //         ALIVE — simply dropping the fresh copy instead would leave the row looking VANISHED to the delete
-    //         pass, and on a complete build it would be deleted as regenerated noise, losing the finding entirely.
+    // P1. Incoming near-duplicates a persisted OPEN row → ONE row, refreshed IN PLACE (same Id), still open. The build
+    // is PARTIAL so the no-anchor rule PRESERVES the cached row: without the fold it would sit beside the fresh copy as
+    // a visible duplicate pair. Claiming the row also keeps the finding ALIVE: dropping the fresh copy instead would
+    // leave the row looking VANISHED to the delete pass, and a complete build would delete it as regenerated noise.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_IncomingRewordsAPersistedOpenRow_RefreshesItInPlace_NoDuplicate()
     {
@@ -2850,11 +2774,10 @@ public class BookReviewServiceTests
         Assert.Equal(0, Assert.Single(DeserializeAnchors(row.ChapterAnchorsJson)).Order); // and it GAINED the anchor
     }
 
-    // ─── P2. THE USER'S LITERAL COMPLAINT. Incoming near-duplicates a persisted ACKNOWLEDGED row on a COMPLETE
-    //         build. An acknowledged row is NEVER deleted (by design), so pre-b4b the reworded fresh copy was
-    //         inserted next to it and the user read the same finding twice. SEMANTICS: the row survives with
-    //         Status STILL "acknowledged" — a re-worded restatement of a criticism the user already triaged is not
-    //         a new criticism, and re-raising it as a fresh open card would silently undo their decision.
+    // P2. Incoming near-duplicates a persisted ACKNOWLEDGED row on a COMPLETE build. An acknowledged row is NEVER
+    // deleted, so without the re-wording tier the fresh copy would be inserted next to it and the user would read the
+    // same finding twice. SEMANTICS: the row survives with Status STILL "acknowledged": a re-worded restatement of a
+    // criticism the user already triaged is not a new criticism, and re-opening it would silently undo their decision.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_IncomingRewordsAPersistedAcknowledgedRow_KeepsOneRow_StatusPreserved()
     {
@@ -2865,7 +2788,7 @@ public class BookReviewServiceTests
                 [1] = JsonAnchoredFindings(
                     new AnchorSpec("character", MararaLong, new[] { (0, "Chapter 0") }, new[] { 0 })),
                 [2] = EmptyFindings, // filler: the seeded row is CLAIMED by the fuzzy tier, so it is never
-                                     // "vanished" and the delete scope (be-c01) does not enter into it
+                                     // "vanished" and the delete scope does not enter into it
             }
         };
         using var provider = BuildWindowedProvider(out _, holder);
@@ -2885,10 +2808,9 @@ public class BookReviewServiceTests
         Assert.Equal(MararaLong, row.Rationale);  // ...and the card reads the freshest phrasing
     }
 
-    // ─── P3. Incoming near-duplicates a persisted DISMISSED row. This is the case that matters most: without the
-    //         re-wording tier, a dismissed finding is RESURRECTED as an open card every time the model rephrases
-    //         it, so the user can never make it go away. The exact-key path has always suppressed a VERBATIM
-    //         re-emission of a dismissed finding; this makes that promise survive re-wording.
+    // P3. Incoming near-duplicates a persisted DISMISSED row, the case that matters most: without the re-wording tier,
+    // a dismissed finding is RESURRECTED as an open card every time the model rephrases it, so the user can never make
+    // it go away. The exact-key path suppresses a VERBATIM re-emission; this makes that promise survive re-wording.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_IncomingRewordsAPersistedDismissedRow_IsNotResurrectedAsOpen()
     {
@@ -2919,11 +2841,11 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(rows, f => f.Status == "open"); // NOT re-raised behind the user's back
     }
 
-    // ─── P4. THE PERSIST-TIER PRECISION FENCE. The cached ACKNOWLEDGED row is anchored to chapter 0; the fresh
-    //         finding carries the IDENTICAL rationale but anchors chapter 1 — a DIFFERENT REAL chapter. Similarity
-    //         is 1.000, so ONLY the anchor rule can stop the merge, and it must: the same sentence about two
-    //         different chapters may be two genuine findings, and folding them would silently delete one AND
-    //         mis-anchor the survivor. TWO rows, and the user's acknowledgement stays on the chapter-0 one.
+    // P4. THE PERSIST-TIER PRECISION FENCE. The cached ACKNOWLEDGED row is anchored to chapter 0; the fresh finding
+    // carries the IDENTICAL rationale but anchors chapter 1, a DIFFERENT REAL chapter. Similarity is 1.000, so ONLY
+    // the anchor rule can stop the merge, and it must: the same sentence about two different chapters may be two
+    // genuine findings, and folding them would silently delete one AND mis-anchor the survivor. TWO rows, and the
+    // user's acknowledgement stays on the chapter-0 one.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_IncomingOnADifferentRealChapter_NeverClaimsThePersistedRow()
     {
@@ -2957,12 +2879,11 @@ public class BookReviewServiceTests
         Assert.Equal(1, Assert.Single(DeserializeAnchors(fresh.ChapterAnchorsJson)).Order);
     }
 
-    // ─── P5. THE ANCHORED SIDE KEEPS THE CHAPTER LINK — at the persist tier too. The cached ACKNOWLEDGED row is
-    //         anchored to a real chapter; the fresh re-wording anchors NOTHING (the window saw the material but
-    //         could not place it). Folding must not blank the anchor the user already has: a navigable finding
-    //         must never be traded for a book-wide one. Only the ANCHOR is preserved, never the evidence —
-    //         evidence is excerpts, and pairing one copy's quotes with another copy's prose would fabricate a
-    //         finding neither of them states.
+    // P5. THE ANCHORED SIDE KEEPS THE CHAPTER LINK — at the persist tier too. The cached ACKNOWLEDGED row is anchored
+    // to a real chapter; the fresh re-wording anchors NOTHING (the window saw the material but could not place it).
+    // Folding must not blank the anchor the user already has: a navigable finding is never traded for a book-wide
+    // one. Only the ANCHOR is preserved, never the evidence: evidence is excerpts, and pairing one copy's quotes with
+    // another copy's prose would fabricate a finding neither of them states.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoAnchorIncomingClaimsAnAnchoredRow_TheChapterLinkSurvives()
     {
@@ -2994,10 +2915,9 @@ public class BookReviewServiceTests
         Assert.Equal(1, Assert.Single(DeserializeAnchors(row.ChapterAnchorsJson)).Order);
     }
 
-    // ─── B10 (b3). A vanished-open NO-ANCHOR finding is PRESERVED on a PARTIAL build even though chapter 0 WAS
-    //         re-reviewed. This is the delete-scope half of the collision: pre-b3 ChapterOrdersOf mapped the
-    //         anchor-less row to {0}, so reviewing chapter 0 was enough to delete a BOOK-WIDE finding whose
-    //         evidence lived in the chapter whose window just FAILED. ─────────────────────────────────────────
+    // B10. A vanished-open NO-ANCHOR finding is PRESERVED on a PARTIAL build even though chapter 0 WAS re-reviewed:
+    // the delete-scope half of the collision. Mapping the anchor-less row to {0} would let a reviewed chapter 0
+    // delete a BOOK-WIDE finding whose evidence lived in the chapter whose window FAILED.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoAnchorFinding_PartialBuild_PreservedEvenThoughChapterZeroReviewed()
     {
@@ -3024,15 +2944,15 @@ public class BookReviewServiceTests
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         // PRESERVED: the book was not fully re-reviewed, so the absence of a BOOK-WIDE finding is a failed-window
-        // artifact, not the model retracting it. Pre-b3 (no-anchor == {0}, and 0 IS in reviewed) this was DELETED.
+        // artifact, not the model retracting it. Mapping no-anchor to {0} would delete it, since 0 IS in reviewed.
         Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
         Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
         Assert.Equal(2, rows.Count);
     }
 
-    // ─── B11 (b3). ...and the other branch of the STATED RULE: on a COMPLETE build the same vanished-open
-    //         no-anchor finding IS deleted (it must not become the new immortal row). be-c01: "complete" now means
-    //         EVERY window PRODUCED findings — an empty window no longer completes the coverage (W6a). ─────────
+    // B11. ...and the other branch of the STATED RULE: on a COMPLETE build the same vanished-open no-anchor finding IS
+    // deleted (it must not become the new immortal row). "Complete" means EVERY window PRODUCED findings; an empty
+    // window does not complete the coverage (W6a).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoAnchorFinding_CompleteBuild_IsDeleted()
     {
@@ -3064,16 +2984,15 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ═══ b3 KEY MIGRATION. Changing the dedup-key derivation moves the key of every row whose primary order was a
-    //     NO-ANCHOR sentinel (0 → "none") or an UNRESOLVED/mis-guessed order. The persist step matches a cached row
-    //     to a fresh finding BY KEY to carry the user's Status (acknowledged / dismissed / done), so those rows
-    //     would be ORPHANED and their Status silently LOST. The build therefore re-derives each fresh finding's
-    //     LEGACY-V1 key and falls back to it, then UPGRADES the matched row's stored key in place. ═══
+    // KEY MIGRATION. The current dedup-key derivation moves the key of every row whose primary order was a NO-ANCHOR
+    // sentinel (0 → "none") or an UNRESOLVED/mis-guessed order. The persist step matches a cached row to a fresh
+    // finding BY KEY to carry the user's Status (acknowledged / dismissed / done), so those rows would be ORPHANED and
+    // their Status LOST. The build re-derives each fresh finding's LEGACY-V1 key, falls back to it, then UPGRADES the
+    // matched row's stored key in place.
 
-    // ─── M1. The live 2cf6fcf2 shape: an ACKNOWLEDGED finding cached under V1 with a PHANTOM anchor (order 16 in a
-    //         2-chapter book). The rebuild drops the phantom (b1) → the finding is now no-anchor → its key MOVES
-    //         from "plot|16|…" to "plot|none|…". It must be RE-MATCHED, not duplicated: same row, Status intact,
-    //         key upgraded, phantom anchor cleaned. ─────────────────────────────────────────────────────────────
+    // M1. An ACKNOWLEDGED finding cached under V1 with a PHANTOM anchor (order 16 in a 2-chapter book). The rebuild
+    // drops the phantom → the finding is no-anchor → its key MOVES from "plot|16|…" to "plot|none|…". It must be
+    // RE-MATCHED, not duplicated: same row, Status intact, key upgraded, phantom anchor cleaned.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AcknowledgedRowUnderLegacyKey_SurvivesRebuild_WithStatusAndKeyUpgraded()
     {
@@ -3083,7 +3002,7 @@ public class BookReviewServiceTests
             ByWindowIndex = new Dictionary<int, string?>
             {
                 // The model re-emits the SAME finding with the SAME invented anchor (order 16, title "Chapter 16"):
-                // neither matches a real chapter of this 2-chapter book, so b1 DROPS it → a no-anchor finding.
+                // neither matches a real chapter of this 2-chapter book, so the anchor resolver DROPS it → a no-anchor finding.
                 [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, rationale, 16)),
                 [2] = EmptyFindings,
             }
@@ -3092,7 +3011,7 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // The cached row EXACTLY as the pre-b3 build wrote it: key hashed over the RAW model order 16.
+        // The cached row EXACTLY as a V1-key build wrote it: key hashed over the RAW model order 16.
         var legacyKey = BookFinding.ComputeLegacyDedupKeyV1("plot", 16, rationale);
         var newKey = BookFinding.ComputeDedupKey("plot", null, rationale); // what this build will derive
         Assert.NotEqual(legacyKey, newKey);                                // the derivation really did move
@@ -3106,11 +3025,11 @@ public class BookReviewServiceTests
         Assert.Equal(seededId, row.Id);            // the SAME row — not orphaned + re-inserted as a duplicate
         Assert.Equal("acknowledged", row.Status);  // THE HAZARD: the user's decision survived the key change
         Assert.Equal(newKey, row.DedupKey);        // ...and the stored key was UPGRADED in place (self-healing)
-        Assert.Empty(DeserializeAnchors(row.ChapterAnchorsJson)); // the phantom anchor is gone (b1)
+        Assert.Empty(DeserializeAnchors(row.ChapterAnchorsJson)); // the phantom anchor is gone
     }
 
-    // ─── M2. The other moved-key class: a row cached under V1's NO-ANCHOR sentinel ("plot|0|…" — the model emitted
-    //         no anchors at all), which now keys as "plot|none|…". A DISMISSED row must survive it. ────────────
+    // M2. The other moved-key class: a row cached under V1's NO-ANCHOR sentinel ("plot|0|…": the model emitted no
+    // anchors at all), which the current key hashes as "plot|none|…". A DISMISSED row must survive it.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_DismissedNoAnchorRowUnderLegacySentinelKey_SurvivesRebuild()
     {
@@ -3128,7 +3047,7 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // V1 hashed a no-anchor finding with the COLLIDING 0 sentinel; b3 hashes it as "none".
+        // V1 hashed a no-anchor finding with the COLLIDING 0 sentinel; the current key hashes it as "none".
         var legacyKey = BookFinding.ComputeLegacyDedupKeyV1("theme", 0, rationale);
         var newKey = BookFinding.ComputeDedupKey("theme", null, rationale);
         Assert.NotEqual(legacyKey, newKey);
@@ -3144,17 +3063,16 @@ public class BookReviewServiceTests
         Assert.Equal(newKey, row.DedupKey);
     }
 
-    // ═══ be-f01 (P2-3) — THE KEY-MIGRATION SHIM MUST BE OBSERVABLE, AND THE ZERO CASE IS THE ONE THAT MATTERS.
-    //     No counter existed for legacy-tier hits or in-place key upgrades before this fix: the shim had NO
-    //     RETIREMENT CRITERION (nobody could ever show zero legacy-keyed rows remain) and was the only migration in
-    //     this subsystem that could not be observed at all. The line must fire EVERY build, including — especially —
-    //     when nothing legacy-matched, or a silently-unwired counter and a genuinely retired shim look identical. ═══
+    // THE KEY-MIGRATION SHIM MUST BE OBSERVABLE, AND THE ZERO CASE IS THE ONE THAT MATTERS. Legacy-tier hits and
+    // in-place key upgrades are logged EVERY build: without the count the shim has no RETIREMENT CRITERION (nobody can
+    // show zero legacy-keyed rows remain), and without the line at zero an unwired counter and a retired shim look
+    // identical.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoLegacyOrFuzzyMatches_StillLogsTheKeyMigrationLine_AtZero()
     {
         // A first build on a book with no prior BookFinding rows at all: nothing CAN match at any tier, so both
-        // counters must be zero — and the line must still appear (the whole point of this fix).
+        // counters must be zero — and the line must still appear.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -3176,7 +3094,7 @@ public class BookReviewServiceTests
         Assert.Contains("0 finding(s) matched via the LEGACY", migration.Message, StringComparison.Ordinal);
         Assert.Contains("0 existing row(s) had their stored key rewritten", migration.Message, StringComparison.Ordinal);
 
-        // The SAME zero-coverage principle applies to the reword-fold line (P1-6b): it must fire at 0/0 too, not
+        // The SAME zero-coverage principle applies to the reword-fold line: it must fire at 0/0 too, not
         // just when something actually folded.
         var reword = Assert.Single(logCapture.Entries, e => e.Message.StartsWith("Book review (dedup):", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Information, reword.Level);
@@ -3186,7 +3104,7 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ALegacyMatch_IsCountedAsBothALegacyMatchAndAKeyUpgrade()
     {
-        // The M1 scenario (an acknowledged row cached under the pre-b3 key), instrumented: exactly ONE legacy match
+        // The M1 scenario (an acknowledged row cached under the legacy key), instrumented: exactly ONE legacy match
         // and exactly ONE key upgrade — proving the counters measure the real event, not just "something happened".
         const string rationale = "מורגן מציג קשת דמויות ברורה של דמויות משנה";
         var holder = new WindowedResponseHolder
@@ -3215,34 +3133,23 @@ public class BookReviewServiceTests
         Assert.Contains("1 existing row(s) had their stored key rewritten", migration.Message, StringComparison.Ordinal);
     }
 
-    // ═══ be-c07 (P2-1) — THE ONE PLACE THE FAIL-SAFE BIAS INVERTS ═════════════════════════════════════════════════
-    //
-    //     Everywhere else in this subsystem, a wrong merge still leaves the user A CARD. Not here. When the fuzzy tier
-    //     claims a row the user has ACTED on, the fresh finding is NOT INSERTED and the row keeps the status the user
-    //     gave it — so a genuinely DISTINCT fresh finding that wrongly claims a DISMISSED row NEVER REACHES THE USER
-    //     AT ALL. It is not a duplicate; it is a deletion, and a silent one.
-    //
-    //     AND MayFold DOES NOT SAVE YOU. A BOOK-WIDE row has ComparisonOrder == null, which is a MayFold WILDCARD: it
-    //     may fold against ANY chapter. So the anchor fence contributes NOTHING on such a row, and the 0.45 threshold
-    //     — tuned on ONE book — was the only guard. Since b7, the windowed engine turns a finding it cannot place into
-    //     a book-wide one AS A MATTER OF COURSE, such rows are never deleted, and they accumulate: an unbounded,
-    //     permanent absorption surface.
-    //
-    //     THE FIX: a stricter bar (NearDuplicateCollapser.UserActedAnchorMismatchThreshold = 0.60) on exactly that
-    //     path — a user-acted row, claimed across an anchor mismatch. Tuned on BOTH captured corpora; see the
-    //     constant. The ordinary OPEN-row path keeps 0.45 and is pinned unchanged below.
-    //     ═════════════════════════════════════════════════════════════════════════════════════════════════════════
+    // THE ONE PLACE THE FAIL-SAFE BIAS INVERTS. Elsewhere a wrong merge still leaves the user A CARD. When the fuzzy
+    // tier claims a row the user has ACTED on, the fresh finding is NOT INSERTED and the row keeps the user's status,
+    // so a DISTINCT fresh finding that wrongly claims a DISMISSED row never reaches the user: a silent deletion.
+    // MayFold does not guard it: a BOOK-WIDE row has ComparisonOrder == null, a WILDCARD that may fold against ANY
+    // chapter, and the windowed engine turns every finding it cannot place into such a row, which is never deleted.
+    // So that path (a user-acted row claimed across an anchor mismatch) takes a stricter bar,
+    // NearDuplicateCollapser.UserActedAnchorMismatchThreshold = 0.60 (see the constant); the OPEN-row path keeps 0.45.
 
-    // ─── D1. THE HARM, WITH THE REAL PAIR THAT CAUSES IT. Book A63A6E02's SEVERITY-3 FACTUAL CONTRADICTION scores
-    //         0.462 against a SEVERITY-1 piece of praise in the same dimension — two findings of OPPOSITE polarity
-    //         that a bag-of-words simply cannot separate. 0.462 is ABOVE the ordinary 0.45 bar. So if the praise had
-    //         ever been DISMISSED and left book-wide, the contradiction — the single most valuable finding in the
-    //         book — would have CLAIMED that dismissed row and VANISHED, silently, on every rebuild.
+    // D1. THE HARM, WITH THE REAL PAIR THAT CAUSES IT. Book A63A6E02's SEVERITY-3 FACTUAL CONTRADICTION scores 0.462
+    // against a SEVERITY-1 piece of praise in the same dimension: OPPOSITE polarity a bag-of-words cannot separate,
+    // ABOVE the ordinary 0.45 bar. With the praise DISMISSED and book-wide, the contradiction would claim that
+    // dismissed row and VANISH, silently, on every rebuild.
     [Fact]
     public async Task BuildBookReviewAsync_AFreshDISTINCTFinding_CanNoLongerClaimABookWideDISMISSEDRow_AndReachesTheUser()
     {
-        // PREMISES, scored through the SHIPPED metric (never a reimplementation): the pair sits in the exact band
-        // that used to be lethal — above the ordinary bar, below the user-acted one.
+        // PREMISES, scored through NearDuplicateCollapser's own metric: the pair sits above the ordinary bar and
+        // below the user-acted one.
         var sim = NearDuplicateCollapser.Similarity(
             NearDuplicateCollapser.ContentTokens(B8Contradiction),
             NearDuplicateCollapser.ContentTokens(B8Daniel14));
@@ -3277,26 +3184,24 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
 
         // THE HARM, ASSERTED AS THE HARM: the severity-3 factual contradiction REACHES THE USER, as its own OPEN,
-        // ANCHORED card. Pre-fix it claimed the dismissed row instead, was never inserted, and the user never saw it.
+        // ANCHORED card, instead of claiming the dismissed row and never being inserted.
         var contradiction = Assert.Single(rows, f => f.Rationale == B8Contradiction);
         Assert.Equal("open", contradiction.Status);
         Assert.Equal(3, contradiction.Severity);
         Assert.NotEqual(dismissedId, contradiction.Id);
         Assert.Equal(12, Assert.Single(DeserializeAnchors(contradiction.ChapterAnchorsJson)).Order);
 
-        // ...and the dismissed row is UNTOUCHED — still dismissed, still carrying its OWN prose. (The claim would
-        // also have REWRITTEN this row's rationale with a finding that has nothing to do with it, so the user's
-        // dismissal would have come to rest on text they never read.)
+        // ...and the dismissed row is UNTOUCHED — still dismissed, still carrying its OWN prose. (A claim would also
+        // REWRITE its rationale with an unrelated finding, leaving the user's dismissal on text they never read.)
         var dismissed = Assert.Single(rows, f => f.Id == dismissedId);
         Assert.Equal("dismissed", dismissed.Status);
         Assert.Equal(B8Daniel14, dismissed.Rationale);
     }
 
-    // ─── D2. b4b's ACTUAL PURPOSE MUST NOT REGRESS. A genuine RE-WORDING of a dismissed finding STILL claims its row,
-    //         across the very same anchor mismatch — so a dismissed finding is NOT resurrected as an open card just
-    //         because the model rephrased it. The pair is REAL (book A63A6E02's מררה character finding, emitted once
-    //         book-wide and once anchored) and it scores 0.889: the fence has 0.289 of headroom over it, and the
-    //         LOWEST of the seven real cross-bucket pairs (0.750) still clears 0.60 by 0.150.
+    // D2. The re-wording tier's PURPOSE MUST NOT REGRESS. A genuine RE-WORDING of a dismissed finding STILL claims its
+    // row across the same anchor mismatch, so a dismissed finding is NOT resurrected as an open card because the model
+    // rephrased it. The pair is REAL (book A63A6E02's מררה character finding, emitted once book-wide and once
+    // anchored) and scores 0.889, clear of the 0.60 bar.
     [Fact]
     public async Task BuildBookReviewAsync_AGenuineRewordingOfADismissedFinding_StillClaimsIt_AcrossTheAnchorMismatch()
     {
@@ -3320,8 +3225,8 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // The DISMISSED row is BOOK-WIDE and the fresh copy is ANCHORED — the anchor MISMATCH, i.e. the exact regime
-        // the new bar governs. It must still be claimed: this is what stops the dismissal being undone by a rephrase.
+        // The DISMISSED row is BOOK-WIDE and the fresh copy is ANCHORED: the anchor MISMATCH the user-acted bar
+        // governs. It must still be claimed, or a rephrase undoes the dismissal.
         var dismissedKey = BookFinding.ComputeDedupKey("character", null, MararaShort);
         var dismissedId = await SeedFindingAsync(db, bookId, "character", MararaShort, "dismissed", dismissedKey);
         await TouchSummaryBaselineAsync(db, bookId);
@@ -3337,12 +3242,10 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(rows, f => f.Status == "open");
     }
 
-    // ─── D3. THE ORDINARY OPEN-ROW PATH IS UNCHANGED. The SAME 0.462 pair, the SAME anchor mismatch — but the row is
-    //         OPEN, so the claim still goes through at 0.45. It must: claiming an open row is NOT a suppression. The
-    //         row is refreshed and the user sees exactly one card; refusing would simply delete the row as vanished
-    //         and insert the fresh copy — one card either way. There is no asymmetry to protect, so no recall is paid.
-    //         (The row IDENTITY is what distinguishes the two outcomes, which is why this asserts the Id and not a
-    //         count: a delete-then-insert would produce a NEW row with the same visible content.)
+    // D3. THE ORDINARY OPEN-ROW PATH IS UNCHANGED. The SAME 0.462 pair, the SAME anchor mismatch, but the row is OPEN,
+    // so the claim still goes through at 0.45. Claiming an open row is not a suppression: refused, the row would be
+    // deleted as vanished and the fresh copy inserted, one card either way. The Id is asserted, not a count, because
+    // a delete-then-insert would produce a NEW row with the same visible content.
     [Fact]
     public async Task BuildBookReviewAsync_TheOrdinaryOpenRowFuzzyPath_IsUnchangedByTheUserActedBar()
     {
@@ -3368,22 +3271,21 @@ public class BookReviewServiceTests
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         var row = Assert.Single(rows);
-        Assert.Equal(openId, row.Id);               // CLAIMED at 0.45 and refreshed IN PLACE — the pre-be-c07 outcome
+        Assert.Equal(openId, row.Id);               // CLAIMED at 0.45 and refreshed IN PLACE
         Assert.Equal("open", row.Status);
         Assert.Equal(B8Contradiction, row.Rationale);
         Assert.Equal(12, Assert.Single(DeserializeAnchors(row.ChapterAnchorsJson)).Order); // it GAINED the anchor
     }
 
-    // ═══ be-f01 (P2-2) — THE AUDIT TRAIL FOR THE ONE PATH THAT REWRITES A USER-ACTED ROW'S PROSE. A bare count
-    //     ("1 reword fold onto a user-acted row") cannot tell a CORRECT fold from a WRONG one, and if the fuzzy
-    //     0.45-0.60 guess is wrong the OLD text — the text the user actually acknowledged/dismissed — is gone the
-    //     moment it is overwritten. Mirrors SynthesisMergeMap's KEPT/DELETED audit log for its own destructive op. ═
+    // THE AUDIT TRAIL FOR THE ONE PATH THAT REWRITES A USER-ACTED ROW'S PROSE. A bare count ("1 reword fold onto a
+    // user-acted row") cannot tell a CORRECT fold from a WRONG one, and if the fuzzy guess is wrong, the text the
+    // user acknowledged/dismissed is gone the moment it is overwritten. So the log carries old text, new text and score.
 
     [Fact]
     public async Task BuildBookReviewAsync_FuzzyFoldOntoADismissedRow_LogsOldAndNewSnippets_AndTheScore()
     {
         // Reuses D2's real pair (book A63A6E02's מררה finding, 0.889 similarity, across the anchor mismatch that
-        // makes be-c07's 0.60 bar the one that applies).
+        // makes the 0.60 UserActedAnchorMismatchThreshold the one that applies).
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -3418,7 +3320,7 @@ public class BookReviewServiceTests
         Assert.Contains("0.889", audit.Message, StringComparison.Ordinal); // the actual score, not just a count
         Assert.Contains(
             NearDuplicateCollapser.UserActedAnchorMismatchThreshold.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture),
-            audit.Message, StringComparison.Ordinal); // the be-c07 bar that ACTUALLY applied (0.60), not the ordinary 0.45
+            audit.Message, StringComparison.Ordinal); // the bar that ACTUALLY applied (0.60), not the ordinary 0.45
         Assert.Contains(MararaShort[..30], audit.Message, StringComparison.Ordinal); // the OLD text
         Assert.Contains(MararaLong[..30], audit.Message, StringComparison.Ordinal);  // the NEW text
     }
@@ -3428,7 +3330,7 @@ public class BookReviewServiceTests
     {
         // D3's scenario: the SAME kind of fuzzy fold, but onto an OPEN row. This is routine (the row is refreshed
         // either way, no user decision is at risk), so it must NOT get the user-acted audit line — only the ordinary
-        // unconditional reword-fold coverage line (P1-6b) fires.
+        // unconditional reword-fold coverage line fires.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -3455,26 +3357,17 @@ public class BookReviewServiceTests
         Assert.Contains("0 of those", reword.Message, StringComparison.Ordinal); // 0 onto a user-acted row
     }
 
-    // ═══ be-c04 PHASE-SEPARATED MATCH TIERS. The three tiers (current key → legacy key → fuzzy re-wording) used to
-    //     run PER FRESH FINDING, in list order: finding 1 went key→key→fuzzy before finding 2 was looked at. A row is
-    //     claimed at most once, so an EARLIER finding's FUZZY claim (a 0.45-similarity GUESS) could take the very row
-    //     a LATER finding matched EXACTLY BY KEY; that later finding then found its row claimed, fell through every
-    //     tier, and was INSERTED AS A NEW OPEN ROW. When the hijacked row was DISMISSED, the exact re-emission of the
-    //     dismissed finding came back as an OPEN CARD — the precise harm the persisted tier exists to prevent.
-    //
-    //     THE ENABLING STATE IS PRODUCTION-REAL, NOT CONTRIVED: a row's stored DedupKey hashes the RAW model prose,
-    //     while its stored Rationale is the REPAIRED prose (DynamicTermRepairService rewrites Rationale in place
-    //     AFTER the key is stamped, and the raw prose is never persisted — the reason BOOKREVIEW_FINDINGS_ANCHOR_AND_
-    //     DEDUP.md states a recompute-from-row backfill is impossible). So the key and the Rationale of a repaired
-    //     row legitimately DISAGREE, which is what lets a fresh finding key-match a row whose PROSE a different fresh
-    //     finding near-duplicates. The rows below are seeded in exactly that state.
-    //
-    //     The fix runs the tiers TIER-MAJOR: tier 1 over EVERY incoming finding, then tier 2 over the leftovers, then
-    //     the fuzzy tier over what remains. A stronger tier can never lose a row to a weaker one, in any list order.
-    //     ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+    // PHASE-SEPARATED MATCH TIERS. The three tiers (current key → legacy key → fuzzy re-wording) run TIER-MAJOR: tier 1
+    // over EVERY incoming finding, then tier 2 over the leftovers, then the fuzzy tier over what remains, so a stronger
+    // tier never loses a row to a weaker one in any list order. A row is claimed at most once: run per finding, an
+    // earlier finding's FUZZY guess could take the row a later finding matches EXACTLY BY KEY, and when that row is
+    // DISMISSED the exact re-emission comes back as an OPEN CARD.
+    // The enabling state is real: a row's DedupKey hashes the RAW model prose while its Rationale holds the REPAIRED
+    // prose (DynamicTermRepairService rewrites Rationale after the key is stamped, and the raw prose is never
+    // persisted; see BOOKREVIEW_FINDINGS_ANCHOR_AND_DEDUP.md). So one fresh finding can key-match a row whose PROSE
+    // another fresh finding near-duplicates. The rows below are seeded in exactly that state.
 
-    /// <summary>A REAL, DISTINCT character finding (book A63A6E02's דניאל card — the one gemma4:12b falsely merged
-    /// during the b8 live gate). Deliberately NOT a near-duplicate of the מררה pair, so the BUILD-time collapser
+    /// <summary>A REAL, DISTINCT character finding (book A63A6E02's דניאל card). Deliberately NOT a near-duplicate of the מררה pair, so the BUILD-time collapser
     /// leaves both incoming copies alone and the persist step really does see two findings.</summary>
     private const string DanielBroken =
         "תיאורו של דניאל כדמות שבורה הנשענת על הרגלי ילדות מעניק לסיפורו עומק ואמינות.";
@@ -3483,21 +3376,20 @@ public class BookReviewServiceTests
     private const string PlotRepetition =
         "מבנה העלילה חוזר על עצמו: הפרק פותח ומסתיים באותה סצנת המתנה, והקצב נבלם.";
 
-    // ─── C1. THE P1-3 REPRODUCER, EXACT-KEY TIER. Two fresh findings; ONE cached DISMISSED row.
-    //         • fresh A (window 1, anchored ch 0) is a RE-WORDING of the dismissed row's persisted PROSE (0.889).
-    //         • fresh B (window 2, book-wide) is the EXACT re-emission the dismissed row was keyed on.
-    //         List order puts A first. Pre-fix, A's FUZZY claim took the row, B fell through, and B — a finding the
-    //         user DISMISSED — was inserted as a NEW OPEN CARD. The row must go to its EXACT-KEY claimant.
+    // C1. EXACT-KEY TIER. Two fresh findings; ONE cached DISMISSED row.
+    //   • fresh A (window 1, anchored ch 0) is a RE-WORDING of the dismissed row's persisted PROSE (0.889).
+    //   • fresh B (window 2, book-wide) is the EXACT re-emission the dismissed row was keyed on.
+    // List order puts A first. The row must go to its EXACT-KEY claimant B; if A's FUZZY claim took it, B (a finding
+    // the user DISMISSED) would be inserted as a NEW OPEN CARD.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ExactKeyMatchOnADismissedRow_BeatsAnEarlierFuzzyClaim_NoResurrection()
     {
-        // PREMISE 1 — A really can fuzzy-claim the row (scored with the SHIPPED metric, never a reimplementation).
+        // PREMISE 1 — A really can fuzzy-claim the row (scored with NearDuplicateCollapser's own metric).
         Assert.True(NearDuplicateCollapser.Similarity(
             NearDuplicateCollapser.ContentTokens(MararaLong),
             NearDuplicateCollapser.ContentTokens(MararaShort)) >= NearDuplicateCollapser.DefaultThreshold);
         // PREMISE 2 — ...but A and B are NOT near-duplicates of each other, so the BUILD-time collapser does not
-        // merge them and BOTH reach the persist step. (This is the "saved by another class" invariant the review
-        // says does not hold in production, made explicit and false here.)
+        // merge them and BOTH reach the persist step.
         Assert.True(NearDuplicateCollapser.Similarity(
             NearDuplicateCollapser.ContentTokens(MararaLong),
             NearDuplicateCollapser.ContentTokens(DanielBroken)) < NearDuplicateCollapser.DefaultThreshold);
@@ -3528,8 +3420,7 @@ public class BookReviewServiceTests
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
         Assert.Equal(2, rows.Count);
 
-        // THE HARM, ASSERTED FIRST: the DISMISSED finding is not back as an OPEN CARD. (Pre-fix this is exactly what
-        // happened — A's fuzzy claim took the row, B fell through every tier, and B was inserted as "open".)
+        // THE HARM, ASSERTED FIRST: the DISMISSED finding is not back as an OPEN CARD.
         Assert.DoesNotContain(rows, f => f.Status == "open" && f.Rationale == DanielBroken);
 
         // THE ROW WENT TO ITS EXACT-KEY CLAIMANT: still dismissed, refreshed with B's own prose, key unchanged.
@@ -3549,9 +3440,9 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Select(f => f.DedupKey).Distinct(StringComparer.Ordinal).Count());
     }
 
-    // ─── C2. THE SAME, ONE TIER DOWN: the dismissed row is cached under a LEGACY-V1 key. Phase 1 must cover BOTH key
-    //         tiers before ANY fuzzy match runs, or b3's migration shim inherits the identical hijack — and a legacy
-    //         row is exactly the one whose Status has been carried the longest.
+    // C2. THE SAME, ONE TIER DOWN: the dismissed row is cached under a LEGACY-V1 key. Phase 1 must cover BOTH key
+    // tiers before ANY fuzzy match runs, or the migration shim inherits the identical hijack, and a legacy row is
+    // the one whose Status has been carried the longest.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_LegacyKeyMatchOnADismissedRow_BeatsAnEarlierFuzzyClaim_AndUpgradesTheKey()
     {
@@ -3569,7 +3460,7 @@ public class BookReviewServiceTests
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        // Cached EXACTLY as a pre-b3 build wrote it: V1 hashed a no-anchor finding with the COLLIDING 0 sentinel.
+        // Cached EXACTLY as a V1-key build wrote it: V1 hashed a no-anchor finding with the COLLIDING 0 sentinel.
         var legacyKey = BookFinding.ComputeLegacyDedupKeyV1("character", 0, DanielBroken);
         var upgradedKey = BookFinding.ComputeDedupKey("character", null, DanielBroken);
         Assert.NotEqual(legacyKey, upgradedKey); // premise: the derivation really did move
@@ -3588,7 +3479,7 @@ public class BookReviewServiceTests
         var dismissed = Assert.Single(rows, f => f.Id == seededId);
         Assert.Equal("dismissed", dismissed.Status);
         Assert.Equal(DanielBroken, dismissed.Rationale);   // its OWN legacy-key claimant refreshed it...
-        Assert.Equal(upgradedKey, dismissed.DedupKey);     // ...and the in-place key UPGRADE still fires (b3)
+        Assert.Equal(upgradedKey, dismissed.DedupKey);     // ...and the in-place key UPGRADE still fires
 
         var inserted = Assert.Single(rows, f => f.Id != seededId);
         Assert.Equal("open", inserted.Status);
@@ -3596,10 +3487,9 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Select(f => f.DedupKey).Distinct(StringComparer.Ordinal).Count());
     }
 
-    // ─── C3. THE FUZZY TIER STILL WORKS ON GENUINE LEFTOVERS (b4b must not regress), IN THE SAME BUILD AS A KEY
-    //         MATCH. One fresh finding key-matches a DISMISSED row; the other is a RE-WORDING of an ACKNOWLEDGED row
-    //         no key can reach. Phase 2 runs over what phase 1 left behind: BOTH rows are claimed, both Statuses
-    //         survive, and NOTHING is inserted.
+    // C3. THE FUZZY TIER STILL WORKS ON GENUINE LEFTOVERS, IN THE SAME BUILD AS A KEY MATCH. One fresh finding
+    // key-matches a DISMISSED row; the other is a RE-WORDING of an ACKNOWLEDGED row no key can reach. Phase 2 runs
+    // over what phase 1 left behind: BOTH rows are claimed, both Statuses survive, and NOTHING is inserted.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_KeyMatchAndFuzzyMatchInOneBuild_BothRowsClaimed_StatusesPreserved()
     {
@@ -3643,12 +3533,11 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Select(f => f.DedupKey).Distinct(StringComparer.Ordinal).Count());
     }
 
-    // ═══ COVERAGE PROVENANCE (wb4-c06): the build result + status DTO carry HONEST chapters/windows/pass
-    //     counts so the FE can show "N/N chapters across W windows" instead of trusting a truncation-prone
-    //     single call. ═══
+    // COVERAGE PROVENANCE: the build result + status DTO carry HONEST chapters/windows/pass counts so the FE can show
+    // "N/N chapters across W windows" instead of trusting a truncation-prone single call.
 
-    // ─── C1. A multi-window build over MANY chapters reports N/N honest coverage (the wb4-c07 "64/64" claim in
-    //         miniature): every chapter is a primary in exactly one window, so ChaptersReviewed == ChaptersTotal.
+    // C1. A multi-window build over MANY chapters reports N/N honest coverage (the "64/64" claim in miniature):
+    // every chapter is a primary in exactly one window, so ChaptersReviewed == ChaptersTotal.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ManyChapters_ReportsHonestFullCoverage()
     {
@@ -3679,11 +3568,9 @@ public class BookReviewServiceTests
         Assert.DoesNotContain('—', result.Message); // no em-dash in the user-facing build message
     }
 
-    // ─── C1a (be-c01 HEADLINE FIX). PARTIALLY-BUILT book: a chapter with content but NO fresh structured brief
-    //         windows via the flat/raw fallback. The DENOMINATOR must count it (it is a reviewable primary), so
-    //         ChaptersReviewed can NEVER exceed ChaptersTotal. This is the >100% ("Reviewed 64/40") regression:
-    //         the old denominator (orderedChapterBriefs.Count) counted ONLY fresh-brief chapters, while the
-    //         numerator counted the back-filled chapter too, so reviewed > total.
+    // C1a. PARTIALLY-BUILT book: a chapter with content but NO fresh structured brief windows via the flat/raw
+    // fallback. The DENOMINATOR must count it (it is a reviewable primary), so ChaptersReviewed can NEVER exceed
+    // ChaptersTotal; a denominator of fresh-brief chapters only would report over 100% ("Reviewed 64/40").
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_PartialBriefBook_ReviewedNeverExceedsTotal()
     {
@@ -3707,9 +3594,9 @@ public class BookReviewServiceTests
         var result = await svc.BuildBookReviewAsync(bookId, "he");
 
         Assert.True(result.Ready);
-        // THE INVARIANT: reviewed is a SUBSET of total, so it can never exceed it (the >100% regression). All
-        // three chapters are reviewable primaries (the brief-less one windows via raw text), and every window
-        // succeeded, so this is honest 3/3 — NOT 3/2 (old denominator counted only the two fresh-brief chapters).
+        // THE INVARIANT: reviewed is a SUBSET of total, so it can never exceed it. All three chapters are reviewable
+        // primaries (the brief-less one windows via raw text), and every window succeeded, so this is honest 3/3,
+        // NOT 3/2 (a denominator of only the two fresh-brief chapters).
         Assert.Equal(3, result.ChaptersTotal);
         Assert.Equal(3, result.ChaptersReviewed);
         Assert.False(result.ChaptersReviewed > result.ChaptersTotal,
@@ -3721,9 +3608,9 @@ public class BookReviewServiceTests
         Assert.DoesNotContain('—', result.Message);
     }
 
-    // ─── C1b (be-c01 HEADLINE FIX). A failed window's chapters are NOT counted as reviewed. 2-window build where
-    //         window 2's call returns null (failed): ChaptersReviewed == window-1 primaries only, ChaptersTotal ==
-    //         ALL primaries (both windows), reviewed < total, and the failed-window count is still reported.
+    // C1b. A failed window's chapters are NOT counted as reviewed. 2-window build where window 2's call returns null
+    // (failed): ChaptersReviewed == window-1 primaries only, ChaptersTotal == ALL primaries (both windows),
+    // reviewed < total, and the failed-window count is still reported.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_FailedWindow_NotCountedAsReviewed()
     {
@@ -3758,8 +3645,8 @@ public class BookReviewServiceTests
         Assert.DoesNotContain('—', result.Message);
     }
 
-    // ─── C2. The STATUS probe reports persisted-derivable coverage (N/N once a review exists); the build-time
-    //         shape (windowCount / ranSynthesis / ranContinuityReduce / failedWindows) is 0/false on the probe.
+    // C2. The STATUS probe reports persisted-derivable coverage (N/N once a review exists); the build-time shape
+    // (windowCount / ranSynthesis / ranContinuityReduce / failedWindows) is 0/false on the probe.
     [Fact]
     public async Task GetStatusAsync_AfterBuild_ReportsPersistedCoverage_BuildTimeShapeZero()
     {
@@ -3795,9 +3682,8 @@ public class BookReviewServiceTests
         Assert.Equal(0, after.FailedWindows);
     }
 
-    // ─── C3 (data-c01 HEADLINE FIX). After a PARTIAL build (one window FAILED so the build response honestly
-    //         reports reviewed < total), the STATUS PROBE reports the SAME persisted reviewed < total — NOT the
-    //         old dishonest N/N. This is the reload-stays-honest fix. ─────────────────────────────────────────
+    // C3. After a PARTIAL build (one window FAILED, so the build response reports reviewed < total), the STATUS
+    // PROBE reports the SAME persisted reviewed < total, not N/N: the reload stays honest.
     [Fact]
     public async Task GetStatusAsync_AfterPartialBuild_ReportsPersistedReviewedBelowTotal_NotNofN()
     {
@@ -3824,24 +3710,22 @@ public class BookReviewServiceTests
         Assert.Equal(1, build.ChaptersReviewed);
         Assert.True(build.ChaptersReviewed < build.ChaptersTotal);
 
-        // The STATUS probe (what a page reload reads) reports the SAME persisted reviewed < total — the fix.
-        // Before data-c01 this returned N/N (2/2) regardless of the failed window.
+        // The STATUS probe (what a page reload reads) reports the SAME persisted reviewed < total.
         var status = await svc.GetStatusAsync(bookId, "he");
         Assert.True(status.HasReview);
         Assert.Equal(2, status.ChaptersTotal);
         Assert.Equal(1, status.ChaptersReviewed);
         Assert.True(status.ChaptersReviewed < status.ChaptersTotal,
             "a partial build's coverage must survive a reload as reviewed < total, never inflate to N/N.");
-        // The build-time-only shape stays 0/false on the probe (unchanged).
+        // The build-time-only shape stays 0/false on the probe.
         Assert.Equal(0, status.WindowCount);
         Assert.False(status.RanSynthesis);
         Assert.False(status.RanContinuityReduce);
         Assert.Equal(0, status.FailedWindows);
     }
 
-    // ─── C4 (data-c01 FALLBACK). A book whose findings exist WITHOUT a persisted coverage row (an old review
-    //         built before data-c01) falls back to (0, chapter count) on the probe — it does not crash and does
-    //         not claim N/N. ────────────────────────────────────────────────────────────────────────────────
+    // C4. A book whose findings exist WITHOUT a persisted coverage row (a review built before coverage was persisted)
+    // falls back to (0, chapter count) on the probe: it does not crash and does not claim N/N.
     [Fact]
     public async Task GetStatusAsync_ReviewWithoutCoverageRow_FallsBackToZeroOfChapterCount()
     {
@@ -3860,7 +3744,7 @@ public class BookReviewServiceTests
         var svc = provider.GetRequiredService<BookReviewService>();
         await svc.BuildBookReviewAsync(bookId, "he");
 
-        // Simulate an OLD review (findings persisted, but no coverage row — built before data-c01) by deleting
+        // Simulate an OLD review (findings persisted, but no coverage row) by deleting
         // the coverage row while leaving the findings intact.
         var coverageRows = await db.BookReviewCoverages.Where(c => c.BookId == bookId).ToListAsync();
         db.BookReviewCoverages.RemoveRange(coverageRows);
@@ -3875,10 +3759,8 @@ public class BookReviewServiceTests
         Assert.Equal(2, status.ChaptersTotal);
     }
 
-    // ─── C5 (Bug 1). LEGACY per-dimension path reports HONEST coverage on the RESULT (reviewed == total ==
-    //         chapter count), not 0/0. Only the windowed block assigned the coverage counters, so the legacy
-    //         BookReviewBuildResult under-reported 0/0 even though PersistPreservingStatusAsync wrote honest
-    //         coverage. This asserts the returned result AND the persisted row AND the status probe all agree. ──
+    // C5. The per-dimension path reports HONEST coverage on the RESULT (reviewed == total == chapter count), not 0/0:
+    // the returned result, the persisted row and the status probe all agree.
     [Fact]
     public async Task BuildBookReviewAsync_PerDimension_ReportsHonestFullCoverage_OnResultAndStatus()
     {
@@ -3891,13 +3773,13 @@ public class BookReviewServiceTests
 
         Assert.True(result.Ready);
         Assert.False(result.BriefsMissing);
-        // The legacy path reviews the WHOLE book in one concatenated context, so every chapter is reviewed:
-        // reviewed == total == chapter count. Before the fix BOTH were 0 (only the windowed block set them).
+        // The per-dimension path reviews the WHOLE book in one concatenated context, so every chapter is reviewed:
+        // reviewed == total == chapter count.
         Assert.Equal(3, result.ChaptersTotal);
         Assert.Equal(3, result.ChaptersReviewed);
         Assert.Equal(result.ChaptersTotal, result.ChaptersReviewed);
 
-        // The persisted coverage row was always honest (the bug was only the RETURNED result); assert they agree.
+        // The persisted coverage row agrees with the returned result.
         var coverage = await db.BookReviewCoverages.AsNoTracking().SingleAsync(c => c.BookId == bookId);
         Assert.Equal(3, coverage.ChaptersTotal);
         Assert.Equal(3, coverage.ChaptersReviewed);
@@ -3908,10 +3790,9 @@ public class BookReviewServiceTests
         Assert.Equal(3, status.ChaptersReviewed);
     }
 
-    // ─── C6 (Bug 2). STATUS DENOMINATOR STABLE across the first build for a book with a genuinely-empty chapter.
-    //         The windowed build persists ChaptersTotal as the REVIEWABLE primaries only (an empty chapter never
-    //         enters a window); the pre-build fallback must report the SAME reviewable denominator, not the raw
-    //         chapter count — otherwise the denominator JUMPS from 3 to 2 after the first build. ─────────────────
+    // C6. STATUS DENOMINATOR STABLE across the first build for a book with a genuinely-empty chapter. The windowed
+    // build persists ChaptersTotal as the REVIEWABLE primaries only (an empty chapter never enters a window), so the
+    // pre-build fallback must report the SAME reviewable denominator, not the raw chapter count, or it JUMPS 3 to 2.
     [Fact]
     public async Task GetStatusAsync_BookWithEmptyChapter_FallbackDenominatorMatchesPersistedReviewableTotal()
     {
@@ -3936,7 +3817,7 @@ public class BookReviewServiceTests
         var svc = provider.GetRequiredService<BookReviewService>();
 
         // BEFORE any build (no coverage row → the fallback): the denominator is the REVIEWABLE count (2), NOT the
-        // raw chapter count (3). Before the fix this reported 3 and then dropped to 2 after the build.
+        // raw chapter count (3).
         var before = await svc.GetStatusAsync(bookId, "he");
         Assert.False(before.HasReview);
         Assert.Equal(0, before.ChaptersReviewed);
@@ -3956,10 +3837,9 @@ public class BookReviewServiceTests
         Assert.Equal(2, after.ChaptersReviewed);
     }
 
-    // ─── C7 (wb4-c06 FE delivery). A windowed build STAMPS the transient build-shape (windowCount /
-    //         ranContinuityReduce / failedWindows) onto the PROGRESS job at its terminal, so the FE's LIVE
-    //         progress poll can render the window detail + partial warning the persisted status probe omits
-    //         (it reports 0/false). The build result and the stamped shape must agree. ─────────────────────────
+    // C7. A windowed build STAMPS the transient build-shape (windowCount / ranContinuityReduce / failedWindows) onto
+    // the PROGRESS job at its terminal, so the FE's LIVE progress poll can render the window detail + partial warning
+    // the persisted status probe omits (it reports 0/false). The build result and the stamped shape must agree.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_StampsBuildShapeOnProgressJob_ForTheLiveTerminalPoll()
     {
@@ -3994,8 +3874,8 @@ public class BookReviewServiceTests
         Assert.Equal(0, snapshot.BookReviewFailedWindows);
     }
 
-    // ─── C8 (wb4-c06 FE delivery). A PARTIAL build stamps failedWindows > 0 on the progress job, so the FE's
-    //         partial-window warning renders from the live terminal poll. ───────────────────────────────────────
+    // C8. A PARTIAL build stamps failedWindows > 0 on the progress job, so the FE's partial-window warning renders
+    // from the live terminal poll.
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_PartialFailure_StampsFailedWindowsOnProgressJob()
     {
@@ -4025,11 +3905,11 @@ public class BookReviewServiceTests
         Assert.Equal(result.FailedWindows, snapshot.BookReviewFailedWindows);
     }
 
-    // ═══ SYNTHESIS reduce pass (wb4-c04): after the window MAP, ONE reduce call receives a COMPACT digest of
-    //     every accumulated finding + the FULL BookBrief, and its findings JOIN the persisted set. ═══
+    // SYNTHESIS reduce pass: after the window MAP, ONE reduce call receives a COMPACT digest of
+    // every accumulated finding + the FULL BookBrief, and its findings JOIN the persisted set.
 
-    // ─── S1. The synthesis call receives the COMPACT digest (a digest line, NOT full evidence) + the full brief.
-    //         Its findings join the persisted set. ─────────────────────────────────────────────────────────
+    // S1. The synthesis call receives the COMPACT digest (a digest line, NOT full evidence) + the full brief.
+    // Its findings join the persisted set.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Synthesis_ReceivesCompactDigest_AndFindingsPersist()
@@ -4057,7 +3937,7 @@ public class BookReviewServiceTests
         var result = await svc.BuildBookReviewAsync(bookId, "he");
         Assert.True(result.Ready);
 
-        // Two window calls + one synthesis call + two continuity group calls (wb4-c05, one per chapter under the
+        // Two window calls + one synthesis call + two continuity group calls (one per chapter under the
         // tiny budget; empty groups skip the final reduce) = FIVE router calls total.
         routerMock.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()),
@@ -4089,7 +3969,7 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Rationale == "Global arc sags in the middle");
     }
 
-    // ─── S2. A synthesis finding that DUPLICATES a window finding dedups away by key (append-before-dedup) ────
+    // S2. A synthesis finding that DUPLICATES a window finding dedups away by key (append-before-dedup)
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Synthesis_DuplicateOfWindowFinding_DedupsAway()
@@ -4124,7 +4004,7 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Rationale == "New synthesis theme note");
     }
 
-    // ─── S3. A synthesis FAILURE (unparseable) does NOT fail an otherwise-good build; windows still persist ──
+    // S3. A synthesis FAILURE (unparseable) does NOT fail an otherwise-good build; windows still persist
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_SynthesisFails_DoesNotFailBuild_WindowsPersist()
@@ -4151,7 +4031,7 @@ public class BookReviewServiceTests
         var svc = provider.GetRequiredService<BookReviewService>();
         var result = await svc.BuildBookReviewAsync(bookId, "he", jobId);
 
-        // Windows + the (failed) synthesis + the two continuity group calls (wb4-c05, one per chapter; empty
+        // Windows + the (failed) synthesis + the two continuity group calls (one per chapter; empty
         // groups skip the final reduce) were all called = FIVE.
         routerMock.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()),
@@ -4172,7 +4052,7 @@ public class BookReviewServiceTests
         Assert.Equal(AnalysisProgressStatus.Succeeded, snap!.Status);
     }
 
-    // ─── S4. The digest is CAPPED (lowest-severity dropped) and the cap is LOGGED when over budget ────────────
+    // S4. The digest is CAPPED (lowest-severity dropped) and the cap is LOGGED when over budget
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Synthesis_DigestOverBudget_CapsAndLogs()
@@ -4222,18 +4102,18 @@ public class BookReviewServiceTests
         Assert.True(digestLineCount < 12, $"expected the digest to drop some lines, kept {digestLineCount}/12");
     }
 
-    // ═══ HIERARCHICAL CONTINUITY reduce (wb4-c05): a deterministic skeleton grouping runs the continuity prompt
-    //     once when the whole skeleton fits one budget window (auto-collapse) or per-group + a final reduce when
-    //     it overflows; its findings anchor to chapters and JOIN the persisted set; a group failure is non-fatal.
+    // HIERARCHICAL CONTINUITY reduce: a deterministic skeleton grouping runs the continuity prompt once when the
+    // whole skeleton fits one budget window (auto-collapse), or per group + a final reduce when it overflows. Its
+    // findings anchor to chapters and JOIN the persisted set; a group failure is non-fatal.
 
-    // ─── C1. AUTO-COLLAPSE: the whole skeleton fits one budget window → EXACTLY ONE continuity call. ──────────
+    // C1. AUTO-COLLAPSE: the whole skeleton fits one budget window → EXACTLY ONE continuity call.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Continuity_SkeletonFitsOneWindow_IssuesExactlyOneContinuityCall()
     {
         // A GENEROUS budget keeps the 3-chapter book ONE window AND its whole continuity skeleton ONE group, so
-        // the continuity pass AUTO-COLLAPSES to a single call (no final reduce) — exactly what a bigger window or
-        // cloud model gets for free. This is the load-bearing "scales to a bigger window unchanged" proof.
+        // the continuity pass AUTO-COLLAPSES to a single call (no final reduce), which is what a bigger window or
+        // cloud model gets, unchanged.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -4275,7 +4155,7 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Rationale == "Whole-book window finding");
     }
 
-    // ─── C2. OVERFLOW HIERARCHY: the skeleton does not fit one window → per-GROUP calls + ONE final reduce. ────
+    // C2. OVERFLOW HIERARCHY: the skeleton does not fit one window → per-GROUP calls + ONE final reduce.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Continuity_SkeletonOverflows_GroupCallsThenOneFinalReduce()
@@ -4339,14 +4219,14 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Rationale == "W3");
     }
 
-    // ─── C3. ANCHORING + PERSIST: a continuity finding's chapterAnchors backfill to the right chapter rows. ────
+    // C3. ANCHORING + PERSIST: a continuity finding's chapterAnchors backfill to the right chapter rows.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Continuity_FindingAnchorsToChapters_AndPersists()
     {
         // A single-window book (generous budget) whose continuity pass emits a break anchored to chapters 0 AND
         // 2. The persisted continuity row must carry BOTH anchors, with each anchor's chapterId backfilled from
-        // the chapter Order (Phase-3 navigation), so the FE can jump to the exact chapters involved in the break.
+        // the chapter Order, so the FE can jump to the exact chapters involved in the break.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -4373,14 +4253,14 @@ public class BookReviewServiceTests
         Assert.Equal("continuity", cont.Dimension);
 
         // The anchors deserialize to the two involved chapters (orders 0 and 2), each with its chapterId
-        // backfilled from the Order → Id map (Phase-3 navigation).
+        // backfilled from the Order → Id map.
         var anchors = JsonSerializer.Deserialize<List<FindingChapterAnchor>>(cont.ChapterAnchorsJson)!;
         Assert.Equal(2, anchors.Count);
         Assert.Contains(anchors, a => a.Order == 0 && a.ChapterId == chaptersByOrder[0]);
         Assert.Contains(anchors, a => a.Order == 2 && a.ChapterId == chaptersByOrder[2]);
     }
 
-    // ─── C4. GROUP FAILURE is NON-FATAL: a failed group contributes nothing; the build still succeeds. ────────
+    // C4. GROUP FAILURE is NON-FATAL: a failed group contributes nothing; the build still succeeds.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_Continuity_GroupFailure_IsNonFatal_OtherFindingsPersist()
@@ -4430,17 +4310,16 @@ public class BookReviewServiceTests
         Assert.All(persisted.Where(f => f.Rationale!.Contains("finding")), f => Assert.Equal("continuity", f.Dimension));
     }
 
-    // ─── Test helpers ─────────────────────────────────────────────────────────────────────────────
     // FindingSpec, FindingsPerDimension, JsonFindings, SeedReviewableBookAsync live in BookReviewTestHelpers
     // (shared with BooksReviewControllerTests). The class-level helpers below are specific to this suite.
 
-    /// <summary>Seeds a PARTIALLY-BUILT book (be-c01 coverage regression fixture): <paramref name="chapterCount"/>
+    /// <summary>Seeds a PARTIALLY-BUILT book: <paramref name="chapterCount"/>
     /// chapters each with content, but the chapter at <paramref name="chapterWithoutBriefOrder"/> gets NO
     /// ChunkSummary at all, so ComposeChapterBriefsAsync SKIPS it (no fresh structured brief) while it still
     /// windows via the raw-text back-fill — a reviewable primary with no fresh brief. The other chapters get a
     /// FRESH structured brief (so bookBrief != null and the structured windowed path is taken, not the whole-book
-    /// flat fallback). This is the shape where the OLD denominator (fresh-brief count) undercounts the reviewable
-    /// set and lets reviewed exceed total.</summary>
+    /// flat fallback). On this shape a fresh-brief-count denominator would undercount the reviewable set and let
+    /// reviewed exceed total.</summary>
     private static async Task<Guid> SeedPartialBriefBookAsync(AppDbContext db, int chapterCount, int chapterWithoutBriefOrder)
     {
         var bookId = Guid.NewGuid();
@@ -4470,16 +4349,13 @@ public class BookReviewServiceTests
     }
 
     /// <summary>
-    /// be-c03: seeds a book with <paramref name="chapterCount"/> chapters where ONE of them
-    /// (<paramref name="emptyChapterOrder"/>) is GENUINELY EMPTY — no ChunkSummary (so no structured brief AND no
-    /// flat summary) and BLANK ContentText. That is exactly the shape
-    /// <c>BookContextAssembler.BuildChapterBlock</c> returns a NULL block for, so the windower SKIPS it: it is a
-    /// REAL chapter (a Chapters row, in <c>chaptersByOrder</c>) that is NOT REVIEWABLE and can never be reviewed.
-    /// The real-world instances are a title-only "Part I" divider and a DOCX import artefact.
-    ///
-    /// Contrast <see cref="SeedPartialBriefBookAsync"/>, whose brief-less chapter still has CONTENT and therefore
-    /// still windows (via the raw-text back-fill) — it IS reviewable. The two helpers pin the two halves of the
-    /// denominator: a brief-less chapter counts, an empty one does not.
+    /// Seeds a book with <paramref name="chapterCount"/> chapters where ONE (<paramref name="emptyChapterOrder"/>) is
+    /// GENUINELY EMPTY: no ChunkSummary (no structured brief AND no flat summary) and BLANK ContentText, the shape
+    /// <c>BookContextAssembler.BuildChapterBlock</c> returns a NULL block for. The windower SKIPS it, so it is a REAL
+    /// chapter (a Chapters row, in <c>chaptersByOrder</c>) that is NOT REVIEWABLE (a title-only "Part I" divider, a
+    /// DOCX import artefact). Contrast <see cref="SeedPartialBriefBookAsync"/>, whose brief-less chapter still has
+    /// CONTENT and windows via the raw-text back-fill: a brief-less chapter counts in the denominator, an empty one
+    /// does not.
     /// </summary>
     private static async Task<Guid> SeedBookWithEmptyChapterAsync(AppDbContext db, int chapterCount, int emptyChapterOrder)
     {
@@ -4535,18 +4411,14 @@ public class BookReviewServiceTests
         await db.SaveChangesAsync();
     }
 
-    // ─── b1: MODEL-SUPPLIED CHAPTER ANCHORS ARE VALIDATED AGAINST THE BOOK'S REAL CHAPTERS ──────────────
-    //
-    // The model invents chapter anchors. On the live reproducer (book 2cf6fcf2, ONE chapter at Order=0 titled
-    // "פרק 16") it emitted anchors claiming orders 1 and 16 — the 16 read straight out of the TITLE. Neither
-    // exists, so the old chaptersByOrder backfill silently left every anchor at ChapterId = Guid.Empty: an
-    // un-navigable phantom whose order is no real chapter order, hence never deletable by the scoped
-    // delete-vanished-open pass, hence accumulating on every rebuild. ChapterAnchorResolver now resolves each
-    // anchor by ORDER, then by TITLE, else DROPS it, and every drop is logged.
+    // MODEL-SUPPLIED CHAPTER ANCHORS ARE VALIDATED AGAINST THE BOOK'S REAL CHAPTERS. The model invents anchors (an
+    // order of 16 read out of a chapter titled "פרק 16"). Left at ChapterId = Guid.Empty, such an anchor is an
+    // un-navigable phantom whose order is no real chapter order, so the scoped delete-vanished-open pass never
+    // deletes it and it accumulates on every rebuild. ChapterAnchorResolver resolves each anchor by ORDER, then by
+    // TITLE, else DROPS it, and every drop is logged.
 
-    /// <summary>b1: a hallucinated ORDER whose TITLE matches a real chapter resolves BY TITLE, and the invented
-    /// order is CORRECTED to that chapter's real (0-based) order. This is the live 2cf6fcf2 case: the model read
-    /// "16" out of the title of the book's only chapter.</summary>
+    /// <summary>A hallucinated ORDER whose TITLE matches a real chapter resolves BY TITLE, and the invented
+    /// order is CORRECTED to that chapter's real (0-based) order.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_AnchorWithHallucinatedOrderButRealTitle_ResolvesByTitle()
     {
@@ -4573,9 +4445,9 @@ public class BookReviewServiceTests
         Assert.Equal("Chapter 1", anchor.Title);
     }
 
-    /// <summary>b1: an anchor that resolves by NEITHER order nor title is DROPPED (never persisted with an empty
+    /// <summary>An anchor that resolves by NEITHER order nor title is DROPPED (never persisted with an empty
     /// chapterId) and a WARNING naming the book and the unresolved (order, title) is logged. A silently swallowed
-    /// unresolvable reference is what hid this bug: the drop must be observable.</summary>
+    /// unresolvable reference must not be silent: the drop must be observable.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_UnresolvableAnchor_IsDroppedAndWarningLogged()
     {
@@ -4608,7 +4480,7 @@ public class BookReviewServiceTests
         Assert.Contains("פרק 16", drop);
     }
 
-    /// <summary>b1: a VALID anchor (a real 0-based chapter order) is untouched apart from the chapterId backfill.
+    /// <summary>A VALID anchor (a real 0-based chapter order) is untouched apart from the chapterId backfill.
     /// The resolver must not "fix" what is already correct, and must log no drop warning.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_ValidAnchor_IsUntouchedAndNothingIsLogged()
@@ -4644,7 +4516,7 @@ public class BookReviewServiceTests
             entry => entry.Level == LogLevel.Warning && entry.Message.Contains("Book review (anchors)"));
     }
 
-    /// <summary>b1 REGRESSION: a finding whose anchors are ALL unresolvable still PERSISTS, with its rationale
+    /// <summary>A finding whose anchors are ALL unresolvable still PERSISTS, with its rationale
     /// intact and NO Guid.Empty anchor row. A bogus anchor does not make the criticism bogus, so the finding is
     /// kept as a NO-ANCHOR finding rather than deleted or persisted with a phantom.</summary>
     [Fact]
@@ -4673,8 +4545,8 @@ public class BookReviewServiceTests
         Assert.Equal("Every anchor is bogus but the point stands", orphan.Rationale);
         Assert.Empty(DeserializeAnchors(orphan.ChapterAnchorsJson));
 
-        // NOWHERE in this book's findings is an anchor persisted with an empty chapterId — the phantom-anchor
-        // class of row (the one the scoped delete could never reach) is now unproducible.
+        // NOWHERE in this book's findings is an anchor persisted with an empty chapterId: the phantom-anchor
+        // class of row, which the scoped delete cannot reach, is unproducible.
         foreach (var f in persisted)
         {
             Assert.DoesNotContain(Guid.Empty, DeserializeAnchors(f.ChapterAnchorsJson).Select(a => a.ChapterId));
@@ -4682,7 +4554,7 @@ public class BookReviewServiceTests
         }
     }
 
-    /// <summary>b1: a title match is CASE/WHITESPACE tolerant but never collides two different chapters — an
+    /// <summary>A title match is CASE/WHITESPACE tolerant but never collides two different chapters — an
     /// ambiguous (duplicated) title cannot identify a chapter, so an anchor relying on it is DROPPED rather than
     /// pinned to an arbitrary one of the candidates.</summary>
     [Fact]
@@ -4707,7 +4579,7 @@ public class BookReviewServiceTests
         Assert.Empty(DeserializeAnchors(finding.ChapterAnchorsJson)); // dropped, not guessed
     }
 
-    /// <summary>b1: the TITLE fallback normalizes cosmetically (case, whitespace runs, leading/trailing space, and
+    /// <summary>The TITLE fallback normalizes cosmetically (case, whitespace runs, leading/trailing space, and
     /// the invisible RTL/LTR marks a Hebrew title picks up from a Word/Syncfusion round-trip) so a real chapter is
     /// still found. It must absorb only cosmetic differences.</summary>
     [Fact]
@@ -4738,22 +4610,15 @@ public class BookReviewServiceTests
         Assert.Equal(hebrewTitle, anchor.Title); // the REAL title is persisted, not the model's noisy echo
     }
 
-    // ─── b7: AN ANCHOR TO A REAL CHAPTER THE PASS NEVER SAW IS A GUESS, AND IS DROPPED ──────────────────
-    //
-    // b1 asks "is this a real chapter of the BOOK?" — and on a multi-chapter book the answer is almost always YES,
-    // because a hallucinated order lands on SOME real chapter. That check therefore CANNOT see the failure the live
-    // 17-chapter book showed: the review is a MAP-REDUCE, no pass sees the whole book, and a window shown chapters
-    // 11-16 anchored a finding to chapters 2 and 5. Real orders, real chapterIds, resolver silent, card navigates —
-    // straight to the WRONG CHAPTER. It also silently DEFEATED b4b: two copies of one finding sitting on two
-    // DIFFERENT real chapters are exactly what MayFold refuses to merge (that is supposed to mean "two distinct
-    // findings"), so the duplicate the collapser exists to kill survived. Both are closed by ONE rule: an anchor to
-    // a chapter the emitting pass was not SHOWN is unresolvable.
-    //
+    // AN ANCHOR TO A REAL CHAPTER THE PASS NEVER SAW IS A GUESS, AND IS DROPPED. "Is this a real chapter of the
+    // BOOK?" is almost always YES on a multi-chapter book, since a hallucinated order lands on SOME real chapter. The
+    // review is a MAP-REDUCE and no pass sees the whole book, so an anchor to a chapter the emitting pass was not
+    // SHOWN is unresolvable. Kept, it would navigate to the WRONG chapter, and two copies of one finding on two
+    // different real chapters would defeat MayFold (which reads that as two distinct findings).
     // The seeded book is windowed one chapter per window (the tiny test budget), so "what this pass saw" is exact.
 
-    /// <summary>b7 CORE: window 2 (which was shown ONLY chapter 1) anchors a finding to chapter 0 — a REAL chapter,
-    /// but one it never read. The anchor is DROPPED (the finding survives book-wide) and a WARNING says so. Under b1
-    /// alone this anchor resolved happily and the finding was persisted pointing at the wrong chapter.</summary>
+    /// <summary>CORE: window 2 (which was shown ONLY chapter 1) anchors a finding to chapter 0 — a REAL chapter,
+    /// but one it never read. The anchor is DROPPED (the finding survives book-wide) and a WARNING says so.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AnchorToRealButUnseenChapter_IsDroppedAndWarningLogged()
     {
@@ -4781,7 +4646,7 @@ public class BookReviewServiceTests
 
         var finding = await db.BookFindings.AsNoTracking().SingleAsync(f => f.BookId == bookId);
 
-        // The finding SURVIVES (a bogus anchor does not make the criticism bogus — b1's rule) but it is now
+        // The finding SURVIVES (a bogus anchor does not make the criticism bogus) but is
         // BOOK-WIDE: the anchor onto the unseen chapter 0 is gone, and so is its evidence reference.
         Assert.Equal("A finding about chapter 1 that anchors chapter 0", finding.Rationale);
         Assert.Empty(DeserializeAnchors(finding.ChapterAnchorsJson));
@@ -4795,7 +4660,7 @@ public class BookReviewServiceTests
         Assert.Contains("MIS-ANCHORING", unseen);
     }
 
-    /// <summary>b7: the gate must not fire on a CORRECT anchor. Window 2 anchors the chapter it was actually shown,
+    /// <summary>The gate must not fire on a CORRECT anchor. Window 2 anchors the chapter it was actually shown,
     /// so the anchor survives with its real chapterId and NOTHING is logged. The fence against over-dropping.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AnchorToShownChapter_IsUntouched()
@@ -4835,17 +4700,15 @@ public class BookReviewServiceTests
             e => e.Level == LogLevel.Warning && e.Message.Contains("NOT SHOWN"));
     }
 
-    /// <summary>b7 CLOSES THE LOOP WITH b4b — the reason the cross-bucket fold fired ZERO times on the real book.
-    /// The SAME finding is emitted by two windows: window 2 anchors it CORRECTLY (chapter 1, which it was shown),
-    /// window 3 anchors it to chapter 0 — real, but a chapter window 3 never saw. Before b7 both anchors resolved,
-    /// so the two copies sat on two DIFFERENT REAL chapters, which is precisely the shape b4b's MayFold REFUSES to
-    /// merge (two different real chapters are supposed to mean two distinct findings). Result: a duplicate card, on
-    /// a book where every deterministic test was green. With b7 the fabricated anchor is dropped, the copy becomes
-    /// BOOK-WIDE, and MayFold(null, 1) folds it onto the anchored twin — ONE row, keeping the chapter link.</summary>
+    /// <summary>The SAME finding is emitted by two windows: window 2 anchors it CORRECTLY (chapter 1, which it was
+    /// shown), window 3 anchors it to chapter 0, real but never shown to it. With both anchors kept, the copies would
+    /// sit on two DIFFERENT REAL chapters, which MayFold REFUSES to merge (that means two distinct findings): a
+    /// duplicate card. The shown-set gate drops the fabricated anchor, the copy becomes BOOK-WIDE, and
+    /// MayFold(null, 1) folds it onto the anchored twin: ONE row, keeping the chapter link.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_FabricatedAnchorDroppedThenFoldsIntoAnchoredTwin()
     {
-        // The real sentence from book A63A6E02 (the finding the live model emitted twice with different anchors).
+        // The real sentence from book A63A6E02 (a finding the model emitted twice with different anchors).
         const string rationale =
             "המעבר לדמות הסופר יוצר שינוי חד בטון ובמצב הנפשי של הגיבור, מה שעלול ליצור תחושת ניתוק.";
 
@@ -4869,7 +4732,7 @@ public class BookReviewServiceTests
         var realChapter1 = await db.Chapters.AsNoTracking().SingleAsync(c => c.BookId == bookId && c.Order == 1);
 
         // PREMISE CHECK, so this test cannot pass for the wrong reason: the two copies have DIFFERENT exact dedup
-        // keys (b3 folds the resolved primary order into the key), so nothing in the exact-key dedup can merge them.
+        // keys (the key folds in the resolved primary order), so nothing in the exact-key dedup can merge them.
         Assert.NotEqual(
             BookFinding.ComputeDedupKey("tone", 1, rationale),
             BookFinding.ComputeDedupKey("tone", 0, rationale));
@@ -4883,14 +4746,14 @@ public class BookReviewServiceTests
         var row = Assert.Single(persisted);
         Assert.Equal(rationale, row.Rationale);
 
-        // The ANCHORED copy is the survivor (b4b: anchoredness is a constraint, not a tie-break) and it keeps the
+        // The ANCHORED copy is the survivor (anchoredness is a constraint, not a tie-break) and it keeps the
         // chapter the model actually READ — chapter 1, never the fabricated chapter 0.
         var anchor = Assert.Single(DeserializeAnchors(row.ChapterAnchorsJson));
         Assert.Equal(1, anchor.Order);
         Assert.Equal(realChapter1.Id, anchor.ChapterId);
     }
 
-    /// <summary>b7: the OVERLAP chapters a window repeats from the previous window ARE shown to it, so an anchor
+    /// <summary>The OVERLAP chapters a window repeats from the previous window ARE shown to it, so an anchor
     /// onto one is grounded in text the model was given and must NOT be dropped. The shown-set is "what the context
     /// PRINTS", which is deliberately WIDER than "what this window is accountable for" (its primaries) — conflating
     /// the two would throw away the correct anchors the overlap exists to produce.</summary>
@@ -4927,7 +4790,7 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(anchors, a => a.ChapterId == Guid.Empty);
     }
 
-    /// <summary>b7: the window prompt STATES its allowlist — the model is told which orders it may anchor to, not
+    /// <summary>The window prompt STATES its allowlist — the model is told which orders it may anchor to, not
     /// merely punished afterwards for guessing. Composes with the resolver (prompt makes it right more often; the
     /// resolver makes a wrong one harmless) and is rendered from the SAME set the resolver gates on.</summary>
     [Fact]
@@ -4947,7 +4810,7 @@ public class BookReviewServiceTests
 
         // Window 2 is shown chapter 1 ONLY (one chapter per window at the test budget, overlap 0), so its prompt
         // must allow exactly "1" — and window 3 exactly "2". A prompt that offered the whole book's orders would
-        // be re-inviting the very guess this todo exists to stop.
+        // invite the very guess the gate exists to stop.
         routerMock.Verify(
             r => r.CompleteAsync(
                 It.Is<AiRequest>(req => req.Instruction != null
@@ -4964,11 +4827,11 @@ public class BookReviewServiceTests
             Times.Once);
     }
 
-    /// <summary>b7 SYNTHESIS: the reduce pass sees NO chapter text at all — its [BOOK_CONTEXT] is the BookBrief and
+    /// <summary>SYNTHESIS: the reduce pass sees NO chapter text at all — its [BOOK_CONTEXT] is the BookBrief and
     /// its only chapter numbers are the ones its [WINDOW_FINDINGS] digest prints. So an order that appears in the
-    /// digest is anchorable; any other order is a number the model invented, and is dropped. (This also covers a b1
-    /// oversight: the generic order rule in the synthesis prompt points the model at "the chapter heading inside
-    /// [BOOK_CONTEXT]", a heading this pass is never given.)</summary>
+    /// digest is anchorable; any other order is a number the model invented, and is dropped. (The generic order
+    /// rule in the synthesis prompt points the model at "the chapter heading inside [BOOK_CONTEXT]", a heading this
+    /// pass is never given.)</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_SynthesisAnchor_OutsideItsDigest_IsDropped()
     {
@@ -5011,7 +4874,7 @@ public class BookReviewServiceTests
         Assert.Equal("[]", invented.EvidenceJson);
     }
 
-    /// <summary>b7 SYNTHESIS PROMPT: the synthesis instruction carries the allowlist of the orders its digest prints
+    /// <summary>SYNTHESIS PROMPT: the synthesis instruction carries the allowlist of the orders its digest prints
     /// — the set it may anchor to — so the model is constrained at the source, not only at the parser.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_SynthesisPromptCarriesTheDigestAllowlist()
@@ -5041,10 +4904,9 @@ public class BookReviewServiceTests
         Assert.Contains("מותר לך לעגן ממצאים אך ורק למספרי הסדר הבאים: 0, 1", holder.SynthesisInstruction!);
     }
 
-    /// <summary>b7 (b3 residue): the CONTINUITY final-reduce digest printed a book-wide group finding's chapter
-    /// column as literal "0" — telling the model a finding with NO anchor belongs to the FIRST chapter, since orders
-    /// are 0-based. b3 killed that sentinel in the synthesis digest and missed this one, so the reduce pass was being
-    /// handed a fabricated chapter-0 anchor to copy. It now prints the no-anchor token.</summary>
+    /// <summary>The CONTINUITY final-reduce digest prints a book-wide group finding's chapter column as the no-anchor
+    /// token, as the synthesis digest does, never "0": orders are 0-based, so "0" would hand the reduce a fabricated
+    /// chapter-0 anchor to copy.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ContinuityFinalReduceDigest_PrintsNoAnchorToken_NotChapterZero()
     {
@@ -5083,34 +4945,19 @@ public class BookReviewServiceTests
         Assert.DoesNotContain("continuity | 0 | A book-wide continuity concern", finalReduceInput);
     }
 
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
-    // be-c02 (P1-1) — b7's VISIBILITY GATE MUST NOT VALIDATE THE MODEL AGAINST ITS OWN HALLUCINATION
-    //
-    // b7 made a window's anchors safe: an order the window never saw is dropped. But the two REDUCE passes
-    // (synthesis, continuity-final) anchor from a DIGEST of what the windows found, and b7 derived their allowlist
-    // AND their shown-set from the RAW, UNRESOLVED orders that digest printed. So the ONE thing b7 established as
-    // untrustworthy — a window's anchor — was being LAUNDERED into the next pass's licence to anchor:
-    //
-    //   window 2 (shown ch 1) anchors ch 0  →  its OWN copy is dropped as UNSEEN (b7 works)
-    //                                       →  but the digest printed "0"
-    //                                       →  the synthesis prompt says "you may anchor ONLY to … 0 …"
-    //                                       →  the synthesis anchors to 0
-    //                                       →  the resolver ACCEPTS it (0 is real AND 0 is in the SYNTHESIS
-    //                                          shown-set) → PERSISTED, mis-anchored to a chapter NO pass ever read.
-    //
-    // And a PHANTOM order (99) landed in the allowlist while the resolver dropped it — the prompt and the parser
-    // saying different things, which is the incoherence b7's allowlist exists to remove.
-    //
-    // The fix filters every digest-derived order through the REAL chapter set ∩ the EMITTING finding's own
-    // VisibleChapterOrders (DigestAnchorGate, single-sourced through ChapterAnchorResolver.TryPreviewAnchor) before
-    // it can become a printed order, an allowlist entry or a shown-set member.
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
+    // THE VISIBILITY GATE MUST NOT VALIDATE THE MODEL AGAINST ITS OWN HALLUCINATION. A window's anchor to an order it
+    // never saw is dropped. The two REDUCE passes (synthesis, continuity-final) anchor from a DIGEST of the windows'
+    // findings, so every digest-derived order is filtered through the REAL chapter set ∩ the EMITTING finding's own
+    // VisibleChapterOrders (DigestAnchorGate, through ChapterAnchorResolver.TryPreviewAnchor) before it becomes a
+    // printed order, an allowlist entry or a shown-set member. Unfiltered, a window's dropped anchor is LAUNDERED:
+    // the digest prints "0", the synthesis prompt allows 0, the synthesis anchors to 0, and the resolver accepts it
+    // (0 is real and in the synthesis shown-set), persisting a finding on a chapter NO pass read. A PHANTOM order
+    // (99) is likewise kept out of the allowlist, so the prompt and the parser agree.
 
-    /// <summary>be-c02: a window's OUT-OF-WINDOW anchor to a REAL chapter never reaches the synthesis ALLOWLIST. The
+    /// <summary>A window's OUT-OF-WINDOW anchor to a REAL chapter never reaches the synthesis ALLOWLIST. The
     /// digest prints it as a book-wide finding ("-") — which is the truth, because the resolver is about to drop that
     /// anchor and persist the finding book-wide — while the CORRECTLY anchored finding beside it still puts its order
-    /// in. Before the fix the allowlist read "0, 1" and told the model it could anchor to a chapter that only a
-    /// hallucination had ever mentioned.</summary>
+    /// in.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_WindowsUnseenRealAnchor_NeverReachesTheSynthesisAllowlist()
     {
@@ -5154,12 +5001,10 @@ public class BookReviewServiceTests
         Assert.Contains("| 1 | A finding window two anchored inside its own window", instruction);
     }
 
-    /// <summary>be-c02 THE HARM ITSELF: the laundered order must not reach the synthesis SHOWN-SET either, or the
-    /// resolver validates the synthesis against the window's hallucination and PERSISTS a finding anchored to a
-    /// chapter no pass ever read. Here the synthesis anchors one finding to the laundered order 0 (DROPPED → the
-    /// finding survives book-wide) and one to the genuinely-shown order 1 (KEPT → the gate has no false positives).
-    /// Pre-fix, 0 was in the shown-set, TryResolveAnchor accepted it, and the row was written pointing at chapter
-    /// 0.</summary>
+    /// <summary>The laundered order must not reach the synthesis SHOWN-SET either, or the resolver validates the
+    /// synthesis against the window's hallucination and PERSISTS a finding anchored to a chapter no pass ever read.
+    /// Here the synthesis anchors one finding to the laundered order 0 (DROPPED → the finding survives book-wide)
+    /// and one to the genuinely-shown order 1 (KEPT → the gate has no false positives).</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_SynthesisAnchorToALaunderedOrder_IsDropped_VisibleOneIsKept()
     {
@@ -5196,8 +5041,8 @@ public class BookReviewServiceTests
 
         var persisted = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
 
-        // THE BUG: this row used to be persisted anchored to chapter 0 — a real chapter, resolvable, navigable, and
-        // WRONG. It is now book-wide, and its evidence citation of chapter 0 is gone with it.
+        // The laundered row is book-wide, not anchored to chapter 0 (real, resolvable, navigable, and WRONG), and
+        // its evidence citation of chapter 0 is gone with it.
         var laundered = Assert.Single(persisted, f => f.Dimension == "theme");
         Assert.Empty(DeserializeAnchors(laundered.ChapterAnchorsJson));
         Assert.Equal("[]", laundered.EvidenceJson);
@@ -5209,17 +5054,15 @@ public class BookReviewServiceTests
         Assert.Equal(1, anchor.Order);
         Assert.Equal(realChapter1.Id, anchor.ChapterId);
 
-        // And the window's own two findings are unchanged by b7 + be-c02: the correct one keeps chapter 1, the
+        // And the window's own two findings are unchanged: the correct one keeps chapter 1, the
         // out-of-window one is book-wide.
         Assert.Equal(1, Assert.Single(DeserializeAnchors(
             Assert.Single(persisted, f => f.Dimension == "tone").ChapterAnchorsJson)).Order);
         Assert.Empty(DeserializeAnchors(Assert.Single(persisted, f => f.Dimension == "plot").ChapterAnchorsJson));
     }
 
-    /// <summary>be-c02 PHANTOM: an order that is not a chapter of this book AT ALL used to be printed in the digest
-    /// and named in the allowlist ("you may anchor to … 99") while ChapterAnchorResolver dropped it on the way back
-    /// in — the PROMPT and the PARSER disagreeing, which is exactly the incoherence b7's allowlist was written to
-    /// eliminate. A phantom now reaches neither.</summary>
+    /// <summary>PHANTOM: an order that is not a chapter of this book AT ALL reaches neither the digest nor the
+    /// allowlist. ChapterAnchorResolver drops it on the way back in, and the PROMPT and the PARSER must agree.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_PhantomOrder_NeverReachesTheSynthesisAllowlist()
     {
@@ -5250,15 +5093,14 @@ public class BookReviewServiceTests
 
         // The phantom appears NOWHERE in what the model is shown — not as a digest order, not in the allowlist.
         Assert.DoesNotContain("99", instruction);
-        // The allowlist and the resolver now agree on exactly one order: the one a window really read.
+        // The allowlist and the resolver agree on exactly one order: the one a window really read.
         Assert.Contains("מותר לך לעגן ממצאים אך ורק למספרי הסדר הבאים: 1", instruction);
         Assert.Contains("| - | A finding anchored to a chapter that does not exist", instruction);
     }
 
-    /// <summary>be-c02, the CONTINUITY reduce: the same laundering ran through the second digest. A continuity GROUP
-    /// sees only its slice of the skeleton, so an anchor onto a chapter outside that slice is a guess — and printing
-    /// it handed the FINAL reduce a licence to anchor there. The final-reduce digest now prints only the orders the
-    /// emitting group actually listed, and its allowlist says the same.</summary>
+    /// <summary>The CONTINUITY reduce: a continuity GROUP sees only its slice of the skeleton, so an anchor onto a
+    /// chapter outside that slice is a guess, and printing it would license the FINAL reduce to anchor there. The
+    /// final-reduce digest prints only the orders the emitting group actually listed, and its allowlist says the same.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_ContinuityGroupsUnseenAnchor_NeverReachesTheFinalReduce()
     {
@@ -5300,24 +5142,15 @@ public class BookReviewServiceTests
         Assert.DoesNotContain("מותר לך לעגן ממצאים אך ורק למספרי הסדר הבאים: 0, 2", finalReduceInput);
     }
 
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
-    // be-f03 (P2-9) — THE TWO REDUCE DIGESTS MUST AGREE ON A MULTI-ANCHOR FINDING
-    //
-    // Pre-fix, RenderDigestLines (the synthesis [WINDOW_FINDINGS] digest) narrowed a finding's GATED anchors down
-    // to ONLY THE FIRST surviving order, while BuildContinuityFindingsDigest (the continuity final-reduce digest)
-    // already printed every surviving order. A finding anchored to two chapters it genuinely read — say [0, 1] —
-    // therefore put only "0" into the synthesis allowlist/shown-set. If the synthesis then re-emitted that SAME
-    // finding with both anchors, chapter 1 was dropped at persist time as UNSEEN: a real, correctly-read chapter
-    // link lost purely because the digest under-reported its own finding. be-f03 widens RenderDigestLines to print
-    // every surviving order (comma-joined), matching BuildContinuityFindingsDigest exactly.
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
+    // THE TWO REDUCE DIGESTS AGREE ON A MULTI-ANCHOR FINDING. RenderDigestLines (the synthesis [WINDOW_FINDINGS]
+    // digest) and BuildContinuityFindingsDigest (the continuity final-reduce digest) both print EVERY surviving gated
+    // order, comma-joined. Printing only the first would put only "0" of [0, 1] into the synthesis allowlist and
+    // shown-set, and a synthesis re-emission of that finding would lose chapter 1 at persist time as UNSEEN.
 
-    /// <summary>be-f03 (P2-9) THE CORE REGRESSION: a window finding anchored to TWO chapters it genuinely read (via
-    /// the overlap mechanism, mirroring <see cref="BuildBookReviewAsync_Windowed_AnchorToOverlapChapter_IsKept"/>)
-    /// puts BOTH surviving orders into the synthesis digest/allowlist/shown-set, so a synthesis finding that
-    /// re-emits BOTH anchors keeps them both. Pre-fix only order 0 (<c>visibleOrders[0]</c>) reached the shown-set,
-    /// so the synthesis's own anchor to order 1 was dropped as UNSEEN and the finding persisted with only ONE of
-    /// its two real chapter links.</summary>
+    /// <summary>A window finding anchored to TWO chapters it genuinely read (via the overlap mechanism, as in
+    /// <see cref="BuildBookReviewAsync_Windowed_AnchorToOverlapChapter_IsKept"/>) puts BOTH surviving orders into
+    /// the synthesis digest/allowlist/shown-set, so a synthesis finding that re-emits BOTH anchors keeps them both
+    /// instead of losing order 1 as UNSEEN.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_MultiAnchorFinding_AllSurvivingOrdersReachTheSynthesisShownSet()
     {
@@ -5333,7 +5166,7 @@ public class BookReviewServiceTests
                     new[] { (0, "Chapter 0"), (1, "Chapter 1") }, Array.Empty<int>())),
             },
             // The synthesis re-emits a DIFFERENT (new) finding anchored to the SAME two orders. If the shown-set
-            // dropped order 1 (the pre-fix bug), this anchor would be resolved down to just chapter 0.
+            // dropped order 1, this anchor would be resolved down to just chapter 0.
             SynthesisResponse = JsonAnchoredFindings(new AnchorSpec(
                 "theme", "A synthesis finding that anchors both surviving orders",
                 new[] { (0, "Chapter 0"), (1, "Chapter 1") }, Array.Empty<int>())),
@@ -5352,7 +5185,7 @@ public class BookReviewServiceTests
 
         // THE DIGEST: the window finding's line prints BOTH surviving orders, comma-joined — not just the first.
         Assert.Contains("| 0,1 | A window finding anchored to both chapters it actually read", instruction);
-        // THE ALLOWLIST: derived from the same (now-widened) shown-set, so it names both orders too.
+        // THE ALLOWLIST: derived from the same shown-set, so it names both orders too.
         Assert.Contains("מותר לך לעגן ממצאים אך ורק למספרי הסדר הבאים: 0, 1", instruction);
 
         // THE HARM, ASSERTED DIRECTLY: the synthesis's own re-emitted finding keeps BOTH anchors, because order 1
@@ -5366,10 +5199,9 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(anchors, a => a.ChapterId == Guid.Empty);
     }
 
-    /// <summary>be-f03 (P2-9) PARITY: the SAME multi-anchor shape, fed through BOTH reduce digests in ONE build — a
+    /// <summary>PARITY: the SAME multi-anchor shape, fed through BOTH reduce digests in ONE build — a
     /// window finding for the synthesis digest, a continuity-group finding for the continuity final-reduce digest —
-    /// prints the IDENTICAL comma-joined order text ("0,1") in both. Before this fix only the continuity digest did
-    /// this; the synthesis digest narrowed to "0". Continuity groups respect the SAME overlap config as windows
+    /// prints the IDENTICAL comma-joined order text ("0,1") in both. Continuity groups respect the SAME overlap config as windows
     /// (<see cref="PlanContinuityReduce"/> reads <c>BookReviewWindowOverlapChapters</c> too), so the identical
     /// chapterCount/overlap setup splits BOTH into a 2-chapter group/window — mirroring
     /// <see cref="BuildBookReviewAsync_Windowed_AnchorToOverlapChapter_IsKept"/> on the window side and
@@ -5420,34 +5252,28 @@ public class BookReviewServiceTests
             "מותר לך לעגן ממצאים אך ורק למספרי הסדר הבאים: 0, 1", finalReduceInput);
     }
 
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
-    // b8 — THE SYNTHESIS MERGE MAP, END TO END (router → digest → merges → PASS 0 → collapse → persist)
-    //
-    // SynthesisMergeMapTests covers the pass's SEMANTICS on the real 18-row gold set. These four prove the
-    // WIRING: that the digest really hands the model ids it can name, that the map it returns really reaches
-    // UnionAndDedup, that the kill-switch really gates it — and, the one that matters most, that a merged
-    // survivor keeps its DEDUP KEY, so a user's acknowledged Status survives the rebuild that merges it.
-    //
+    // THE SYNTHESIS MERGE MAP, END TO END (router → digest → merges → PASS 0 → collapse → persist).
+    // SynthesisMergeMapTests covers the pass's SEMANTICS; these prove the WIRING: the digest hands the model ids it can
+    // name, the returned map reaches UnionAndDedup, the kill-switch gates it, and a merged survivor keeps its DEDUP
+    // KEY, so a user's acknowledged Status survives the rebuild that merges it.
     // The rationales are the REAL Daniel-triple rows of book A63A6E02: three copies of one observation across
-    // primaries 14 / 13 / 13 that NO deterministic pass can close (0.455 across two different real chapters,
-    // which b4b's MayFold fence refuses; 0.444 inside one bucket, under b4's 0.45 threshold), sitting beside a
-    // SEVERITY-3 FACTUAL CONTRADICTION that scores 0.462 — HIGHER than the duplicate — against one of them.
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
+    // primaries 14 / 13 / 13 that NO deterministic pass can close (0.455 across two different real chapters, which
+    // the MayFold fence refuses; 0.444 inside one bucket, under the 0.45 threshold), beside a SEVERITY-3 FACTUAL
+    // CONTRADICTION that scores 0.462, HIGHER than the duplicate, against one of them.
 
     private const string B8Contradiction = "קיימת סתירה עובדתית בין מצב הדמויות בפרקי המעקב (12-15) לבין פרקי העלילה המרכזיים; דמות 'דניאל' אינה מוזכרת בשום מקום אחר בספר, ואין קשר ברור בינה לבין תמר או אדם.";
     private const string B8Daniel14 = "המשך מצב חוסר השינה של דניאל מפרק 14 ל-15 יוצר רצף פיזי ורגשי ברור.";
     private const string B8Daniel13 = "המצוקה הפיזית של דניאל (חוסר שינה ועייפות) נשמרת בעקביות ויוצרת רצף ריאליסטי.";
     private const string B8Daniel13b = "המצב הפיזי של דניאל (עייפות קיצונית) נשמר בעקביות לאורך הסצנות.";
 
-    // The 0.875 pair: ONE clause about science and poetics, filed on chapter 1 AND on chapter 15. It rides along in
-    // the E2E as the be-c07 ANCHOR FENCE's case: it is a REAL duplicate, it is the highest-scoring one in the book,
-    // and the model may NO LONGER merge it, because a group spanning two different real chapters is exactly the shape
-    // of the false merge the b8 live gate measured (a ch14 tone finding absorbing a ch12 character finding, erasing
-    // the דמויות dimension). It stays a visible duplicate — the cheap failure, chosen over the expensive one.
+    // The 0.875 pair: ONE clause about science and poetics, filed on chapter 1 AND on chapter 15. It is the ANCHOR
+    // FENCE's case: a REAL duplicate, the highest-scoring in the book, that the model may NOT merge, because a group
+    // spanning two different real chapters is the shape of a false merge (a ch14 tone finding absorbing a ch12
+    // character finding erases the דמויות dimension). It stays a visible duplicate, the cheaper failure.
     private const string B8Science1 = "השילוב בין המדע לבין הפואטיקה יוצר אווירה ייחודית של קדושה ומתח.";
     private const string B8Science15 = "השילוב בין המדע לבין הפואטיקה יוצר אווירה של קדושה ומתח שמתכתבת עם נושאי הריקנות והעצב.";
 
-    // The memory pair (theme, BOTH on chapter 9), score 0.375 — UNDER b4's 0.45 threshold, and no threshold can be
+    // The memory pair (theme, BOTH on chapter 9), score 0.375 — UNDER the 0.45 threshold, and no threshold can be
     // lowered to reach it (0.44 would also catch the 0.462 DISTINCT contradiction pair). Same chapter scope, so the
     // anchor fence allows it: this is what the merge map still buys that no deterministic pass can.
     private const string B8Mem9 = "המעבר מהאני האישי לזיכרון קולקטיבי של הקהילה מעניק לספר סיומת של התאוששות ושלום.";
@@ -5466,10 +5292,10 @@ public class BookReviewServiceTests
         new AnchorSpec("theme", B8Mem9, new[] { (9, "Chapter 9") }, Array.Empty<int>(), 1),
         new AnchorSpec("theme", B8Mem9b, new[] { (9, "Chapter 9") }, Array.Empty<int>(), 1));
 
-    /// <summary>A synthesis response carrying NO new findings and TWO merge groups — the shape the reduce could
-    /// never express before b8, because its only output channel was a findings array the build APPENDS.
+    /// <summary>A synthesis response carrying NO new findings and TWO merge groups (a findings array, which the build
+    /// APPENDS, cannot express a merge).
     ///
-    /// Both groups are ANCHOR-COMPATIBLE (be-c07): W3+W4 share primary chapter 13, W7+W8 share chapter 9. The keep of
+    /// Both groups are ANCHOR-COMPATIBLE: W3+W4 share primary chapter 13, W7+W8 share chapter 9. The keep of
     /// the first is deliberately W4 (the copy anchored to ONLY chapter 13), so the merge really does UNION chapters 14
     /// and 15 onto it — the shape that proves the union is APPEND-only and that anchors[0] never moves.</summary>
     private static string B8SynthesisMerges() => JsonSerializer.Serialize(new
@@ -5491,9 +5317,9 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisMergeMap_CollapsesTheSameChapterDuplicates_AndTheSev3ContradictionSurvives()
     {
-        // THE ACCEPTANCE CASE, through the real build. The synthesis names two ANCHOR-COMPATIBLE groups (W3+W4 on
-        // chapter 13; W7+W8 on chapter 9) and both apply. BOTH merges are BELOW b4's 0.45 threshold (0.444 and
-        // 0.375) and unreachable by lowering it, so this is the merge map earning exactly what it was built for.
+        // Through the real build: the synthesis names two ANCHOR-COMPATIBLE groups (W3+W4 on chapter 13; W7+W8 on
+        // chapter 9) and both apply. Both pairs score BELOW the 0.45 near-duplicate threshold (0.444 and 0.375), and
+        // lowering it cannot reach them: only the merge map closes them.
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
             out _, holder, bookContextTokenBudget: 100_000, mergeMapEnabled: true);
@@ -5511,12 +5337,11 @@ public class BookReviewServiceTests
         Assert.DoesNotContain(persisted, f => f.Rationale == B8Mem9b);     // absorbed into W7
         Assert.Single(persisted, f => f.Rationale == B8Mem9);
 
-        // THE UNION THAT ACTUALLY ADDS CHAPTERS — W4 anchored ONLY chapter 13 and absorbed a copy anchored
-        // [13,14,15], so the merged row must carry all three. And THE INVARIANT THAT MATTERS MOST: the union is
-        // APPEND-only, so the survivor's OWN first anchor (13) is still at index 0. anchors[0].Order is the dedup
-        // key's primary-order input AND what ComparisonOrderOf hands b4b's persisted re-wording tier; if a merge
-        // could reorder it, a later reworded re-emission would compare against the WRONG chapter, MayFold would
-        // refuse to re-match the row, and the fresh copy would insert beside the user's acknowledged one.
+        // W4 anchored ONLY chapter 13 and absorbed a copy anchored [13,14,15], so the merged row carries all three.
+        // The union is APPEND-only, so the survivor's OWN first anchor (13) stays at index 0: anchors[0].Order feeds
+        // the dedup key AND ComparisonOrderOf for the persisted re-wording tier. Reordered, a later re-worded copy
+        // would compare against the WRONG chapter, MayFold would refuse the row, and a fresh copy would be inserted
+        // beside the user's acknowledged one.
         var daniel = Assert.Single(persisted, f => f.Rationale == B8Daniel13b);
         Assert.Equal(new[] { 13, 14, 15 }, AnchorOrdersOf(daniel));
         Assert.Equal(BookFinding.ComputeDedupKey("continuity", 13, B8Daniel13b), daniel.DedupKey); // key did NOT move
@@ -5525,7 +5350,7 @@ public class BookReviewServiceTests
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         Assert.All(danielAnchors, a => Assert.NotEqual(Guid.Empty, a.ChapterId)); // still navigable after the union
 
-        // THE be-c07 ANCHOR FENCE, THROUGH THE REAL BUILD: the ch14 Daniel copy is NOT swept into the ch13 group, and
+        // THE ANCHOR FENCE, THROUGH THE REAL BUILD: the ch14 Daniel copy is NOT swept into the ch13 group, and
         // the 0.875 science/poetics duplicate on ch1 + ch15 is NOT merged either — the model was not even given the
         // chance to ask, and if it had, the fence would refuse. Two visible duplicates; zero deleted findings.
         Assert.Single(persisted, f => f.Rationale == B8Daniel14);
@@ -5533,9 +5358,8 @@ public class BookReviewServiceTests
         Assert.Single(persisted, f => f.Rationale == B8Science15);
         Assert.Equal(new[] { 15 }, AnchorOrdersOf(Assert.Single(persisted, f => f.Rationale == B8Science15)));
 
-        // THE ORIGINAL FENCE, ASSERTED HARD: the severity-3 factual contradiction was never named by the model, so it
-        // was NEVER TOUCHED — even though it scores 0.462 against a copy in the merged group, i.e. HIGHER than the
-        // 0.444 duplicate the merge closed. This finding is the most valuable one in the book.
+        // The severity-3 factual contradiction was never named by the model, so it is NEVER TOUCHED, though it scores
+        // 0.462 against a copy in the merged group, HIGHER than the 0.444 duplicate the merge closed.
         var contradiction = Assert.Single(persisted, f => f.Rationale == B8Contradiction);
         Assert.Equal(3, contradiction.Severity);
         Assert.Equal("continuity", contradiction.Dimension);
@@ -5545,9 +5369,8 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisMergeMap_AGroupSpanningTwoRealChapters_IsRefusedByTheAnchorFence()
     {
-        // be-c07 / P2-4, END TO END, IN THE STATE THAT CAUSED REAL HARM. The model asks to merge the ch1 and ch15
-        // science/poetics copies — a group whose members sit on two different real chapters, which is the SHAPE of
-        // the false merge the b8 live gate measured destroying the דמויות dimension. With the switch ON (the worst
+        // The model asks to merge the ch1 and ch15 science/poetics copies: a group whose members sit on two different
+        // real chapters, the SHAPE of a false merge that can erase a whole dimension. With the switch ON (the worst
         // case), the fence refuses it and BOTH findings reach the user.
         var holder = new WindowedResponseHolder
         {
@@ -5589,11 +5412,10 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisMergeMap_AnAcknowledgedSurvivor_KeepsItsStatus_AcrossTheMergingRebuild()
     {
-        // THE MIGRATION HAZARD, TESTED WHERE IT BITES. PersistPreservingStatusAsync re-matches a cached row by its
-        // DEDUP KEY, whose inputs are (dimension, FIRST ANCHOR ORDER, rationale). The merge UNIONS anchors onto the
-        // survivor — so if the union had reordered index 0, the key would move, the row would match nothing on the
-        // next build, and the user's acknowledgement would be silently lost and the finding duplicated. The union is
-        // APPEND-ONLY precisely so it cannot. This test is the proof, end to end.
+        // PersistPreservingStatusAsync re-matches a cached row by its DEDUP KEY, whose inputs are (dimension, FIRST
+        // ANCHOR ORDER, rationale). The merge UNIONS anchors onto the survivor APPEND-ONLY, so index 0 and the key
+        // stay put; reordered, the row would match nothing next build, the user's acknowledgement would be lost and
+        // the finding duplicated.
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
             out _, holder, bookContextTokenBudget: 100_000, mergeMapEnabled: true);
@@ -5635,15 +5457,11 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisMergeMap_WithTheKillSwitchOff_AppliesNothing_ButLogsWhatItWouldHaveDone()
     {
-        // THE SHIPPED DEFAULT. The switch is OFF, so NOTHING IS APPLIED: all three Daniel copies persist (b4 cannot
-        // close them and b4b's fence refuses to), both science copies persist, and the coverage log still states what
-        // the model proposed and what flipping the switch would have done. A staged rollout whose OFF state measures
-        // nothing is a staged rollout that can never be flipped with evidence.
-        //
-        // be-c06: this test used to assert "pre-b8 behaviour, byte for byte". THAT WAS FALSE. What is pinned here is
-        // the APPLY guarantee — no row deleted, no anchor unioned, no severity lifted — which is exact. The MODEL'S
-        // INPUT is a different matter: the OFF build still sends the b8 prompt, which is pinned by
-        // ..._WithTheKillSwitchOff_TheSynthesisPromptStillCarriesTheMergeContract below.
+        // THE DEFAULT. The switch is OFF, so NOTHING IS APPLIED: all three Daniel copies persist (the 0.45 threshold
+        // cannot close them and the MayFold fence refuses to), both science copies persist, and the coverage log still
+        // states what the model proposed and what flipping the switch would do. Pinned here is the APPLY guarantee
+        // (no row deleted, no anchor unioned, no severity lifted), not the model's input: the OFF build still sends
+        // the merge prompt (..._WithTheKillSwitchOff_TheSynthesisPromptStillCarriesTheMergeContract).
         var logCapture = new CapturingLoggerProvider();
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
@@ -5675,28 +5493,19 @@ public class BookReviewServiceTests
         Assert.Contains("would have merged 2 finding(s) away", coverage.Message);
     }
 
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
-    // be-c06 — WHAT "OFF" ACTUALLY IS (P1-4)
-    //
-    // Three places claimed "switch OFF = byte-identical to pre-b8", including the MEASURE-MODE LOG an operator reads
-    // to decide whether to flip a model-driven DELETE on. It was FALSE: b8 changed the model's INPUT unconditionally
-    // (the W# id column, the 140 -> 260 rationale cap, the merge contract in both synthesis prompts), and only the
-    // APPLY mutation is gated. So OFF is a THIRD behavior — not b8, not pre-b8.
-    //
-    // The prompt is UNGATED ON PURPOSE (the alternative was rejected): gate it and the OFF state measures nothing,
-    // and the little it did measure would have been measured against an input the ON build never sees. So the claim
-    // was rewritten to match the code, and these tests PIN the behavior that is now described, in both directions:
-    //   (1) the OFF prompt REALLY DOES still carry the merge contract (so no future reader "restores" a claim the
-    //       code does not implement), and
-    //   (2) the model is NOT muzzled with nowhere to speak: with the switch OFF its merge answer is still read,
-    //       validated and NAMED in the log. What is withheld is the ACT, not the voice.
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
+    // WHAT "OFF" IS. The kill-switch gates only the APPLY mutation; the model's INPUT (the W# id column, the 260-char
+    // rationale cap, the merge contract in both synthesis prompts) is the same ON or OFF, so OFF is not a build
+    // without the merge channel. The prompt is UNGATED ON PURPOSE: gated, the OFF state would measure nothing, or measure it against an
+    // input the ON build never sees. These tests pin both directions:
+    //   (1) the OFF prompt still carries the merge contract, and
+    //   (2) with the switch OFF the merge answer is still read, validated and NAMED in the log. What is withheld is
+    //       the ACT, not the voice.
 
     [Fact]
     public async Task BuildBookReviewAsync_WithTheKillSwitchOff_TheSynthesisPromptStillCarriesTheMergeContract()
     {
-        // THE FALSE CLAIM, TURNED INTO AN ASSERTION. With the switch OFF the model does NOT see the pre-b8 prompt.
-        // Every b8 input change below ships in the DEFAULT state, and each one can change what the model answers.
+        // With the switch OFF the model still gets the merge-map prompt: every input below is present in the DEFAULT
+        // state, and each one can change what the model answers.
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
             out _, holder, bookContextTokenBudget: 100_000, mergeMapEnabled: false);
@@ -5708,14 +5517,13 @@ public class BookReviewServiceTests
 
         var instruction = Assert.IsType<string>(holder.SynthesisInstruction);
 
-        // (1) THE ID COLUMN. Pre-b8 the digest line was `dimension | order | rationale` — the model had no way to
-        //     NAME an accumulated finding. The OFF build prints the ids anyway. be-f03: the contradiction's chapter
-        //     column lists ALL four of its surviving anchors (12,13,14,15), not just the first.
+        // (1) THE ID COLUMN, printed in the OFF build too. The contradiction's chapter column lists ALL four of its
+        //     surviving anchors (12,13,14,15), not just the first.
         Assert.Contains($"W1 | continuity | 12,13,14,15 | {B8Contradiction}", instruction);
         Assert.Contains($"W6 | tone | 15 | {B8Science15}", instruction);
 
-        // (2) THE RAISED CAP. The sev-3 contradiction is 163 chars; the pre-b8 cap was 140, so it would have arrived
-        //     beheaded. It arrives WHOLE in the OFF build, ending on its own last word.
+        // (2) THE 260-CHAR CAP. The 163-char sev-3 contradiction (past the 140-char compact cap) arrives WHOLE in
+        //     the OFF build, ending on its own last word.
         Assert.True(B8Contradiction.Length > 140);
         Assert.Contains("ואין קשר ברור בינה לבין תמר או אדם.", instruction);
 
@@ -5727,25 +5535,18 @@ public class BookReviewServiceTests
         Assert.Contains("כללי המיזוג (השדה \"merges\"):", instruction);
         Assert.Contains("המזהה הוא קוד קצר בצורת W1, W2, W3", instruction);
 
-        // (4) THE MUZZLE — the sharpest edge of the OFF state, and the reason it is a THIRD behavior rather than the
-        //     old one. Pre-b8 the model was told to reconcile duplicates and its only channel was `findings`, so it
-        //     complied by emitting a THIRD finding that the build APPENDED beside the two originals: the measured
-        //     mechanism of the duplicate bug. b8 forbids that, unconditionally. It is the half of b8 we want in the
-        //     shipped state, so it is NOT gated — see SynthesisMergeMap's KILL-SWITCH note.
+        // (4) THE MUZZLE: the model must not describe a merge as a new finding, which the build would APPEND beside
+        //     the two originals. Wanted in the OFF state too, so it is NOT gated (SynthesisMergeMap, KILL-SWITCH).
         Assert.Contains("אל תכתוב ממצא חדש כדי לתאר מיזוג; המיזוג נעשה אך ורק דרך \"merges\".", instruction);
     }
 
     [Fact]
     public async Task BuildBookReviewAsync_WithTheKillSwitchOff_TheMergeAnswerIsStillRead_ValidatedAndNamedInTheLog()
     {
-        // THE RECONCILIATION CHANNEL IS NOT DEAD IN THE OFF STATE — it is READ-ONLY. The model is told to express a
-        // merge only through `merges`, and in the OFF build that map is still parsed, validated against the digest
-        // ids, resolved to concrete findings and NAMED in the coverage log. What the switch withholds is the ACT.
-        //
-        // Without this the operator's evidence would be a bare count, and "2 groups proposed" cannot be checked
-        // against the digest by a human — "W3+W4->W4" can. That check is the entire decision procedure for
-        // flipping this switch, and the live gate is exactly where it caught gemma4:12b merging two unrelated
-        // findings and erasing a whole dimension from the score panel.
+        // THE RECONCILIATION CHANNEL IS READ-ONLY IN THE OFF STATE. The `merges` map is still parsed, validated
+        // against the digest ids, resolved to concrete findings and NAMED in the coverage log; the switch withholds
+        // only the ACT. A human can check "W3+W4->W4" against the digest, not a bare "2 groups proposed", and that
+        // check is how the operator decides whether to flip the switch.
         var logCapture = new CapturingLoggerProvider();
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
@@ -5759,16 +5560,15 @@ public class BookReviewServiceTests
         var coverage = Assert.Single(logCapture.Entries, e => e.Message.Contains(MergeCoverageLine));
 
         // The model SPOKE, and it was heard: both groups resolved, and the log says which findings each one would
-        // have deleted and which it would have kept. (be-c07: the forecast is FENCED — what it reports as "would
-        // have merged" is what a flipped build would ACTUALLY merge, not merely what the model asked for.)
+        // have deleted and which it would have kept. The forecast is FENCED: what it reports as "would have
+        // merged" is what a flipped build would ACTUALLY merge, not merely what the model asked for.
         Assert.Contains("W3+W4->W4", coverage.Message);
         Assert.Contains("W7+W8->W7", coverage.Message);
         Assert.Contains("2 valid", coverage.Message);
         Assert.Contains("would have merged 2 finding(s) away", coverage.Message);
 
-        // AND THE LOG NO LONGER LIES TO THE OPERATOR. It used to end "the findings are exactly what they would be
-        // without the merge channel" — the load-bearing sentence in the decision to ship b8 at all, and false: the
-        // prompt is not reverted by the switch, so an OFF build's own findings need not match a pre-b8 build's.
+        // The log must not tell the operator the findings equal a build without the merge channel: the switch does not
+        // revert the prompt, so an OFF build's own findings need not match a pre-b8 build's.
         Assert.DoesNotContain("exactly what they would be without the merge channel", coverage.Message);
         Assert.Contains("NOT the pre-b8 build", coverage.Message);
         Assert.Contains("gates the APPLY step, not the prompt", coverage.Message);
@@ -5782,11 +5582,10 @@ public class BookReviewServiceTests
     [Fact]
     public void BookReviewSynthesisPrompt_CarriesTheMergeContract_InBothLanguages_AndTakesNoKillSwitch()
     {
-        // THE STRUCTURAL PIN behind the two tests above, and behind every comment that now says "the prompt is not
-        // gated": PromptFactory.BuildBookReviewSynthesisPrompt takes a LANGUAGE and nothing else. There is no switch
-        // to pass it, so the merge contract CANNOT be conditional on Ai:BookReview:SynthesisMergeMap. If someone ever
-        // gates the prompt, this test goes red and the claims in SynthesisMergeMap / AiOptions / BookReviewService
-        // must be rewritten in the same commit — which is the whole point of asserting a claim instead of writing it.
+        // THE STRUCTURAL PIN behind the two tests above: PromptFactory.BuildBookReviewSynthesisPrompt takes a
+        // LANGUAGE and nothing else, so the merge contract CANNOT be conditional on Ai:BookReview:SynthesisMergeMap.
+        // If the prompt is ever gated, the "prompt is not gated" comments in SynthesisMergeMap / BookReviewService
+        // must change in the same commit.
         var method = typeof(PromptFactory).GetMethod(nameof(PromptFactory.BuildBookReviewSynthesisPrompt))!;
         var parameter = Assert.Single(method.GetParameters());
         Assert.Equal(typeof(string), parameter.ParameterType);
@@ -5810,14 +5609,10 @@ public class BookReviewServiceTests
     [Fact]
     public void RunCombinedCallAsync_WindowParameter_IsRequiredAndNonNullable()
     {
-        // NIT-7. `window` used to default to null (WindowFrame?), with a dead ternary branch selecting
-        // PromptFactory.BuildBookReviewCombinedPrompt (the whole-book, non-windowed prompt) for the null case.
-        // Confirmed unreachable in production: RunCombinedCallAsync has exactly ONE call site, inside the
-        // windowed MAP loop, and it always constructs and passes a WindowFrame. Now `window` is REQUIRED and
-        // NON-NULLABLE, so the dead branch cannot silently come back via a "helpful" default. Pinned at the
-        // signature level (reflection, since the method is private) rather than by behavior, because there is no
-        // observable behavior difference to assert against — the whole point is that the removed branch was
-        // never reachable to begin with.
+        // `window` is REQUIRED and NON-NULLABLE: RunCombinedCallAsync's one call site, the windowed MAP loop, always
+        // passes a WindowFrame, and a null default would invite back a branch selecting the whole-book,
+        // non-windowed PromptFactory.BuildBookReviewCombinedPrompt. Pinned on the signature by reflection (the
+        // method is private), since there is no observable behavior to assert.
         var method = typeof(BookReviewService).GetMethod(
             "RunCombinedCallAsync", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.NotNull(method);
@@ -5830,10 +5625,8 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisDigest_PrintsABuildLocalIdPerLine_SoTheModelCanNameAFinding()
     {
-        // THE CHANNEL'S PRECONDITION. Before b8 the digest printed `dimension | order | rationale` and nothing else,
-        // so the model had no way to REFER to an accumulated finding: asked to "merge duplicates", the only thing it
-        // could physically do was emit a third finding, which the build then APPENDED to the two it meant to replace.
-        // The id column is what makes a merge expressible at all.
+        // THE CHANNEL'S PRECONDITION. Without an id per digest line the model cannot REFER to an accumulated finding:
+        // asked to "merge duplicates", it could only emit a third finding, which the build APPENDS beside the two.
         var holder = B8Holder();
         using var provider = BuildWindowedProvider(
             out _, holder, bookContextTokenBudget: 100_000, mergeMapEnabled: true);
@@ -5845,7 +5638,7 @@ public class BookReviewServiceTests
 
         var digest = Assert.IsType<string>(holder.SynthesisInstruction);
         Assert.Contains("[WINDOW_FINDINGS]", digest);
-        // be-f03 (P2-9): the chapter column lists EVERY surviving anchor, comma-joined — not just the first — so
+        // The chapter column lists EVERY surviving anchor, comma-joined — not just the first — so
         // W1/W2/W3 (each anchored to more than one chapter, all within the single window's shown set) print their
         // full order list.
         Assert.Contains($"W1 | continuity | 12,13,14,15 | {B8Contradiction}", digest);
@@ -5855,10 +5648,8 @@ public class BookReviewServiceTests
         Assert.Contains($"W5 | tone | 1 | {B8Science1}", digest);
         Assert.Contains($"W6 | tone | 15 | {B8Science15}", digest);
 
-        // AND THE RAISED CAP. The sev3 contradiction is 163 chars — the ONLY rationale in the real 18-row corpus
-        // that the old 140-char cap truncated. It truncated exactly the tail that DISTINGUISHES it from the sev1
-        // praise it is 0.462 similar to, in the input to the very pass that now decides whether to merge them. It
-        // must now arrive WHOLE, ending on its own last word.
+        // The sev3 contradiction (163 chars, past the 140-char compact cap) arrives WHOLE, ending on its own last word:
+        // its tail is what DISTINGUISHES it from the sev1 praise it is 0.462 similar to, in the pass that decides the merge.
         Assert.True(B8Contradiction.Length > 140);
         Assert.Contains("ואין קשר ברור בינה לבין תמר או אדם.", digest);
 
@@ -5867,27 +5658,18 @@ public class BookReviewServiceTests
         Assert.Contains("\"keep\"", digest);
     }
 
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
-    // be-c05 — A MALFORMED `merges` MUST NEVER TAKE THE FINDINGS DOWN WITH IT (P1-5 + P2-8)
-    //
-    // b8 added an OPTIONAL, model-supplied `merges` key to the response schema. Every BookReview pass parsed its
-    // response with ONE strict Deserialize<BookReviewResult>, so a wrong SHAPE in that optional side-channel threw
-    // JsonException on the WHOLE document and the outer catch discarded the ENTIRE synthesis — including the pass's
-    // OWN book-level findings, the holistic observations no window can produce. And the kill-switch could not save
-    // them, because THE PROMPT ASKS FOR `merges` WHETHER THE SWITCH IS ON OR OFF.
-    //
-    // Every test below therefore asserts the SAME floor: the synthesis's own arc finding SURVIVES. What varies is how
-    // much of the merge map survives with it — a lexically-repairable shape is recovered and still faces
-    // SynthesisMergeMap's full all-or-nothing validation; an uninterpretable one degrades to ZERO merge groups. Never
-    // to a lost finding.
-    // ════════════════════════════════════════════════════════════════════════════════════════════════
+    // A MALFORMED `merges` NEVER TAKES THE FINDINGS DOWN WITH IT. `merges` is an OPTIONAL, model-supplied key the
+    // prompt asks for whether the kill-switch is ON or OFF; a wrong shape in it must not fail the whole synthesis
+    // document, whose OWN book-level findings no window can produce. Every test below asserts the same floor: the
+    // synthesis's own arc finding SURVIVES. A lexically repairable shape is recovered and still faces
+    // SynthesisMergeMap's all-or-nothing validation; an uninterpretable one degrades to ZERO merge groups.
 
     /// <summary>The synthesis's OWN book-level finding — an arc observation no single window could make. This is the
-    /// thing be-c05 exists to protect: a formatting slip in `merges` used to kill it.</summary>
+    /// thing the merges-parser tolerance exists to protect from a formatting slip in `merges`.</summary>
     private const string B8Arc = "הקשת הרגשית של הספר נשברת בשליש האחרון, והמעבר בין החלקים אינו מתוּוך.";
 
     /// <summary>The `findings` VALUE (a bare JSON array) carrying that one arc finding, anchored to chapter 12 — an
-    /// order the digest really prints, so b7's visibility gate keeps the anchor and the finding persists.</summary>
+    /// order the digest really prints, so the visibility gate keeps the anchor and the finding persists.</summary>
     private static string B8ArcFindingsValue() => JsonSerializer.Serialize(new[]
     {
         new
@@ -5904,13 +5686,13 @@ public class BookReviewServiceTests
 
     /// <summary>Assembles a synthesis response from RAW JSON VALUES, so a test can hand the build the exact shapes a
     /// real model emits — an object where the array belongs, ids as one comma-joined string, ids as numbers, an
-    /// explicit null. A typed helper cannot express any of them, which is precisely why the bug shipped.</summary>
+    /// explicit null. A typed helper cannot express any of them.</summary>
     private static string SynthesisResponseRaw(string findingsValue, string mergesValue) =>
         "{ \"findings\": " + findingsValue + ", \"merges\": " + mergesValue + " }";
 
     /// <summary>The two WELL-FORMED merge groups of <see cref="B8SynthesisMerges"/>, as a raw value: the chapter-13
     /// Daniel pair (W3+W4 → W4) and the chapter-9 memory pair (W7+W8 → W7). Both are ANCHOR-COMPATIBLE, so what these
-    /// tests measure is the PARSER (be-c05) and not be-c07's fence — a malformed payload must be recovered to exactly
+    /// tests measure is the PARSER and not the anchor fence — a malformed payload must be recovered to exactly
     /// the groups a well-formed one would produce.</summary>
     private const string B8ValidMergesValue =
         """[ { "ids": ["W3","W4"], "keep": "W4" }, { "ids": ["W7","W8"], "keep": "W7" } ]""";
@@ -5923,7 +5705,7 @@ public class BookReviewServiceTests
     /// matching whichever line happened to come first.</summary>
     private const string MergeCoverageLine = "synthesis proposed";
 
-    /// <summary>Runs one build of the 17-chapter b8 book with a RAW synthesis response, and returns the persisted
+    /// <summary>Runs one build of the 17-chapter merge-map book (the B8* fixture) with a RAW synthesis response, and returns the persisted
     /// findings plus the captured log.</summary>
     private static async Task<(List<BookFinding> Persisted, CapturingLoggerProvider Log)>
         BuildWithRawSynthesisAsync(string synthesisResponse, bool mergeMapEnabled)
@@ -5946,10 +5728,10 @@ public class BookReviewServiceTests
         return (persisted, log);
     }
 
-    /// <summary>THE CONTROL. The same raw-JSON harness with a WELL-FORMED `merges` reproduces b8's behaviour exactly:
+    /// <summary>THE CONTROL. The same raw-JSON harness with a WELL-FORMED `merges` reproduces the merge behaviour exactly:
     /// both groups resolve, both apply, three window findings survive — and the synthesis's own arc finding is added
     /// beside them. If this did not hold, every malformed-shape test below would be measuring the harness rather than
-    /// the fix.</summary>
+    /// the parser.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_SynthesisMergeMap_AWellFormedPayload_StillResolvesAndApplies()
     {
@@ -5971,10 +5753,9 @@ public class BookReviewServiceTests
         Assert.Contains("applied 2", coverage.Message);
     }
 
-    /// <summary>P1-5, THE NATURAL MISTAKE: `"merges": { … }` — an OBJECT where the array belongs. The prompt's schema
-    /// block shows exactly ONE example group, so this is the shape a model reaches for first. It used to throw on the
-    /// whole document and destroy the synthesis. Now the object is a lexically unambiguous ONE-group array: the arc
-    /// finding lives, the group is recovered, and it still had to pass every one of Resolve's fences to apply.</summary>
+    /// <summary>`"merges": { … }`: an OBJECT where the array belongs, the shape a model reaches for first because the
+    /// prompt's schema block shows ONE example group. It is read as a lexically unambiguous ONE-group array: the arc
+    /// finding lives, and the recovered group still has to pass every one of Resolve's fences to apply.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_MalformedMerges_AnObjectInsteadOfAnArray_KeepsTheFindings_AndRecoversTheGroup()
     {
@@ -5990,8 +5771,8 @@ public class BookReviewServiceTests
         // And the one group the model really did propose was honoured: the chapter-13 Daniel pair collapsed onto W4.
         Assert.Single(persisted, f => f.Rationale == B8Daniel13b);
         Assert.DoesNotContain(persisted, f => f.Rationale == B8Daniel13);
-        // The science/poetics pair was in NO group here, so both copies stand (b4b's fence refuses to merge them,
-        // and be-c07's would too).
+        // The science/poetics pair was in NO group here, so both copies stand (the MayFold fence refuses to merge them,
+        // and the merge-map anchor fence would too).
         Assert.Single(persisted, f => f.Rationale == B8Science1);
         Assert.Single(persisted, f => f.Rationale == B8Science15);
         Assert.Single(persisted, f => f.Rationale == B8Contradiction);
@@ -6003,7 +5784,7 @@ public class BookReviewServiceTests
         Assert.Contains("merges-was-an-object-not-an-array=1", warning.Message);
     }
 
-    /// <summary>P1-5: `"ids": "W2,W3,W4"` — the ids as one delimited STRING. Splitting it is a purely LEXICAL repair:
+    /// <summary>`"ids": "W2,W3,W4"` — the ids as one delimited STRING. Splitting it is a purely LEXICAL repair:
     /// every token still has to be an id THIS build's digest printed, and the group still faces Resolve's
     /// all-or-nothing validation, so nothing is trusted that was not trusted before.</summary>
     [Fact]
@@ -6026,7 +5807,7 @@ public class BookReviewServiceTests
         Assert.Contains("ids-was-a-string-not-an-array=2", warning.Message);
     }
 
-    /// <summary>P1-5: `"ids": [2,3,4]` — the ids as NUMBERS. This is the case where tolerance STOPS. A bare 2 is
+    /// <summary>`"ids": [2,3,4]` — the ids as NUMBERS. This is the case where tolerance STOPS. A bare 2 is
     /// rendered as the id "2", never as "W2": the digest prints the CHAPTER ORDER in the column right beside the id,
     /// so a model emitting bare integers may well be reading the wrong column, and guessing the prefix would be us
     /// choosing which finding the user loses. So the group resolves to nothing and is REJECTED whole (unknown-id) —
@@ -6051,18 +5832,16 @@ public class BookReviewServiceTests
         Assert.Equal(LogLevel.Warning, warning.Level);
         Assert.Contains("id-was-a-number=4", warning.Message); // three ids + the keep
 
-        // The group was COUNTED as proposed (an honest funnel) and then rejected by the SHIPPED fence, unchanged.
+        // The group was COUNTED as proposed (an honest funnel) and then rejected by the unknown-id fence.
         var coverage = Assert.Single(log.Entries, e => e.Message.Contains(MergeCoverageLine));
         Assert.Contains("proposed 1 merge group(s)", coverage.Message);
         Assert.Contains("rejected 1 (unknown-id=1)", coverage.Message);
     }
 
-    /// <summary>P2-8: `{"findings": null, "merges": [...]}` — the MERGES-ONLY response the b8 prompt now explicitly
+    /// <summary>`{"findings": null, "merges": [...]}` — the MERGES-ONLY response the synthesis prompt explicitly
     /// invites ("if there are no duplicates, omit `merges`… there is no limit on the number of groups"; the cap of 12
-    /// applies to `findings` alone). System.Text.Json writes an explicit null OVER the `= new()` initialiser, so the
-    /// old `Findings == null → return null` bailed out and threw the merge map away TOO. A synthesis with nothing new
-    /// to ADD but real duplicates to CLOSE lost both. RepairableFields.For(BookReviewResult) has guarded this exact
-    /// case for this exact DTO all along; this consumer did not.</summary>
+    /// applies to `findings` alone). System.Text.Json writes an explicit null OVER the `= new()` initialiser, and a
+    /// null `findings` must not discard the merge map: a synthesis may have nothing to ADD but duplicates to CLOSE.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_FindingsNull_WithAValidMergeMap_KeepsTheMergeMap()
     {
@@ -6119,11 +5898,9 @@ public class BookReviewServiceTests
         Assert.Contains("proposed 0 merge group(s)", coverage.Message);
     }
 
-    /// <summary>THE WORST SHAPE OF P1-5, AND THE REASON IT WAS A P1 RATHER THAN A LATENT NOTE: the kill-switch is OFF
-    /// — the merge feature is, by every claim made for it, NOT RUNNING — and yet a malformed `merges` payload still
-    /// destroyed the whole synthesis, because the PROMPT ASKS FOR `merges` REGARDLESS OF THE SWITCH. So the feature
-    /// that ships disabled could delete real findings. With the switch OFF nothing may be merged, and NOTHING may be
-    /// lost: all six window findings AND the synthesis's own arc finding persist.</summary>
+    /// <summary>The kill-switch is OFF, but the PROMPT ASKS FOR `merges` REGARDLESS OF THE SWITCH, so a malformed
+    /// payload still arrives. With the switch OFF nothing may be merged and NOTHING may be lost: all eight window
+    /// findings AND the synthesis's own arc finding persist.</summary>
     [Fact]
     public async Task BuildBookReviewAsync_MalformedMerges_WithTheKillSwitchOFF_StillKeepsEveryFinding()
     {
@@ -6134,7 +5911,7 @@ public class BookReviewServiceTests
             mergeMapEnabled: false);
 
         Assert.Equal(9, persisted.Count); // NOTHING merged and NOTHING deleted — the OFF state's exact guarantee
-        Assert.Single(persisted, f => f.Rationale == B8Arc); // ...including the finding the bug used to destroy
+        Assert.Single(persisted, f => f.Rationale == B8Arc); // ...including the synthesis's own arc finding
         Assert.Single(persisted, f => f.Rationale == B8Daniel14);
         Assert.Single(persisted, f => f.Rationale == B8Daniel13);
         Assert.Single(persisted, f => f.Rationale == B8Daniel13b);
@@ -6150,32 +5927,18 @@ public class BookReviewServiceTests
         Assert.Contains("would have merged 1 finding(s) away", coverage.Message);
     }
 
-    // ═══ be-c08 — THE THREE PERSIST-TIER DEFECTS (P3-6, P3-10, P3-15) ════════════════════════════════
-    //
-    // The persist step is where a wrong answer is PERMANENT: a row's key, its anchors and its user Status all live
-    // past the build that wrote them. Each of these three let a defect through the seam in a different way — a rule
-    // that was not a fixed point (P3-6), a guard that was strict on one side and permissive on the other (P3-10), and
-    // a catch that did not cover the one save failure EF reports as something other than a DbUpdateException (P3-15).
-    // ═════════════════════════════════════════════════════════════════════════════════════════════════
+    // PERSIST-TIER INVARIANTS. A row's key, anchors and user Status outlive the build that wrote them, so: the key is a
+    // fixed point across builds, an unreadable anchor payload is unknown scope on both sides of a match, and a save
+    // failure that is not a DbUpdateException still leaves the context clean.
 
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_NoAnchorIncomingClaimsAnAnchoredRow_TheChapterLinkSurvivesASECONDBuild()
     {
-        // P3-6 — THE KEY UPGRADE WAS NOT A FIXED POINT, AND THE SECOND BUILD IS WHERE IT BILLED. When an anchor-less
-        // re-wording fuzzy-claims an ANCHORED row, the row KEEPS its chapter link (test P5 above, and rightly: a
-        // navigable finding is never traded for a book-wide one). But it also used to take the fresh finding's key —
-        // which is hashed on "no anchor". So the row ended up carrying an ANCHORED payload under a BOOK-WIDE key, and
-        // that is not a cosmetic inconsistency, it is a TIME BOMB with a fuse exactly one build long:
-        //
-        //     build 1 — fuzzy tier claims the row: anchors KEPT, key overwritten with the no-anchor one.
-        //     build 2 — the model emits the SAME book-wide copy. Its key now EQUALS the row's stored key, so TIER 1
-        //               claims it — and tier 1 is not an anchor-preserving match (KeepPriorAnchors is a fuzzy-tier
-        //               rule). The row's ChapterAnchorsJson is overwritten with the anchor-less copy's, and THE
-        //               CHAPTER LINK P5 EXISTS TO PROTECT IS GONE.
-        //
-        // The fix is that the KEY TRAVELS WITH THE ANCHORS: a row that keeps its anchors keeps the key those anchors
-        // were hashed into. The book-wide copy then misses BOTH key tiers on every build, the fuzzy tier re-claims it
-        // every build, and the anchor survives every build. THIS test is P5 run TWICE — which is all it ever took.
+        // THE KEY TRAVELS WITH THE ANCHORS. When an anchor-less re-wording fuzzy-claims an ANCHORED row, the row keeps
+        // its chapter link (P5) and also the key those anchors were hashed into. Were it to take the fresh finding's
+        // book-wide key, build 2's identical book-wide copy would match it at TIER 1, which does not preserve anchors
+        // (KeepPriorAnchors is a fuzzy-tier rule), and the chapter link would be overwritten. Keeping the key, the
+        // copy misses both key tiers and the fuzzy tier re-claims it on every build. This test is P5 run TWICE.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -6200,8 +5963,8 @@ public class BookReviewServiceTests
         var afterOne = Assert.Single(await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync());
         Assert.Equal(seededId, afterOne.Id);
         Assert.Equal(1, Assert.Single(DeserializeAnchors(afterOne.ChapterAnchorsJson)).Order);
-        // ...and the row's key still agrees with the anchors it is still carrying. Pre-fix this had become
-        // ComputeDedupKey("character", null, MararaLong) — a book-wide key on an anchored row.
+        // ...and the row's key still agrees with the anchors it carries, not ComputeDedupKey("character", null,
+        // MararaLong), a book-wide key on an anchored row.
         Assert.Equal(anchoredKey, afterOne.DedupKey);
 
         // BUILD 2 — the same model output, a real (stale-vs-briefs) rebuild.
@@ -6213,7 +5976,7 @@ public class BookReviewServiceTests
         Assert.Equal("acknowledged", afterTwo.Status); // the user's decision still stands
         Assert.Equal(MararaLong, afterTwo.Rationale);
 
-        // ★ THE ASSERTION THAT WAS RED: the chapter link is STILL THERE after the second build.
+        // The chapter link is STILL THERE after the second build.
         Assert.Equal(1, Assert.Single(DeserializeAnchors(afterTwo.ChapterAnchorsJson)).Order);
         Assert.Equal(anchoredKey, afterTwo.DedupKey); // and the row is a FIXED POINT: key and anchors, both stable
     }
@@ -6221,18 +5984,13 @@ public class BookReviewServiceTests
     [Fact]
     public void MatchIncomingToExistingRows_AFreshFindingWhoseAnchorsDoNotPARSE_IsNeverFuzzyMatched()
     {
-        // P3-10 — THE UNKNOWN-SCOPE ASYMMETRY. PersistPreservingStatusAsync refuses to even OFFER a persisted row
-        // whose anchor payload will not parse ("unknown scope must not be fuzzy-matched, exactly as it must not be
-        // deleted"). The FRESH side of the very same comparison did the opposite: `ChapterOrdersOf(fresh) ?? EMPTY`
-        // degraded an unreadable payload to the empty set, which ComparisonOrderOf maps to NULL — and null is not a
-        // neutral value here, it is the MOST PERMISSIVE one there is: a MayFold WILDCARD that can claim a row anchored
-        // to ANY chapter. The lenient default sat on the one side where the guard's whole point is caution.
-        //
-        // Same rule, both sides, now: a scope we cannot read is a scope we do not act on.
+        // UNKNOWN SCOPE IS NEVER FUZZY-MATCHED, ON EITHER SIDE. A persisted row whose anchor payload will not parse
+        // is never offered; a FRESH finding whose payload will not parse must not claim either. Degrading it to the
+        // empty set would map to a NULL ComparisonOrder, a MayFold WILDCARD that can claim a row on ANY chapter.
         var realChapterOrders = new HashSet<int> { 0, 1, 2 };
 
-        // The persisted row: an ACKNOWLEDGED finding anchored to a real chapter (2). Under the fresh finding's
-        // wildcard it was claimable; with the fresh scope unknown, it must not be.
+        // The persisted row: an ACKNOWLEDGED finding anchored to a real chapter (2). A wildcard could claim it; an
+        // unknown fresh scope must not.
         var row = new BookFinding
         {
             Id = Guid.NewGuid(), Language = "he", Dimension = "theme", Verdict = "improve", Severity = 2,
@@ -6245,8 +6003,8 @@ public class BookReviewServiceTests
             NearDuplicateCollapser.Prepare(row, comparisonOrder: 2),
         };
 
-        // The fresh finding: a genuine RE-WORDING of that row (0.889 — comfortably over even the be-c07 bar), whose
-        // own anchor payload is CORRUPT. Everything except the payload says "claim the row".
+        // The fresh finding: a genuine RE-WORDING of that row (0.889, over even the 0.60
+        // UserActedAnchorMismatchThreshold), whose own anchor payload is CORRUPT. Everything except the payload says "claim the row".
         var fresh = new BookFinding
         {
             Language = "he", Dimension = "theme", Verdict = "improve", Severity = 2,
@@ -6293,17 +6051,12 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BuildBookReviewAsync_AProblemAtSaveThatIsNotADbUpdateException_StillDetachesTheDirtyBatch()
     {
-        // P3-15 — THE CATCH WAS ONE CLAUSE TOO NARROW. The handler exists because a failed batch must not poison the
-        // SCOPED DbContext: the caller reads CountAsync off the same context immediately afterwards, and any later
-        // SaveChanges on it would RE-ATTEMPT the whole failed batch. But it only caught DbUpdateException — and the
-        // one save failure this batch can actually produce that ISN'T one is a CIRCULAR KEY DEPENDENCY: when two rows
-        // swap DedupKeys under the unique index (which the fuzzy tier's in-place key rewrites can produce), EF gives
-        // up in the batch preparer, BEFORE any SQL, and throws a plain InvalidOperationException. That sailed straight
-        // past the handler, leaving every Added/Modified entity tracked and the context dirty.
-        //
-        // THE FAULT IS INJECTED AT THE SaveChangesAsync SEAM, and the reason is stated rather than hidden: the InMemory
-        // provider has no relational batch preparer, so it cannot produce EF's real circular-dependency error. What is
-        // under test is not EF — it is the HANDLER'S REACH, which is exactly what the fix changed.
+        // A failed batch must not poison the SCOPED DbContext: the caller reads CountAsync off it next, and a later
+        // SaveChanges would RE-ATTEMPT the whole batch. Not every save failure is a DbUpdateException: when two rows
+        // swap DedupKeys under the unique index (the fuzzy tier's in-place key rewrites can do this), EF throws a
+        // plain InvalidOperationException from the batch preparer, BEFORE any SQL.
+        // The fault is injected at the SaveChangesAsync seam because the InMemory provider has no relational batch
+        // preparer to produce EF's real error. Under test is the handler's reach, not EF.
         var holder = new WindowedResponseHolder
         {
             ByWindowIndex = new Dictionary<int, string?>
@@ -6327,8 +6080,7 @@ public class BookReviewServiceTests
         Assert.Contains("Failed to persist whole-book review findings", ex.Message);
         Assert.IsType<InvalidOperationException>(ex.InnerException);
 
-        // ...and, the point of the handler: THE CONTEXT IS CLEAN. Pre-fix every projected finding was still sitting in
-        // the ChangeTracker as Added, waiting to be re-attempted by whoever saved next on this scoped context.
+        // ...and THE CONTEXT IS CLEAN: no projected finding is left tracked for the next save on this scoped context.
         Assert.DoesNotContain(
             db.ChangeTracker.Entries<BookFinding>(),
             e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted);
@@ -6338,7 +6090,7 @@ public class BookReviewServiceTests
     }
 
     /// <summary>An <see cref="AppDbContext"/> whose SaveChangesAsync can be ARMED to fail with an
-    /// InvalidOperationException — the shape EF Core reports a circular key dependency in (be-c08 / P3-15). Seeding
+    /// InvalidOperationException — the shape EF Core reports a circular key dependency. Seeding
     /// runs un-armed; only the build's own save fails.</summary>
     private sealed class SaveFailingDbContext : AppDbContext
     {
@@ -6360,7 +6112,7 @@ public class BookReviewServiceTests
             json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
 
     /// <summary>Serialises findings whose anchor ORDER and TITLE are set INDEPENDENTLY (unlike
-    /// <see cref="JsonCombinedFindings"/>, which derives the title from the order). The whole point of the b1
+    /// <see cref="JsonCombinedFindings"/>, which derives the title from the order). The whole point of the anchor-validation
     /// tests is a model anchor whose order and title DISAGREE with the book.</summary>
     private static string JsonAnchoredFindings(params AnchorSpec[] specs)
     {
@@ -6377,9 +6129,8 @@ public class BookReviewServiceTests
         return JsonSerializer.Serialize(new { findings });
     }
 
-    /// <summary>Spec for a b1 anchor test: the model's anchors as (order, title) pairs that may or may not match
-    /// any real chapter, plus the evidence chapterOrders. <paramref name="Severity"/> defaults to the 2 this helper
-    /// used to hardcode (so every pre-b8 call site is unchanged); b8's merge tests set it explicitly, because the
+    /// <summary>Spec for an anchor-validation test: the model's anchors as (order, title) pairs that may or may not match
+    /// any real chapter, plus the evidence chapterOrders. <paramref name="Severity"/> defaults to 2; the merge tests set it explicitly, because the
     /// finding whose survival they assert is a SEVERITY-3 one.</summary>
     private sealed record AnchorSpec(
         string Dimension, string Rationale, (int Order, string Title)[] Anchors, int[] EvidenceOrders, int Severity = 2);
@@ -6387,7 +6138,7 @@ public class BookReviewServiceTests
     /// <summary>Seeds one OPEN BookFinding (dimension='continuity', since multi-chapter findings are continuity
     /// ones) anchored to <paramref name="anchorOrders"/>, stamped with <see cref="ActiveModel"/> so it reads
     /// model-fresh. ChapterAnchorsJson is written in the SAME camelCase shape ProjectToEntity emits, so the
-    /// service's ChapterOrdersOf reads every anchor order back. Used by the be-c02 multi-anchor scoped-delete
+    /// service's ChapterOrdersOf reads every anchor order back. Used by the multi-anchor scoped-delete
     /// tests to plant a prior finding spanning several chapters.</summary>
     private static async Task SeedOpenFindingAsync(
         AppDbContext db, Guid bookId, string dedupKey, string rationale, params int[] anchorOrders)
@@ -6419,8 +6170,8 @@ public class BookReviewServiceTests
 
     /// <summary>Seeds ONE BookFinding with an explicit dimension, Status and DedupKey (unlike
     /// <see cref="SeedOpenFindingAsync"/>, which fixes those), anchored to <paramref name="anchorOrders"/> in the
-    /// SAME camelCase shape ProjectToEntity emits. Used by the b3 key-migration tests to plant a row EXACTLY as a
-    /// pre-b3 build wrote it (a user-acted row under a LEGACY-V1 dedup key). Returns the row's Id so the test can
+    /// SAME camelCase shape ProjectToEntity emits. Used by the key-migration tests to plant a row EXACTLY as a
+    /// legacy build wrote it (a user-acted row under a LEGACY-V1 dedup key). Returns the row's Id so the test can
     /// prove the rebuild re-matched THAT row rather than orphaning it and inserting a duplicate.</summary>
     private static async Task<Guid> SeedFindingAsync(
         AppDbContext db, Guid bookId, string dimension, string rationale, string status, string dedupKey,
@@ -6451,12 +6202,8 @@ public class BookReviewServiceTests
         return row.Id;
     }
 
-    // ─── be-c02: the whole-book review RECEIVES the character register ───────────────────────────────
-    //
-    // Before this, GetRelevantFields had no BookReview row (so it fell to ContextField.None),
-    // BookReviewService never called BuildContextAsync, and the one analysis whose stated job is judging
-    // characters was the one analysis with no character data. These pin that it now arrives, on the SHIPPED
-    // path (single-combined windows) as well as the legacy fan-out, and that it arrives for FREE.
+    // The whole-book review RECEIVES the character register: on the default path (single-combined windows) and
+    // the per-dimension fan-out, at no extra model call.
 
     /// <summary>A persisted register: two visible characters and one the author SUPPRESSED.</summary>
     private const string RegisterJsonWithASuppressedEntry = """
@@ -6485,10 +6232,9 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BookReview_WindowPrompt_CarriesTheRegister_WithoutSuppressedCharacters()
     {
-        // THE SHIPPED PATH. BookReviewSingleCombined defaults to TRUE, so the review the user actually gets is
-        // RunBuildAsync -> AssembleWindowsAsync -> RunCombinedCallAsync -> BuildBookReviewWindowPrompt. The
-        // register has to reach THAT prompt; reaching only the legacy per-dimension fan-out would be reaching
-        // a path nobody runs.
+        // THE DEFAULT PATH. BookReviewSingleCombined defaults to TRUE, so the review the user gets is
+        // RunBuildAsync -> AssembleWindowsAsync -> RunCombinedCallAsync -> BuildBookReviewWindowPrompt, and the
+        // register has to reach THAT prompt, not only the per-dimension fan-out.
         using var provider = BuildCombinedProvider(out var routerMock, JsonFindings());
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 3);
@@ -6545,8 +6291,7 @@ public class BookReviewServiceTests
     {
         // The synthesis prompt is brief + [BOOK_CHARACTERS] + digest, all in ONE model window. The digest sizes
         // itself against the resolved budget MINUS the blocks that share that window, so adding the register
-        // must SHRINK the digest - not ride on top of a budget that no longer describes the prompt. Observed
-        // end to end: with a large register in place, the same over-budget digest keeps strictly FEWER lines.
+        // must SHRINK the digest: with a large register, the same over-budget digest keeps strictly FEWER lines.
         var longRationale = new string('ל', 140);
         var manySpecs = Enumerable.Range(0, 12)
             .Select(i => new CombinedFindingSpec("plot", "improve", (i % 3) + 1, $"{longRationale} #{i}", i))
@@ -6610,10 +6355,9 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BookReview_PerDimensionFanOut_CharacterDimensionPrompt_CarriesTheRegister()
     {
-        // The legacy fan-out (toggle OFF) is where the character-specific lens text actually lives
-        // (BuildBookReviewPrompt's "do characters develop / does one disappear unexplained"). It reaches the
-        // register through the same assembled window text, so the dimension that ASKS about characters is now
-        // also the dimension that is TOLD who they are.
+        // The per-dimension fan-out (toggle OFF) carries the character-specific lens text (BuildBookReviewPrompt's
+        // "do characters develop / does one disappear unexplained"). It gets the register through the same
+        // assembled window text, so the dimension that ASKS about characters is TOLD who they are.
         using var provider = BuildProvider(out var routerMock, FindingsPerDimension(perDimensionCount: 0));
         var db = provider.GetRequiredService<AppDbContext>();
         var bookId = await SeedReviewableBookAsync(db, chapterCount: 3);
@@ -6632,10 +6376,9 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BookReview_ReadingTheRegister_SpendsNoExtractionCall()
     {
-        // d1 §2's BOUND: a whole-book review triggers ZERO character-extraction calls. The obvious way to load
-        // a register (AnalysisContextService.LoadCharacterRegisterAsync) can EXTRACT, and a 40-chapter review
-        // deciding to spend model time on an extraction nobody asked for is exactly the GPU cost this machine
-        // cannot absorb. So the review reads the stored row directly - one AsNoTracking query, no model call.
+        // BOUND: a whole-book review triggers ZERO character-extraction calls. AnalysisContextService.
+        // LoadCharacterRegisterAsync can EXTRACT, which would spend GPU time nobody asked for, so the review reads
+        // the stored row directly: one AsNoTracking query, no model call.
         using var provider = BuildCombinedProvider(out var withRouter, JsonFindings());
         var withDb = provider.GetRequiredService<AppDbContext>();
         var withBookId = await SeedReviewableBookAsync(withDb, chapterCount: 3);
@@ -6658,8 +6401,8 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BookReview_UnreadableCharacterRegister_DegradesToNoCharacterContext()
     {
-        // FAIL-SAFE, matching every other reader of this column: a corrupt register must not fail the review.
-        // It degrades to "no characters", exactly as a book that has never had one behaves.
+        // FAIL-SAFE: a corrupt register must not fail the review. It degrades to "no characters", exactly as a
+        // book that has never had one behaves.
         using var provider = BuildCombinedProvider(out var routerMock, JsonFindings(
             new FindingSpec("improve", 2, "a finding", 0)));
         var db = provider.GetRequiredService<AppDbContext>();
@@ -6676,8 +6419,7 @@ public class BookReviewServiceTests
     [Fact]
     public async Task BookReview_BookWithNoRegister_PromptsAreUnchanged()
     {
-        // The no-register book must be byte-identical to what it was before the register reached this path:
-        // no markers, no bytes. Otherwise every such book pays for an empty section.
+        // The no-register book must carry no markers and no bytes of the register section. Otherwise every such book pays for an empty section.
         using var provider = BuildCombinedProvider(out var routerMock, JsonFindings(
             new FindingSpec("improve", 2, "a finding", 0)));
         var db = provider.GetRequiredService<AppDbContext>();
@@ -6773,8 +6515,8 @@ public class BookReviewServiceTests
             });
         var router = routerMock.Object;
         services.AddSingleton(router);
-        // Force the per-dimension fan-out so these tests still issue six calls (wb2-r02: the new default is
-        // single-combined; the per-dimension path lives behind the toggle and must stay fully covered).
+        // Force the per-dimension fan-out (six calls): the default is single-combined, and the per-dimension
+        // path behind the toggle must stay covered.
         services.Configure<AiOptions>(o => o.BookReviewSingleCombined = false);
 
         services.AddScoped<ChapterBriefService>();
@@ -6823,12 +6565,10 @@ public class BookReviewServiceTests
             .Setup(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AiRequest req, CancellationToken _) =>
             {
-                // wb4-c04/c05: the single-combined path runs ONE synthesis reduce pass ([WINDOW_FINDINGS]) AND
-                // ONE continuity reduce pass ([CONTINUITY_SKELETON], since the small seeded book's skeleton fits
-                // the generous budget in one window) after its lone window. These combined-path tests assert the
-                // COMBINED call's parse/dedup/persist, not the reduces, so BOTH reduce calls return an EMPTY
-                // findings set — clean no-ops that keep every combined test's PERSISTED expectations intact (they
-                // add two router calls, which those tests' call-count asserts now account for).
+                // After its lone window the combined path runs one synthesis reduce ([WINDOW_FINDINGS]) and one
+                // continuity reduce ([CONTINUITY_SKELETON]; the small book's skeleton fits one window). Both return
+                // an empty findings set, so they add two router calls (counted in the call-count asserts) and no
+                // persisted findings.
                 var instruction = req.Instruction ?? string.Empty;
                 var isReduce = instruction.Contains("[WINDOW_FINDINGS]", StringComparison.Ordinal)
                     || instruction.Contains("[CONTINUITY_SKELETON]", StringComparison.Ordinal);
@@ -6836,10 +6576,8 @@ public class BookReviewServiceTests
                 return new AiResponse { Content = content, Model = ActiveModel, Provider = "test-provider" };
             });
         services.AddSingleton(routerMock.Object);
-        // Explicit ON, even though it is the default, so the intent is visible at the call site.
-        // A GENEROUS fixed budget so the small seeded books in these single-combined tests stay ONE window
-        // (the windowed MAP degenerates to a single combined call). The dedicated multi-window tests below use
-        // BuildWindowedProvider, which forces a tiny budget to split the book into several windows.
+        // Explicit ON, though it is the default, so the intent is visible here. The generous budget keeps every
+        // small test book in ONE window; multi-window tests use BuildWindowedProvider's tiny budget instead.
         services.Configure<AiOptions>(o =>
         {
             o.BookReviewSingleCombined = true;
@@ -6859,8 +6597,8 @@ public class BookReviewServiceTests
         return services.BuildServiceProvider();
     }
 
-    /// <summary>Mutable per-window response map keyed on the 1-based window index (wb4-c07 windowed MAP).
-    /// The wb4-c04 SYNTHESIS reduce pass is served from <see cref="SynthesisResponse"/> (detected by the
+    /// <summary>Mutable per-window response map keyed on the 1-based window index (windowed MAP).
+    /// The SYNTHESIS reduce pass is served from <see cref="SynthesisResponse"/> (detected by the
     /// [WINDOW_FINDINGS] marker the synthesis prompt carries, which the windowed prompts never do), and the
     /// synthesis request's Instruction is captured into <see cref="SynthesisInstruction"/> for assertions.</summary>
     private sealed class WindowedResponseHolder
@@ -6875,7 +6613,7 @@ public class BookReviewServiceTests
         /// synthesis prompt body). Null until a synthesis call is issued.</summary>
         public string? SynthesisInstruction { get; set; }
 
-        /// <summary>Canned JSON EVERY wb4-c05 CONTINUITY reduce call returns (group calls AND the final reduce,
+        /// <summary>Canned JSON EVERY CONTINUITY reduce call returns (group calls AND the final reduce,
         /// all carrying [CONTINUITY_SKELETON]). Null (default) → empty output → the continuity pass contributes
         /// zero findings, so the existing window/synthesis tests are unaffected by its added calls. A dedicated
         /// continuity test overrides this to prove the pass's findings persist. When
@@ -6897,11 +6635,11 @@ public class BookReviewServiceTests
     /// Builds a DI provider for the WINDOWED MAP path (single-combined ON). A tiny fixed BookContextTokenBudget
     /// forces the BookContextAssembler to split the seeded book into ONE WINDOW PER CHAPTER (each chapter is a
     /// window's sole primary), so an N-chapter book yields N windows. The mock IAiRouter reads the 1-based
-    /// window index out of the wb4-c03 window frame ("(זהו חלון {n})") baked into each windowed prompt and
+    /// window index out of the window frame ("(זהו חלון {n})") baked into each windowed prompt and
     /// returns that window's configured canned JSON — so a test can hand each window a DIFFERENT findings set
     /// (or a failure) and assert every window's findings survive the ONE persist.
     /// </summary>
-    /// <param name="saveFails">be-c08 / P3-15: registers a <see cref="SaveFailingDbContext"/> so a test can ARM a
+    /// <param name="saveFails">Registers a <see cref="SaveFailingDbContext"/> so a test can ARM a
     /// SaveChangesAsync failure that is NOT a DbUpdateException and assert the persist step still detaches its dirty
     /// batch. Off by default, so every other test gets the ordinary in-memory context.</param>
     private static ServiceProvider BuildWindowedProvider(
@@ -6941,7 +6679,7 @@ public class BookReviewServiceTests
             .ReturnsAsync((AiRequest req, CancellationToken _) =>
             {
                 var instruction = req.Instruction ?? string.Empty;
-                // The wb4-c04 SYNTHESIS reduce call is the only one carrying the [WINDOW_FINDINGS] marker (the
+                // The SYNTHESIS reduce call is the only one carrying the [WINDOW_FINDINGS] marker (the
                 // windowed prompts never do). Detect it, capture its instruction, and serve the synthesis
                 // response so a test can assert the digest shape and that synthesis findings persist.
                 if (instruction.Contains("[WINDOW_FINDINGS]", StringComparison.Ordinal))
@@ -6949,7 +6687,7 @@ public class BookReviewServiceTests
                     holder.SynthesisInstruction = instruction;
                     return new AiResponse { Content = holder.SynthesisResponse ?? string.Empty, Model = ActiveModel, Provider = "test-provider" };
                 }
-                // The wb4-c05 CONTINUITY reduce calls (group calls + the final reduce) are the only ones carrying
+                // The CONTINUITY reduce calls (group calls + the final reduce) are the only ones carrying
                 // the [CONTINUITY_SKELETON] marker. Capture each in call order and serve either a per-call
                 // response (ContinuityByCallIndex) or the shared ContinuityResponse. Default (null) = empty, so
                 // the continuity pass adds no findings and the window/synthesis tests are unaffected by its calls.
@@ -6964,7 +6702,7 @@ public class BookReviewServiceTests
                         json = holder.ContinuityResponse;
                     return new AiResponse { Content = json ?? string.Empty, Model = ActiveModel, Provider = "test-provider" };
                 }
-                // The wb4-c03 Hebrew window frame ends the window index with "(זהו חלון {n})". Pull {n} out so
+                // The Hebrew window frame ends the window index with "(זהו חלון {n})". Pull {n} out so
                 // the mock serves the right window's response. Fall back to window 1 if the token is absent.
                 var windowIndex = ExtractWindowIndex(instruction);
                 holder.ByWindowIndex.TryGetValue(windowIndex, out var wjson);
@@ -6979,12 +6717,11 @@ public class BookReviewServiceTests
             // its own window (the loop always keeps at least one primary chapter, then the next exceeds). Tests
             // that need the SYNTHESIS digest to fit (so windows + synthesis both run) pass a larger budget.
             o.BookContextTokenBudget = bookContextTokenBudget ?? 1;
-            // Default: NO overlap, so each window's SHOWN set equals its single primary chapter and the b7
-            // visibility asserts are exact. The b7 overlap test opts in to K=1 to prove the overlap chapter counts
+            // Default: NO overlap, so each window's SHOWN set equals its single primary chapter and the
+            // visibility asserts are exact. The overlap test opts in to K=1 to prove the overlap chapter counts
             // as SHOWN (a window may legitimately anchor onto the chapter it was handed as boundary context).
             o.BookReviewWindowOverlapChapters = overlapChapters;
-            // b8: the synthesis merge map SHIPS OFF, so it is off here too unless a test opts in. Every pre-b8 test
-            // therefore keeps its exact behaviour, which is the same promise the shipped default makes.
+            // The synthesis merge map ships off, so it is off here too unless a test opts in.
             o.BookReview.SynthesisMergeMap = mergeMapEnabled;
         });
 
@@ -7002,7 +6739,7 @@ public class BookReviewServiceTests
     }
 
     /// <summary>Minimal in-memory <see cref="ILoggerProvider"/> that records every log entry's level +
-    /// rendered message, so a test can assert the wb4-c04 digest-cap warning fired (no silent truncation).</summary>
+    /// rendered message, so a test can assert the digest-cap warning fired (no silent truncation).</summary>
     private sealed class CapturingLoggerProvider : ILoggerProvider
     {
         public readonly List<(LogLevel Level, string Message)> Entries = new();
@@ -7034,7 +6771,7 @@ public class BookReviewServiceTests
         }
     }
 
-    /// <summary>Extracts the 1-based window index from the wb4-c03 Hebrew window frame token "(זהו חלון {n})".
+    /// <summary>Extracts the 1-based window index from the Hebrew window frame token "(זהו חלון {n})".
     /// Returns 1 when the token is absent (defensive; every windowed prompt carries it).</summary>
     private static int ExtractWindowIndex(string instruction)
     {
@@ -7069,15 +6806,15 @@ public class BookReviewServiceTests
     private sealed record CombinedFindingSpec(string Dimension, string Verdict, int Severity, string Rationale, int Order);
 
     /// <summary>A PARSED-EMPTY window response ({"findings":[]}). It PARSES (unlike an ABSENT map key, which serves
-    /// empty OUTPUT "" = a hard window FAILURE) but reports nothing — and per be-c01 that is a SUSPECTED TRUNCATION,
+    /// empty OUTPUT "" = a hard window FAILURE) but reports nothing — and that is a SUSPECTED TRUNCATION,
     /// NOT a clean review: the model has no way to say "these chapters are fine" that differs from a cut-off
     /// response, so its chapters are NOT counted as reviewed and nothing is deleted for them. Used as filler for
-    /// windows a test does not care about, and as the SUBJECT of the be-c01 tests below.</summary>
+    /// windows a test does not care about, and as the SUBJECT of the truncation tests below.</summary>
     private const string EmptyFindings = "{ \"findings\": [] }";
 
-    /// <summary>The be-c01 P0 shape, verbatim: a model whose structured output was silently cut short emits a bare
+    /// <summary>The truncated-output shape, verbatim: a model whose structured output was silently cut short emits a bare
     /// object. System.Text.Json leaves BookReviewResult.Findings at its `= new()` initialiser, so this deserializes
-    /// to EMPTY-but-NOT-NULL — the exact byte pattern that used to be read as "a clean, successful window".</summary>
+    /// to EMPTY-but-NOT-NULL — the exact byte pattern that must not be read as "a clean, successful window".</summary>
     private const string TruncatedEmptyObject = "{}";
 
     /// <summary>Serialises a BookReviewResult-shaped JSON for the CONTINUITY reduce mock to return: each finding
