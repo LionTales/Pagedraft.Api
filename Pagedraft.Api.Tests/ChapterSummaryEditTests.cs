@@ -20,15 +20,10 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// wb3-c04: view + EDIT chapter summaries (the dual-surface ChunkSummary — flat user-authoritative
-/// SummaryText vs AI structured StructuredJson). Covers:
-///   - GET returns BOTH surfaces + the user-edited flag + the two freshness stamps;
-///   - PUT saves the flat edit, sets SummaryUserEdited + stamps SummaryUserEditedAt, and does NOT orphan the
-///     structured surface (StructuredJson / StructuredBuiltAt / BuiltWithModel untouched);
-///   - the rebuild-clobber guard: the real automatic flat re-summary (BookIntelligenceService
-///     .SummarizeChaptersAsync) SKIPS a user-edited row rather than overwriting it;
-///   - the re-derive incorporates the user's edited summary as authoritative input (the model receives the
-///     summary in its instruction) and writes ONLY the structured surface, preserving the flat edit + flag.
+/// View and edit of chapter summaries on the dual-surface ChunkSummary row: the flat, user-authoritative
+/// SummaryText and the AI-built StructuredJson. A user edit must survive the automatic flat re-summary
+/// (BookIntelligenceService.SummarizeChaptersAsync) and seed the structured re-derive, and neither write may
+/// orphan the other surface.
 /// The model is MOCKED (no live Ollama/GPU) — the router mock distinguishes the structured (JsonMode
 /// Summarization) call from the flat one and records the instruction so seeding can be asserted.
 /// </summary>
@@ -40,7 +35,7 @@ public class ChapterSummaryEditTests
         { "plotEvents": ["e1"], "characterStates": [], "thematicMarkers": ["t"], "toneNotes": "derived tone", "openThreads": [] }
         """;
 
-    // ─── GET: dual-surface view ────────────────────────────────────────────────────────────────────
+    // GET: dual-surface view.
 
     [Fact]
     public async Task GetChapterSummary_ReturnsBothSurfacesAndFlags()
@@ -79,9 +74,9 @@ public class ChapterSummaryEditTests
         Assert.Equal(builtAt, dto.StructuredBuiltAt);
         Assert.Equal("he", dto.Language);
 
-        // The DTO used to echo the row's BuiltWithModel. It must not: which model built a brief is internal
-        // IP, and no client surface renders it. The STAMP is still persisted (asserted below) because the
-        // server needs it for staleness; it just stops at the wire.
+        // The DTO must not echo the row's BuiltWithModel: which model built a brief is internal IP, and no
+        // client surface renders it. The STAMP is still persisted (asserted below) because the server needs
+        // it for staleness; it just stops at the wire.
         var json = System.Text.Json.JsonSerializer.Serialize(
             dto, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
         Assert.DoesNotContain(ActiveModel, json, StringComparison.OrdinalIgnoreCase);
@@ -100,7 +95,7 @@ public class ChapterSummaryEditTests
         var (bookId, chapterId) = await SeedBookWithChapterAsync(db);
 
         // Built-but-never-flat-summarized chapter: structured brief exists, flat SummaryText is EMPTY.
-        // This is exactly the wb3-c04 fallback case the FE renders a human-readable digest for.
+        // This is exactly the fallback case the FE renders a human-readable digest for.
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId,
@@ -216,7 +211,7 @@ public class ChapterSummaryEditTests
         Assert.IsType<NotFoundResult>(action.Result);
     }
 
-    // ─── PUT: saves the flat edit + sets the flag + does NOT orphan the structured surface ──────────
+    // PUT: saves the flat edit + sets the flag + does NOT orphan the structured surface.
 
     [Fact]
     public async Task UpdateChapterSummary_SetsFlatEdit_AndFlag_AndDoesNotTouchStructuredSurface()
@@ -313,7 +308,7 @@ public class ChapterSummaryEditTests
             "A whitespace-only PUT must not create or flip a user-edited row.");
     }
 
-    // ─── Clobber guard: the REAL automatic flat re-summary SKIPS a user-edited row ──────────────────
+    // Clobber guard: the REAL automatic flat re-summary SKIPS a user-edited row.
 
     [Fact]
     public async Task SummarizeChaptersAsync_SkipsUserEditedRow_PreservesManualEdit()
@@ -356,7 +351,7 @@ public class ChapterSummaryEditTests
                  && !((AiRequest)i.Arguments[0]).JsonMode);
     }
 
-    // ─── Re-derive: incorporates the user's edited summary as authoritative input ───────────────────
+    // Re-derive: incorporates the user's edited summary as authoritative input.
 
     [Fact]
     public async Task RederiveChapterSummary_SeedsStructuredBriefWithUserSummary_AndPreservesFlatEdit()
@@ -430,16 +425,13 @@ public class ChapterSummaryEditTests
         Assert.Empty(routerMock.Invocations);
     }
 
-    // ─── (a) Graceful-miss: rederived=false when the model yields no usable brief ─────────────────
+    // (a) Graceful-miss: rederived=false when the model yields no usable brief.
 
     /// <summary>
-    /// be-f02-a: when the model returns no usable brief (empty/null response that ChapterBriefService
+    /// When the model returns no usable brief (empty/null response that ChapterBriefService
     /// parses as null), RederiveChapterSummary must return rederived=false with the graceful-miss
     /// message, AND HasStructuredBrief must reflect the unchanged row (prior StructuredJson, if any,
     /// is untouched; the flat edit + SummaryUserEdited flag are also preserved).
-    ///
-    /// Revert-verified: replaced the empty-response mock with StructuredBriefJson → rederived became
-    /// true and the assertion failed, proving the test exercises the real branch.
     /// </summary>
     [Fact]
     public async Task RederiveChapterSummary_ModelYieldsNoUsableBrief_ReturnsFalseAndPreservesRow()
@@ -519,22 +511,15 @@ public class ChapterSummaryEditTests
         Assert.Equal(priorStructuredJson, row.StructuredJson);
     }
 
-    // ─── be-c01: a DEGENERATE (empty/zero-content) brief must NOT overwrite a good one ────────────
+    // A DEGENERATE (empty/zero-content) brief must NOT overwrite a good one.
 
     /// <summary>
-    /// be-c01-degenerate-brief-guard (Phase 4c-16): the model returns a parseable-but-EMPTY structured
-    /// payload (the num_ctx-truncation failure on an 8GB GPU). StructuredChunkSummaryParser.Parse returns a
-    /// NON-null record for such a payload, so absent the degenerate guard ComputeChapterBriefAsync would treat
-    /// it as a success and RederiveChapterBriefFromUserSummaryAsync would OVERWRITE the previously-good
-    /// StructuredJson with the empty brief, reporting rederived=true. The guard makes it a FAILURE: re-derive
-    /// returns null → the controller reports rederived=false and the prior StructuredJson is preserved.
-    ///
-    /// Theory covers both empty shapes: "{}" (all collections default to empty) and the explicit
-    /// all-empty-arrays object.
-    ///
-    /// Revert-verified: with the IsDegenerate guard removed (// TEMP-REVERT in ChapterBriefService
-    /// .ComputeChapterBriefAsync), both rows reported rederived=true and StructuredJson was overwritten with
-    /// the empty payload, so both assertions failed; restoring the guard returns both to green.
+    /// The model returns a parseable-but-EMPTY structured payload (the num_ctx-truncation failure on an 8GB
+    /// GPU). StructuredChunkSummaryParser.Parse returns a NON-null record for it, so without the degenerate
+    /// guard in ComputeChapterBriefAsync the re-derive would OVERWRITE the previously-good StructuredJson and
+    /// report rederived=true. The guard makes it a failure: re-derive returns null, the controller reports
+    /// rederived=false and the prior StructuredJson is preserved.
+    /// Both empty shapes: "{}" (all collections default to empty) and the explicit all-empty-arrays object.
     /// </summary>
     [Theory]
     [InlineData("{}")]
@@ -613,15 +598,11 @@ public class ChapterSummaryEditTests
         Assert.True(row.SummaryUserEdited);
     }
 
-    // ─── (b) Book-404: GET / PUT / rederive all return NotFound for an unknown bookId ─────────────
+    // (b) Book-404: GET / PUT / rederive all return NotFound for an unknown bookId.
 
     /// <summary>
-    /// be-f02-b: GET, PUT, and rederive each guard against a missing BOOK (BooksController.cs:784,
-    /// 813, 874) and return 404. The existing tests only cover the unknown-CHAPTER case; this adds
-    /// the book-missing case for all three verbs.
-    ///
-    /// Revert-verified (GET): removing the book-existence check from GetChapterSummary turned the
-    /// assertion from NotFound to OkObjectResult and the test failed.
+    /// GET, PUT, and rederive each guard against a missing BOOK and return 404. The other tests
+    /// cover the unknown-CHAPTER case; this covers the book-missing case for all three verbs.
     /// </summary>
     [Fact]
     public async Task GetChapterSummary_UnknownBook_ReturnsNotFound()
@@ -667,23 +648,16 @@ public class ChapterSummaryEditTests
         Assert.IsType<NotFoundResult>(action.Result);
     }
 
-    // ─── (c) DbUpdateException detach branch in RederiveChapterBriefFromUserSummaryAsync ──────────
+    // (c) DbUpdateException detach branch in RederiveChapterBriefFromUserSummaryAsync.
 
     /// <summary>
-    /// be-f02-c: when SaveChangesAsync throws DbUpdateException inside
+    /// When SaveChangesAsync throws DbUpdateException inside
     /// ChapterBriefService.RederiveChapterBriefFromUserSummaryAsync, the method must detach the modified
-    /// entity so no tracked-Modified ChunkSummary is left on the scoped DbContext, AND it must return null
-    /// (NOT the computed brief): the re-derive's whole purpose is to persist the structured brief, so an
-    /// unpersisted brief is a failure and the controller's rederived flag (brief != null) must mirror the
-    /// database — reporting success on an unsaved row was the bug.
-    ///
-    /// Uses the same ThrowOnSaveDbContext pattern established in
-    /// ChapterStyleProfileAndLinguisticTests.LoadOrBuildChapterStyleProfileAsync_StaleRefreshSaveFails_*
-    /// to simulate a DbUpdateException without needing a real SQL Server constraint.
-    ///
-    /// Revert-verified: removing the Detach line (_db.Entry(existing).State = EntityState.Detached)
-    /// from ChapterBriefService.cs left the entity in Modified state and the DoesNotContain assertion
-    /// failed; reverting the `return null` to a fall-through `return brief` failed the Assert.Null.
+    /// entity so no tracked-Modified ChunkSummary is left on the scoped DbContext, AND return null (NOT the
+    /// computed brief): the re-derive exists to persist the structured brief, so the controller's rederived
+    /// flag (brief != null) must mirror the database.
+    /// ThrowOnSaveDbContext (as in ChapterStyleProfileAndLinguisticTests) simulates the DbUpdateException
+    /// without a real SQL Server constraint.
     /// </summary>
     [Fact]
     public async Task RederiveChapterBriefFromUserSummaryAsync_SaveFails_DetachesEntityAndReturnsNull()
@@ -753,19 +727,15 @@ public class ChapterSummaryEditTests
         Assert.Null(saveEx);
     }
 
-    // ─── be-c02: language-flip guard (mirror the load path; reconcile the stale surface) ─────────────
+    // Language-flip guard (mirror the load path; reconcile the stale surface).
 
     /// <summary>
-    /// be-c02-language-flip-guard (PUT path): when a PUT flips the row's Language (e.g. the book language
-    /// changed after the structured brief was built), the EXISTING structured brief was built under the OLD
-    /// language and would masquerade as the new locale's brief — BookContextAssembler selects flat/structured
-    /// surfaces by Language only. Mirroring LoadOrBuildChapterBriefAsync's flip handling, the PUT must clear the
-    /// now-stale structured surface (StructuredJson / StructuredBuiltAt / BuiltWithModel) so it cannot leak the
-    /// wrong language, while still saving the user's new flat edit (which IS in the new locale).
-    ///
-    /// Revert-verified: with the language-flip block removed from UpdateChapterSummary (// TEMP-REVERT), the
-    /// old-language StructuredJson survived the flip and the StructuredJson-null assertion failed; restoring
-    /// the guard returns it to green.
+    /// Language-flip guard (PUT path): when a PUT flips the row's Language (e.g. the book language changed
+    /// after the structured brief was built), the existing structured brief is in the OLD language and would
+    /// masquerade as the new locale's brief, because BookContextAssembler selects flat/structured surfaces by
+    /// Language only. Like LoadOrBuildChapterBriefAsync's flip handling, the PUT must clear the stale structured
+    /// surface (StructuredJson / StructuredBuiltAt / BuiltWithModel) while still saving the user's new flat
+    /// edit (which IS in the new locale).
     /// </summary>
     [Fact]
     public async Task UpdateChapterSummary_LanguageFlipOnPopulatedRow_ClearsStaleStructuredSurface()
@@ -810,10 +780,10 @@ public class ChapterSummaryEditTests
     }
 
     /// <summary>
-    /// be-c02-language-flip-guard (PUT same-language path): a PUT that does NOT flip the Language must leave the
+    /// Language-flip guard (PUT same-language path): a PUT that does NOT flip the Language must leave the
     /// structured surface untouched (the dual-surface contract from
     /// UpdateChapterSummary_SetsFlatEdit_AndFlag_AndDoesNotTouchStructuredSurface is preserved by the guard).
-    /// This pins that the new flip block fires ONLY on a flip, not on every PUT.
+    /// This pins that the flip block fires ONLY on a flip, not on every PUT.
     /// </summary>
     [Fact]
     public async Task UpdateChapterSummary_SameLanguage_LeavesStructuredSurfaceIntact()
@@ -850,16 +820,12 @@ public class ChapterSummaryEditTests
     }
 
     /// <summary>
-    /// be-c02-language-flip-guard (re-derive path): when a re-derive flips the row's Language, the flat
-    /// SummaryText it seeded from is in the OLD language and would masquerade as the new locale's prose once
-    /// Language flips (BookContextAssembler selects flat fallbacks by Language only). Mirroring
-    /// LoadOrBuildChapterBriefAsync's flip handling, RederiveChapterBriefFromUserSummaryAsync must clear the
-    /// now-stale flat summary (and its user-edit flag, which is meaningless once the prose no longer matches the
-    /// locale) while persisting the freshly built structured brief in the new locale.
-    ///
-    /// Revert-verified: with the language-flip block removed from RederiveChapterBriefFromUserSummaryAsync
-    /// (// TEMP-REVERT), the Hebrew flat SummaryText survived under Language="en" and the SummaryText-cleared
-    /// assertion failed; restoring the guard returns it to green.
+    /// Language-flip guard (re-derive path): when a re-derive flips the row's Language, the flat SummaryText it
+    /// seeded from is in the OLD language and would masquerade as the new locale's prose (BookContextAssembler
+    /// selects flat fallbacks by Language only). Like LoadOrBuildChapterBriefAsync's flip handling,
+    /// RederiveChapterBriefFromUserSummaryAsync must clear the stale flat summary (and its user-edit flag, which
+    /// is meaningless once the prose no longer matches the locale) while persisting the freshly built
+    /// structured brief in the new locale.
     /// </summary>
     [Fact]
     public async Task RederiveChapterSummary_LanguageFlipOnPopulatedRow_ClearsStaleFlatSummary()
@@ -901,7 +867,6 @@ public class ChapterSummaryEditTests
         Assert.Null(row.SummaryUserEditedAt);
     }
 
-    // ─── Helpers ────────────────────────────────────────────────────────────────────────────────────
 
     private static async Task<(Guid bookId, Guid chapterId)> SeedBookWithChapterAsync(
         AppDbContext db, string chapterText = "תוכן.")
@@ -990,8 +955,8 @@ public class ChapterSummaryEditTests
     }
 
     /// <summary>
-    /// AppDbContext whose SaveChangesAsync can be made to throw DbUpdateException, mirroring the
-    /// identical helper in ChapterStyleProfileAndLinguisticTests. Used for be-f02-c.
+    /// AppDbContext whose SaveChangesAsync can be made to throw DbUpdateException, the same helper as in
+    /// ChapterStyleProfileAndLinguisticTests.
     /// </summary>
     private sealed class ThrowOnSaveDbContext : AppDbContext
     {

@@ -12,22 +12,15 @@ using Pagedraft.Api.Services.Ai.Contracts;
 namespace Pagedraft.Api.Services.Analysis;
 
 /// <summary>
-/// Builds the STRUCTURED per-chapter brief that lands in <see cref="ChunkSummary.StructuredJson"/>
-/// (schema <see cref="StructuredChunkSummaryData"/>: plot events, character states, thematic markers,
-/// tone notes, open threads). The flat <see cref="ChunkSummary.SummaryText"/> is left to
-/// <see cref="BookIntelligenceService"/> and kept for back-compat; this service only fills the
-/// structured surface.
+/// Builds the STRUCTURED per-chapter brief in <see cref="ChunkSummary.StructuredJson"/> (schema
+/// <see cref="StructuredChunkSummaryData"/>: plot events, character states, thematic markers, tone notes,
+/// open threads). The flat <see cref="ChunkSummary.SummaryText"/> belongs to <see cref="BookIntelligenceService"/>.
 ///
-/// REUSE: this deliberately mirrors the shipped read-or-build pattern of
-/// <see cref="AnalysisContextService.LoadOrBuildChapterStyleProfileAsync"/> /
-/// <see cref="StyleBaselineService"/> rather than copying
-/// <see cref="BookIntelligenceService.SummarizeChaptersAsync"/>'s full-rebuild idiom:
-///   • (ChapterId, Language) cache key (the unique index on ChunkSummary), per-chapter idempotent
-///     read-or-build;
-///   • <see cref="ChunkSummary.BuiltWithModel"/> stamping + the SHARED freshness predicate
-///     <see cref="ChapterStyleProfileFreshness.IsFresh"/>, so a changed chapter (timestamp) OR a changed
-///     Summarization model (cross-model) invalidates the cached brief;
-///   • graceful per-chapter null on empty/parse-fail — a single bad chapter never aborts the book job.
+/// Per-chapter idempotent read-or-build, like
+/// <see cref="AnalysisContextService.LoadOrBuildChapterStyleProfileAsync"/>: a
+/// <see cref="ChunkSummary.BuiltWithModel"/> stamp plus the shared <see cref="ChapterStyleProfileFreshness.IsFresh"/>
+/// predicate, so a changed chapter or a changed Summarization model invalidates the brief. A bad chapter
+/// degrades to null and never aborts the book job.
 /// </summary>
 public class ChapterBriefService
 {
@@ -75,17 +68,10 @@ public class ChapterBriefService
         LinguisticModelResolver.ResolveModelForTask(_aiOptions.Value, AiTaskType.Summarization);
 
     /// <summary>
-    /// Loads the cached STRUCTURED brief for (chapterId, language), or builds and caches one if absent or
-    /// stale. Idempotent read-or-build mirroring
-    /// <see cref="AnalysisContextService.LoadOrBuildChapterStyleProfileAsync"/>:
-    ///   1. read the (ChapterId, Language) ChunkSummary row (may be stale);
-    ///   2. load the chapter (current text + last-edit timestamp);
-    ///   3. freshness gate (timestamp AND model) via the SHARED predicate — a brief is fresh only when it
-    ///      was built at/after the chapter's last edit AND under the active Summarization model AND it
-    ///      actually carries StructuredJson; otherwise rebuild;
-    ///   4. on miss/stale, call the structured-brief prompt, parse, persist StructuredJson + BuiltWithModel.
-    /// Degrades GRACEFULLY to null (never throws to the caller for a per-chapter failure) when the chapter
-    /// has no analysable text, the LLM call fails, or the response does not parse.
+    /// Loads the cached STRUCTURED brief for (chapterId, language), or builds and caches one when absent or
+    /// stale. Fresh means it carries StructuredJson and was built at/after the chapter's last edit, under the
+    /// active Summarization model, in the same language (<see cref="IsFresh"/>). Null, never a throw, when the
+    /// chapter has no analysable text, the model call fails, or the response does not parse.
     /// </summary>
     public async Task<StructuredChunkSummaryData?> LoadOrBuildChapterBriefAsync(
         Guid bookId,
@@ -138,25 +124,12 @@ public class ChapterBriefService
 
             if (existing != null)
             {
-                // Refresh the existing row in place. wb1-r02: StructuredBuiltAt is the build timestamp the
-                // structured freshness gate reads (CreatedAt is the SHARED row stamp the flat re-summary path
-                // also bumps; keying the structured gate on it would let a flat re-summary mask a stale
-                // structured brief). Stamp StructuredBuiltAt to NOW so this freshly built brief reads fresh.
-                // We do NOT touch CreatedAt here: this row may already carry a flat SummaryText whose
-                // CreatedAt is its own (flat) freshness stamp, owned by BookIntelligenceService.
-                //
-                // The row's Language is the SINGLE identity for BOTH surfaces (StructuredJson AND the flat
-                // SummaryText). If this structured (re)build switches the row to a DIFFERENT language than it
-                // currently holds, the existing flat SummaryText is in the OLD language; once Language flips to
-                // `lang` it would masquerade as the new locale's prose. BookContextAssembler selects flat
-                // fallbacks by Language only, so it would assemble that mismatched-language prose into the
-                // requested book context. Clear the now-stale flat summary so it cannot leak; the flat path
-                // (SummarizeChaptersAsync) rebuilds it for the new locale when needed.
-                //
-                // be-c04: that last sentence is only true because the flat freshness guard now also asks
-                // whether SummaryText is non-empty. Blanking the text leaves CreatedAt untouched (it is the
-                // FLAT surface's stamp and this writer does not own it), so under a stamp-only guard the
-                // cleared row read as Fresh forever and the new-locale prose was never rebuilt.
+                // Refresh in place. Stamp StructuredBuiltAt (the structured gate's timestamp), never CreatedAt:
+                // that is the flat SummaryText's own freshness stamp, owned by BookIntelligenceService.
+                // Language is the one identity for BOTH surfaces, so when this build flips it, an existing flat
+                // SummaryText is old-locale prose that BookContextAssembler (which picks flat fallbacks by
+                // Language only) would serve as the new locale's. Clear it; SummarizeChaptersAsync rebuilds it,
+                // because its freshness guard treats a blank SummaryText as stale whatever CreatedAt says.
                 if (!string.Equals(existing.Language, lang, StringComparison.Ordinal)
                     && !string.IsNullOrWhiteSpace(existing.SummaryText))
                 {
@@ -199,7 +172,7 @@ public class ChapterBriefService
                 // summary. This service only fills the structured surface (back-compat preserved).
                 StructuredJson = structuredJson,
                 BuiltWithModel = builtModel,
-                // wb1-r02: stamp the STRUCTURED build time explicitly. The SaveChanges override only stamps
+                // Stamp the STRUCTURED build time explicitly. The SaveChanges override only stamps
                 // CreatedAt on Add (the shared/flat surface stamp); the structured freshness gate reads
                 // StructuredBuiltAt, so it must be set here too.
                 StructuredBuiltAt = DateTimeOffset.UtcNow
@@ -222,7 +195,7 @@ public class ChapterBriefService
 
             return brief;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -282,7 +255,7 @@ public class ChapterBriefService
                     if (brief != null)
                         Interlocked.Increment(ref built);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
                 {
                     throw;
                 }
@@ -315,18 +288,13 @@ public class ChapterBriefService
     }
 
     /// <summary>
-    /// wb3-c04 (user-triggered RE-DERIVE): rebuilds the STRUCTURED brief for one chapter, SEEDED with the
-    /// user's own edited flat <see cref="ChunkSummary.SummaryText"/> as the authoritative chapter
-    /// understanding, so the whole-book review (which reads the structured brief, NOT the flat text) reflects
-    /// the user's manual edit. UNLIKE <see cref="LoadOrBuildChapterBriefAsync"/> this is NOT freshness-gated:
-    /// the seed (the user's edit) changed even when the chapter text did not, so the brief is ALWAYS rebuilt.
-    ///
-    /// DUAL-SURFACE: this writes ONLY the structured surface (StructuredJson + BuiltWithModel +
-    /// StructuredBuiltAt) and the shared Language. It does NOT touch the flat SummaryText, its CreatedAt /
-    /// SummaryUserEditedAt stamps, or the <see cref="ChunkSummary.SummaryUserEdited"/> flag — the user's edit
-    /// remains authoritative and clobber-guarded. Returns the rebuilt brief, or null when the row/chapter is
-    /// missing, the flat summary is blank, the LLM call/parse fails, OR the persist fails (a non-null return
-    /// therefore means the structured brief was actually saved, so the caller's "rederived" signal is honest).
+    /// User-triggered re-derive: rebuilds one chapter's STRUCTURED brief seeded with the user's edited flat
+    /// <see cref="ChunkSummary.SummaryText"/>, so the whole-book review (which reads the structured brief, not
+    /// the flat text) reflects the edit. Not freshness-gated: the seed changed even when the chapter text did not.
+    /// On the same-language path it writes only the structured surface (StructuredJson, BuiltWithModel,
+    /// StructuredBuiltAt) and Language; the flat text, its stamps and <see cref="ChunkSummary.SummaryUserEdited"/>
+    /// stay untouched and clobber-guarded. Returns null when there is no row, the model call or parse fails, or
+    /// the persist fails, so the caller's "rederived" flag is true only for a saved brief.
     /// </summary>
     public async Task<StructuredChunkSummaryData?> RederiveChapterBriefFromUserSummaryAsync(
         Guid bookId,
@@ -365,7 +333,7 @@ public class ChapterBriefService
 
             var (brief, builtModel) = built.Value;
 
-            // be-c02 (language-flip guard): the row's Language is the SINGLE identity for BOTH surfaces.
+            // Language-flip guard: the row's Language is the SINGLE identity for BOTH surfaces.
             // If this re-derive switches the row to a DIFFERENT language than it currently holds, the flat
             // SummaryText we seeded from is in the OLD language; once Language flips to `lang` it would
             // masquerade as the new locale's prose, and BookContextAssembler selects flat fallbacks by
@@ -412,7 +380,7 @@ public class ChapterBriefService
 
             return brief;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -422,8 +390,6 @@ public class ChapterBriefService
             return null;
         }
     }
-
-    // ─── Helpers ─────────────────────────────────────────────────────
 
     /// <summary>
     /// Runs the structured-brief prompt through <see cref="IAiRouter"/> (Summarization task, JSON mode like
@@ -441,7 +407,7 @@ public class ChapterBriefService
         if (string.IsNullOrWhiteSpace(text))
             return null;
 
-        // wb3-c04: when a user-edited summary is supplied, seed the derivation with it as the AUTHORITATIVE
+        // When a user-edited summary is supplied, seed the derivation with it as the AUTHORITATIVE
         // chapter understanding (the chapter text still flows as InputText for detail). Otherwise use the
         // plain structured-brief instruction (the normal AI-only derivation).
         var instruction = string.IsNullOrWhiteSpace(userSummarySeed)
@@ -461,7 +427,7 @@ public class ChapterBriefService
         {
             response = await _router.CompleteAsync(request, ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -485,7 +451,7 @@ public class ChapterBriefService
         if (brief == null)
             return null;
 
-        // Phase 4c-16: a parseable-but-DEGENERATE brief (e.g. "{}" → all lists empty + blank toneNotes) is a
+        // A parseable-but-DEGENERATE brief (e.g. "{}" → all lists empty + blank toneNotes) is a
         // FAILURE, not a success. Parse returns a non-null record for "{}", so absent this guard a zero-content
         // brief would be treated as a built result — and the callers would then PERSIST it: the re-derive path
         // would overwrite a previously-good StructuredJson with an empty one (reporting rederived=true), and
@@ -510,19 +476,13 @@ public class ChapterBriefService
     private static StructuredChunkSummaryData? Parse(string? json) => StructuredChunkSummaryParser.Parse(json);
 
     /// <summary>
-    /// Freshness gate for a cached structured brief against the current chapter + active model. A brief is
-    /// fresh only when it ACTUALLY carries StructuredJson, is in the requested language, and passes the
-    /// SHARED <see cref="ChapterStyleProfileFreshness.IsFresh"/> predicate (timestamp AND model) — so this
-    /// and the style-baseline gate share ONE staleness definition.
-    ///
-    /// wb1-r02: the structured build timestamp is <see cref="ChunkSummary.StructuredBuiltAt"/>, NOT the
-    /// shared <see cref="ChunkSummary.CreatedAt"/>. The flat re-summary path
-    /// (BookIntelligenceService.SummarizeChaptersAsync) bumps CreatedAt on the SAME row, so keying the
-    /// structured gate on CreatedAt would let a flat re-summary mask a stale structured brief (a brief
-    /// built before the chapter's last edit would falsely read fresh). StructuredBuiltAt is stamped only by
-    /// THIS service when it writes StructuredJson, so it tracks the structured surface alone. A null
-    /// StructuredBuiltAt (legacy structured row built before the column existed) is treated as stale → the
-    /// brief self-heals on next access, matching the rest of Phase 1.
+    /// Freshness gate for a cached structured brief: fresh only when it carries usable StructuredJson, is in
+    /// the requested language, and passes the shared <see cref="ChapterStyleProfileFreshness.IsFresh"/>
+    /// (timestamp AND model), the one staleness definition the style-baseline gate also uses.
+    /// The timestamp is <see cref="ChunkSummary.StructuredBuiltAt"/>, which only this service stamps when it
+    /// writes StructuredJson, never the shared <see cref="ChunkSummary.CreatedAt"/>: the flat re-summary bumps
+    /// CreatedAt on the same row and would mask a stale brief. A null StructuredBuiltAt (legacy row) reads
+    /// stale, so the brief self-heals on next access.
     /// </summary>
     private static bool IsFresh(ChunkSummary summary, Chapter chapter, string lang, string? activeModel)
     {

@@ -38,7 +38,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.Title).HasMaxLength(500).IsRequired();
             e.Property(x => x.Author).HasMaxLength(200);
             e.Property(x => x.Language).HasMaxLength(10);
-            // Model tier (p3-2). Nullable = fast; a stored value is parsed defensively by AiTierPolicy.Parse,
+            // Model tier. Nullable = fast; a stored value is parsed defensively by AiTierPolicy.Parse,
             // so widening the enum later cannot break an existing row.
             e.Property(x => x.AiTier).HasMaxLength(20);
             e.HasMany(x => x.Chapters).WithOne(x => x.Book).HasForeignKey(x => x.BookId).OnDelete(DeleteBehavior.Cascade);
@@ -92,10 +92,10 @@ public class AppDbContext : DbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.Language).HasMaxLength(10);
             e.Property(x => x.StructuredJson).IsRequired(false);
-            // wb1-r02: structured-brief build timestamp, separate from the shared CreatedAt the flat
+            // Structured-brief build timestamp, separate from the shared CreatedAt the flat
             // re-summary path also bumps. Nullable so legacy rows self-heal (null = stale = rebuild).
             e.Property(x => x.StructuredBuiltAt).IsRequired(false);
-            // wb3-c04: user-edit clobber guard for the flat SummaryText surface + its own freshness stamp,
+            // User-edit clobber guard for the flat SummaryText surface + its own freshness stamp,
             // independent of CreatedAt/StructuredBuiltAt so neither surface masks the other (dual-surface).
             e.Property(x => x.SummaryUserEdited).HasDefaultValue(false);
             e.Property(x => x.SummaryUserEditedAt).IsRequired(false);
@@ -323,7 +323,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.UserId).HasMaxLength(450);
             e.HasIndex(x => x.UserId);
             e.Property(x => x.Title).HasMaxLength(200).IsRequired();
-            // Cascade is safe here for the same reason it is on BookAiTaskTier (see :53-56): Book is this
+            // Cascade is safe here for the same reason it is on BookAiTaskTier: Book is this
             // table's ONLY relationship, so there is no second cascade path for SQL Server to object to.
             // BookId is NULLABLE because a conversation held outside any book is app-level product Q&A.
             e.HasOne(x => x.Book).WithMany().HasForeignKey(x => x.BookId).OnDelete(DeleteBehavior.Cascade);
@@ -340,7 +340,7 @@ public class AppDbContext : DbContext
             // nvarchar(max) + IsRequired(false), following this schema's standing precedent for a blob
             // nothing queries inside (ChunkSummary.StructuredJson, BookBible.*Json, BookFinding.EvidenceJson,
             // AnalysisRunLog.ChunkDetailsJson). A child table is the correct move the day something filters
-            // on a field inside the snapshot; nothing in C1/C2/C3 as scoped does.
+            // on a field inside the snapshot; nothing does today.
             e.Property(x => x.GroundingJson).HasColumnType("nvarchar(max)").IsRequired(false);
             // Cascade: Conversation is this table's ONLY relationship, so deleting a conversation takes its
             // turns with it without creating a second cascade path.
@@ -363,8 +363,8 @@ public class AppDbContext : DbContext
             e.Property(x => x.Status).HasMaxLength(20).IsRequired();
             e.Property(x => x.Text).HasMaxLength(2000);
             e.Property(x => x.InstallationId).HasMaxLength(100);
-            // Identity's string-key width, the same forward-compatibility move Conversation.UserId makes
-            // (see :319-323): the column already fits ApplicationUser.Id the day the login lands.
+            // Identity's string-key width, the same forward-compatibility move Conversation.UserId makes:
+            // the column already fits ApplicationUser.Id the day the login lands.
             e.Property(x => x.UserId).HasMaxLength(450);
             e.HasIndex(x => x.UserId);
             // nvarchar(max) for a blob nothing queries inside, following ConversationMessage.GroundingJson.
@@ -373,7 +373,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.ContextJson).HasColumnType("nvarchar(max)").IsRequired(false);
 
             // NO FOREIGN KEY ON TargetId, and no navigation. A FK would bind this polymorphic table to one
-            // target table forever AND would cascade-delete the very rows d1 section (3) decided to KEEP
+            // target table forever AND would cascade-delete the very rows that are KEPT
             // when a conversation goes; referential honesty is enforced by validating the id on write
             // (400 targetNotFound) and by stamping TargetDeletedAt on delete.
 
@@ -384,7 +384,7 @@ public class AppDbContext : DbContext
             // FeedbackService.FindExistingVoteAsync; see its class doc for the residual race and why it is
             // acceptable on a single-author app with no auth.
             e.HasIndex(x => new { x.Area, x.TargetType, x.TargetId });
-            // C3's consumption predicate is Status=New + Verdict=down, and the triage list's default order
+            // The consumption predicate is Status=New + Verdict=down, and the triage list's default order
             // is newest first - which is exactly this index.
             e.HasIndex(x => new { x.Status, x.CreatedAt });
         });
@@ -452,7 +452,7 @@ public class AppDbContext : DbContext
             }
             else if (entry.Entity is ChunkSummary cs)
             {
-                // be-c01: stamp on Add ONLY when the writer did not supply one. CreatedAt is the FLAT
+                // Stamp on Add ONLY when the writer did not supply one. CreatedAt is the FLAT
                 // surface's freshness stamp, and the batched re-summary path anchors it to the chapter's own
                 // summarize time (BookIntelligenceService phase 1), which is minutes before this save on a
                 // real book. Overwriting it here with the persist time is what would let a chapter edited
@@ -517,7 +517,7 @@ public class AppDbContext : DbContext
                 // must move the row. The dual-write marks this row Modified in the SAME save that inserts
                 // the message, so the ordering can never lag the content.
                 //
-                // ON ADD, A SUPPLIED STAMP WINS, the same exception ChunkSummary already carries (be-c01):
+                // ON ADD, A SUPPLIED STAMP WINS, the same exception ChunkSummary already carries:
                 // every production writer leaves these unset and gets the persist time, and a caller that
                 // deliberately states when a conversation happened (a fixture reconstructing a history,
                 // a future import) is not silently overwritten.
@@ -546,13 +546,13 @@ public class AppDbContext : DbContext
                 // sets it explicitly, and only on a real move). Stamping either on Modified would let a
                 // re-vote silently claim a triage event that never happened.
                 //
-                // A SUPPLIED STAMP WINS ON ADD, the same exception ChunkSummary (be-c01) and Conversation
+                // A SUPPLIED STAMP WINS ON ADD, the same exception ChunkSummary and Conversation
                 // already carry: every production writer leaves these unset and gets the persist time, and
                 // a fixture reconstructing a history is not overwritten.
                 if (entry.State == EntityState.Added)
                 {
                     if (fi.CreatedAt == default) fi.CreatedAt = DateTimeOffset.UtcNow;
-                    // Equals CreatedAt at insert, per d1's field table - not a second UtcNow read, which
+                    // Equals CreatedAt at insert - not a second UtcNow read, which
                     // could differ by a tick and make a brand-new row look already-triaged.
                     if (fi.StatusChangedAt == default) fi.StatusChangedAt = fi.CreatedAt;
                 }

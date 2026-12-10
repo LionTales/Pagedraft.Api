@@ -7,17 +7,12 @@ namespace Pagedraft.Api.Services.Ai;
 
 /// <summary>
 /// Hebrew-focused, provider-agnostic prompt templates for both the correction pipeline and the unified
-/// analysis system.
-///
-/// SPLIT ACROSS PARTIALS, ONE PUBLIC SEAM. The template families live in partner files
-/// (PromptFactory.AnalysisTemplates.cs, PromptFactory.BookTemplates.cs, PromptFactory.BookReview.cs,
-/// PromptFactory.BookReviewMapReduce.cs) as partials of THIS type, not as new classes: the composing
-/// methods and the constants they read are mutually private, and every caller and every test keeps
-/// calling PromptFactory. This file holds the composition layer - the system messages, the task/type
+/// analysis system. The template families live in partner files (PromptFactory.AnalysisTemplates.cs,
+/// PromptFactory.BookTemplates.cs, PromptFactory.BookReview.cs, PromptFactory.BookReviewMapReduce.cs) as
+/// partials of THIS type, not new classes: the composing methods and their constants are mutually private, and
+/// every caller and test calls PromptFactory. This file holds the composition layer: system messages, task/type
 /// dispatchers, the two per-chunk builders and the context preamble with its Format* helpers.
-///
-/// EVERY PROMPT STRING IS A MEASURED ARTIFACT: see PromptFactoryByteIdentityPinTests, which pins the
-/// composed bytes of every surface below.
+/// Every prompt string is a measured artifact: PromptFactoryByteIdentityPinTests pins the composed bytes.
 /// </summary>
 public partial class PromptFactory
 {
@@ -25,10 +20,8 @@ public partial class PromptFactory
 
     /// <summary>
     /// The UNCONFIGURED factory: every <see cref="ProofreadPromptOptions"/> switch at its default (all
-    /// OFF). This is the legacy shape - what <c>new PromptFactory()</c> composed before the options
-    /// existed - and it is kept as a real constructor rather than deleted because the byte-identity of
-    /// the off path is asserted AGAINST it (a test that compared the options path to itself would pass
-    /// for free).
+    /// OFF). Kept as a real constructor because the byte-identity of the off path is asserted AGAINST it
+    /// (a test that compared the options path to itself would pass for free).
     /// </summary>
     public PromptFactory() : this(null) { }
 
@@ -39,15 +32,13 @@ public partial class PromptFactory
     public PromptFactory(IOptions<ProofreadPromptOptions>? proofreadPrompt)
         => _proofreadPrompt = proofreadPrompt?.Value ?? new ProofreadPromptOptions();
 
-    // ─── System messages ────────────────────────────────────────────
-
     private const string HebrewSystemBase =
         "אתה עורך לשוני ומגיה טקסטים בעברית. עליך לתקן שגיאות לשון, דקדוק, כתיב ופיסוק בטקסטים ספרותיים בעברית, תוך שמירה על הקול, הסגנון והכוונה של המחבר. השב תמיד בעברית בלבד.";
 
     // Appended to HebrewAnalysisSystem (the shared system message for LinguisticAnalysis, LiteraryAnalysis,
     // Summarization and BookReview — see AnalysisTaskMapping + GetPrompt) so every Hebrew analysis output is
     // steered away from the real CONTENT-value English leaks the diagnostic captured ("(Action)", "Tension",
-    // "High Stakes"). p5-prompts of analysis-output-repair-2026-07-03.plan.md: an UPSTREAM reduction so the
+    // "High Stakes"). An UPSTREAM reduction so the
     // deterministic glossary/guard pass fires less often. Kept SHORT (one line + a compact 8-term glossary
     // subset of LiteraryTermGlossary) to avoid prompt bloat / recall regression. NO em-dash (the model echoes
     // punctuation from its system frame).
@@ -60,22 +51,11 @@ public partial class PromptFactory
     private const string HebrewBookSystem =
         "אתה מומחה ספרותי המנתח ספרים שלמים. אתה מסוגל לזהות ז'אנרים, דמויות, מבנה עלילתי, ולספק תובנות מעמיקות על יצירה ספרותית. השב תמיד בעברית בלבד.";
 
-    // Neutral assistant system for AiTaskType.GenericChat plus Translation.
-    // These tasks must NOT reuse HebrewSystemBase: that is a PROOFREADER system ("correct errors, return only
-    // the corrected text") and it sabotages a free-form question - the model proofreads the chapter instead of
-    // answering, returning a near-empty fragment. A general literary-assistant framing lets the user's
-    // instruction drive the response.
-    //
-    // WHO RECEIVES THIS SYSTEM (re-inventoried 2026-08-15, c2-genericchat-adjudication - this comment used to
-    // say "free-form Custom prompts and QA", naming exactly the two callers Wave 3's w7 stripped of their UI,
-    // which made a live rung read as dead): the suggestion Why? button
-    // (UnifiedAnalysisService.ExplainSuggestionAsync, TaskType=GenericChat, live client caller, the reason the
-    // rung is kept), plus AnalysisType.Custom and AnalysisType.QA, which are still served but API-reachable
-    // only since w7. Pinned by Pagedraft.Api.Tests/GenericChatCallerSetTests.
-    //
-    // The explain path sends this system with GetExplainSuggestionPrompt as its instruction, so a change here
-    // moves the Why? answers too - not only Custom/QA. Both strings are byte-pinned by
-    // PromptFactoryByteIdentityPinTests.
+    // Neutral assistant system for AiTaskType.GenericChat plus Translation. Must NOT reuse HebrewSystemBase:
+    // a PROOFREADER system makes the model proofread the chapter instead of answering a free-form question.
+    // Callers (GenericChatCallerSetTests): the suggestion Why? button (UnifiedAnalysisService.ExplainSuggestionAsync,
+    // the live one) plus API-only AnalysisType.Custom and QA, so a change here moves the Why? answers too.
+    // Byte-pinned by PromptFactoryByteIdentityPinTests.
     private const string HebrewAssistantSystem =
         "אתה עוזר ספרותי. בצע את ההנחיה שהמשתמש נותן לגבי הטקסט הנתון - ענה על שאלות, סכם או נתח לפי הבקשה, בהתבסס על תוכן הטקסט. השב תמיד בעברית בלבד.";
 
@@ -96,8 +76,6 @@ public partial class PromptFactory
 
     private const string EnglishLineEditSystem =
         "You are an expert literary editor. Your role is to identify opportunities for improving style, clarity, and flow in literary text while preserving the author's voice. Always respond in JSON format only.";
-
-    // ─── Pipeline prompts (legacy AiTaskType) ───────────────────────
 
     /// <summary>Returns (systemMessage, instruction) for the correction pipeline.</summary>
     public (string SystemMessage, string Instruction) GetPrompt(AiTaskType taskType, string language)
@@ -147,7 +125,7 @@ public partial class PromptFactory
 
         if (taskType == AiTaskType.ProductChat)
         {
-            // Grounded product Q&A over the shipped guides (chatbot phase A, c1). The system message is
+            // Grounded product Q&A over the shipped guides. The system message is
             // OWNED by ProductChatPrompt so the grounding wording has exactly one home; this arm exists
             // so the router resolves it rather than falling through to the Hebrew proofreader default at
             // the bottom of this method, which would sabotage the answer the way HebrewSystemBase
@@ -170,8 +148,6 @@ public partial class PromptFactory
         return (HebrewSystemBase, "השב בעברית בלבד.");
     }
 
-    // ─── Unified Analysis prompts (AnalysisType) ────────────────────
-
     /// <summary>Returns a complete instruction for the given AnalysisType and language.
     /// The system message is resolved by the router via AiTaskType mapping.</summary>
     public string GetAnalysisPrompt(AnalysisType analysisType, string language)
@@ -192,7 +168,7 @@ public partial class PromptFactory
             // Translation + Custom and therefore intentionally lacks HebrewNoEnglishTermsClause (Translation/Custom
             // legitimately emit other languages). QA on a Hebrew book, however, should stay Hebrew-only and avoid
             // parenthetical English term leaks like the analysis frame does. Append the clause to the QA INSTRUCTION
-            // (not the shared GenericChat system) so the Hebrew-only steer applies to Hebrew QA alone. f1-prompt-coverage.
+            // (not the shared GenericChat system) so the Hebrew-only steer applies to Hebrew QA alone.
             // HebrewNoEnglishTermsClause targets PROSE VALUES only: the QAHe JSON keys (answer/citations/chapterNumber/
             // chapterTitle/relevantExcerpt/confidence) and the confidence enum (high|medium|low) legitimately stay
             // English and must not be Hebraised, so do not "tighten" this clause into forcing a Hebrew confidence value.
@@ -201,8 +177,6 @@ public partial class PromptFactory
             _ => isHe ? "השב בעברית בלבד." : "Respond in English."
         };
     }
-
-    // ─── Context-aware analysis prompt ──────────────────────────────
 
     /// <summary>
     /// Returns a context-enriched instruction for the given analysis type.
@@ -222,8 +196,6 @@ public partial class PromptFactory
 
         return preamble + basePrompt;
     }
-
-    // ─── Per-chunk proofread prompt assembly ────────────────────────
 
     /// <summary>
     /// Builds a complete per-chunk proofread instruction that prepends character register
@@ -253,8 +225,6 @@ public partial class PromptFactory
         sb.Append(basePrompt);
         return sb.ToString();
     }
-
-    // ─── Per-chunk LineEdit prompt assembly ─────────────────────────
 
     /// <summary>
     /// Builds a complete per-chunk LineEdit instruction that injects style profile and
@@ -298,8 +268,6 @@ public partial class PromptFactory
         return sb.ToString();
     }
 
-    // ─── Context preamble builder ───────────────────────────────────
-
     [Flags]
     private enum ContextField
     {
@@ -326,47 +294,23 @@ public partial class PromptFactory
         AnalysisType.StoryAnalysis      => ContextField.BookBrief,
         AnalysisType.Synopsis           => ContextField.Characters,
         // BookOverview, CharacterAnalysis, Custom — no extra context needed.
-        //
-        // BookReview is here too, and its absence is NOT the statement it used to be: since be-c02 the
-        // whole-book review DOES receive the character register, just not through this table. It never
-        // builds an AnalysisContext at all - BookReviewService reads the register column itself and
-        // BookContextAssembler renders it as a [BOOK_CHARACTERS] block into every window and the
-        // synthesis. Adding ContextField.Characters here would load and possibly EXTRACT a register the
-        // review path never reads, which is exactly the "loading without rendering" cost the doc on
-        // RendersCharacterRegister argues against. Do not add a row for it.
+        // BookReview has no row either, yet DOES receive the character register: it never builds an
+        // AnalysisContext; BookReviewService reads the register itself and BookContextAssembler renders it as
+        // [BOOK_CHARACTERS] into every window. A Characters row here would load and possibly EXTRACT a register
+        // this path never reads (see RendersCharacterRegister). Do not add one.
         _ => ContextField.None,
     };
 
     /// <summary>
-    /// THE single source of truth for "does this analysis type use the character register", DERIVED from
-    /// the table above rather than restating it. Every gate on that question resolves to the SAME TABLE
-    /// ROW, so adding <see cref="ContextField.Characters"/> to a row above moves all three at once and
-    /// there is no list to keep in lockstep any more:
-    /// <list type="bullet">
-    /// <item>the RENDER gate, <see cref="BuildContextPreamble"/>, reads
-    /// <c>GetRelevantFields(type).HasFlag(ContextField.Characters)</c> INLINE alongside every other
-    /// field it renders, rather than calling this method - it is one flag test in a run of them, and
-    /// singling this one out would read as though it were a different question. It is the same
-    /// expression this method is defined as;</item>
-    /// <item>the LOAD gate in <c>AnalysisContextService.BuildContextAsync</c> calls this method;</item>
-    /// <item><c>AnalysisController.ReadsCharacterRegister</c> (which decides whether a result may be
-    /// flagged stale against the register stamp) delegates to this method.</item>
-    /// </list>
-    /// The oracle in <c>CharacterRegisterReadingTypeSetTests</c> checks the three OBSERVABLES, not the
-    /// predicate, so the render gate's inline form is pinned to the other two by behaviour.
-    /// <para>
-    /// WHY THE RENDER GATE IS THE AUTHORITY, and why the load gate has no freedom to differ (c04, argued
-    /// from the call graph as it is TODAY, not from taste): <c>AnalysisContext.Characters</c> has exactly
-    /// two consumers, <see cref="BuildContextPreamble"/> and
-    /// <see cref="BuildProofreadChunkPrompt"/> via <c>UnifiedAnalysisService.RunProofreadChunkedAsync</c>,
-    /// both prompt assembly. Nothing loads the register for any other purpose. Rendering without loading is
-    /// silently inert (the section condition also requires a non-empty register, so the declaration is
-    /// simply dead); loading without rendering costs an LLM extraction pre-pass AND a BookBible write per
-    /// analysis for a value the model never sees, and makes the staleness flag a false signal. If a future
-    /// consumer genuinely needs the register loaded WITHOUT rendering it, it must state its own need
-    /// explicitly rather than widen this predicate; the mechanical oracle in
-    /// <c>CharacterRegisterReadingTypeSetTests</c> will make that divergence visible.
-    /// </para>
+    /// THE single source of truth for "does this analysis type use the character register", derived from the
+    /// table above, so adding <see cref="ContextField.Characters"/> to a row moves every gate at once: the RENDER
+    /// gate (<see cref="BuildContextPreamble"/>, which tests the same flag inline), the LOAD gate in
+    /// <c>AnalysisContextService.BuildContextAsync</c>, and <c>AnalysisController.ReadsCharacterRegister</c>
+    /// (the register-staleness flag). Load and render must not differ: only prompt assembly reads
+    /// <c>AnalysisContext.Characters</c>, so rendering without loading is inert, and loading without rendering
+    /// costs an LLM extraction and a BookBible write per analysis for a value the model never sees, and makes the
+    /// staleness flag false. A consumer that needs the register loaded without rendering states that need itself
+    /// rather than widening this predicate. <c>CharacterRegisterReadingTypeSetTests</c> checks all three gates.
     /// </summary>
     internal static bool RendersCharacterRegister(AnalysisType type) =>
         GetRelevantFields(type).HasFlag(ContextField.Characters);
@@ -386,10 +330,6 @@ public partial class PromptFactory
         // model can compute `deviations` / `consistencyIssues`. Optional — when the source value is
         // null (or unparseable), AppendSection skips empty content so no markers are emitted (graceful
         // degradation).
-        // NOTE: a genuine numeric BOOK_STYLE_AVERAGES section (mean of per-chapter ChapterStyleProfile
-        // metrics) plus a book-comparison output field is deferred to Plan 5. The old wiring injected
-        // the qualitative book StyleProfile (already rendered as [STYLE_PROFILE]) under this marker,
-        // duplicating content, so it has been removed rather than left misleading.
         if (fields.HasFlag(ContextField.ChapterStyleBaseline) && ctx.ChapterStyleBaseline is { } chapterBaseline)
             AppendSection(sb, "CHAPTER_STYLE_BASELINE", FormatChapterStyleBaseline(chapterBaseline, ctx.Scope));
 
@@ -476,15 +416,11 @@ public partial class PromptFactory
 
     /// <summary>
     /// Renders the cached style baseline (LinguisticAnalysisResult-shaped MetricsJson) as plain
-    /// "metric: value" lines so the model can numerically compare the analyzed unit's metrics against
-    /// the reference and emit `deviations`. The header is scope-aware so the model frames its free-text
-    /// notes correctly: at Scene scope the reference is the CHAPTER and the analyzed unit is the scene;
-    /// at Chapter (or Book) scope the analyzed unit is the WHOLE CHAPTER and the injected baseline is the
-    /// BOOK AVERAGE (per the Style Baseline feature), so the note must talk about the book, not the chapter.
-    /// This mirrors the FE reference logic (Scene -> chapter, Chapter/Book -> book). The section header is
-    /// English (like every other context marker/section here — the model reads English context fine and
-    /// emits notes in the request language). Returns empty (so the section is omitted) when MetricsJson is
-    /// missing or cannot be parsed.
+    /// "metric: value" lines so the model can compare the analyzed unit's metrics against the reference and
+    /// emit `deviations`. The header is scope-aware: at Scene scope the reference is the CHAPTER; at Chapter
+    /// (or Book) scope the analyzed unit is the WHOLE CHAPTER and the baseline is the BOOK AVERAGE, so the notes
+    /// must talk about the book. The header is English like every other context section; the model still writes
+    /// notes in the request language. Returns empty (the section is omitted) when MetricsJson is missing or unparseable.
     /// </summary>
     private static string FormatChapterStyleBaseline(ChapterStyleProfile profile, AnalysisScope scope)
     {
@@ -551,25 +487,12 @@ public partial class PromptFactory
     }
 
     /// <summary>
-    /// The maximum number of characters the WHOLE-BOOK REVIEW block renders (automatic-coverage plan, d1 §4).
-    ///
-    /// <para>It exists because the block is repeated in EVERY window and charged to every window's token
-    /// budget, so an unbounded ensemble cast would shrink every window until the review's real payload (the
-    /// chapters) stopped fitting. The budget is the hazard: over-packing a window overflows num_ctx, Ollama
-    /// silently truncates past it, and the resulting empty window has twice been counted as reviewed in this
-    /// subsystem.</para>
-    ///
-    /// <para>MEASURED, AND THE MEASUREMENT MOVED IT (be-c02). The plan proposed 40 as a starting bound and
-    /// asked for it to be verified on a large-cast fixture. It was: the SHIPPED per-window budget is 8192
-    /// tokens (Ollama_BookReview NumCtx 16384, minus NumPredict 6144, the 1536-token prompt reserve and the
-    /// 512-token safety margin), and 40 long Hebrew entries with aliases render at <b>1562 tokens on the dense
-    /// 2-chars-per-token estimate Hebrew books use - 19% of EVERY window</b>. Nineteen percent of every window
-    /// spent on the cast, repeated across every window of the book, buys minor characters at the price of the
-    /// chapters the review is actually reading. At <b>24</b> the same worst-case fixture costs about 940 tokens
-    /// (~11%), and a typical register (shorter names, one alias) about 550 (~7%). 24 comfortably covers any
-    /// book's principal cast, and <see cref="RolePriority"/> means what a larger cast loses is its MINOR
-    /// characters, not an arbitrary tail. Pinned by a test so a future widening is a deliberate act with a
-    /// visible cost.</para>
+    /// The maximum number of characters the WHOLE-BOOK REVIEW block renders. The block is repeated in EVERY
+    /// window and charged to every window's token budget, so an unbounded cast shrinks every window until the
+    /// chapters stop fitting, and an over-packed window overflows num_ctx and is silently truncated. 24 keeps a
+    /// worst-case long Hebrew cast near a tenth of a shipped window and covers a principal cast;
+    /// <see cref="RolePriority"/> makes a larger cast lose its MINOR characters. Pinned by a test
+    /// (BookContextAssemblerTests): re-measure the window share before raising it.
     /// </summary>
     private const int MaxBookReviewCharacters = 24;
 
@@ -583,32 +506,15 @@ public partial class PromptFactory
     private const int MaxBookReviewAliasesPerCharacter = 3;
 
     /// <summary>
-    /// Renders the character register for the WHOLE-BOOK REVIEW (automatic-coverage plan, d1 §3/§4). This is a
-    /// SEPARATE surface from <see cref="FormatCharacters"/> and must stay separate: that method's output is a
-    /// standing measurement subject for the chunked-agreement work, so it is byte-identical by construction
-    /// here - the review never calls it, and this method has no caller on the analysis-context path.
-    ///
-    /// <para>Differences from <see cref="FormatCharacters"/>, each deliberate:</para>
-    /// <list type="bullet">
-    /// <item>DROPS <c>Description</c>. The review needs IDENTITY (who exists, what to call them, how to
-    /// recognise an alias), not the biographical blurb, and Description is typically the longest field - so
-    /// dropping it is the cheapest lever against the per-window token cost before resorting to dropping
-    /// characters outright.</item>
-    /// <item>CAPS at <see cref="MaxBookReviewCharacters"/>, ordered by <see cref="RolePriority"/>
-    /// (protagonist, antagonist, supporting, then minor/unlabelled), ties broken by the register's existing
-    /// order because <c>OrderBy</c> is a stable sort. A book whose roles are all null or non-English renders
-    /// in register order, which is what it did before any ordering existed.</item>
-    /// <item>CAPS the per-entry alias list at <see cref="MaxBookReviewAliasesPerCharacter"/>, the register's
-    /// OTHER unbounded axis.</item>
-    /// <item>Renders no provenance flags - same as <see cref="FormatCharacters"/>, which has never rendered
-    /// them either. Provenance decides what the register HOLDS, not what a model is told.</item>
-    /// </list>
-    ///
-    /// <para>The caller passes a register that is ALREADY suppression-filtered
-    /// (<c>CharacterRegisterMerge.ForAnalysis</c>), so this does not re-check <c>IsCharacter</c>. It is wrapped
-    /// in the distinct <c>[BOOK_CHARACTERS]</c> marker (not <c>[CHARACTER_REGISTER]</c>) by
-    /// <c>BookContextAssembler.FormatCharacterRegisterBlock</c>, so the two surfaces can never be confused by
-    /// tag alone in a captured prompt.</para>
+    /// Renders the character register for the WHOLE-BOOK REVIEW. Keep it SEPARATE from
+    /// <see cref="FormatCharacters"/>: that output is a standing measurement subject for the chunked-agreement
+    /// work and must not move when this one does. Unlike it, this drops <c>Description</c> (the review needs
+    /// identity, and Description is typically the longest field), caps the cast at
+    /// <see cref="MaxBookReviewCharacters"/> ordered by <see cref="RolePriority"/> (a stable sort, so ties keep
+    /// register order), and caps aliases at <see cref="MaxBookReviewAliasesPerCharacter"/>. The caller passes a
+    /// register already suppression-filtered (<c>CharacterRegisterMerge.ForAnalysis</c>);
+    /// <c>BookContextAssembler.FormatCharacterRegisterBlock</c> wraps it in <c>[BOOK_CHARACTERS]</c>, a marker
+    /// distinct from <c>[CHARACTER_REGISTER]</c>.
     /// </summary>
     internal static string FormatCharactersForBookReview(CharacterRegister reg)
     {

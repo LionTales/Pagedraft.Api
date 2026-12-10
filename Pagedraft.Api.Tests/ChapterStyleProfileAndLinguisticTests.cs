@@ -21,11 +21,10 @@ namespace Pagedraft.Api.Tests;
 
 /// <summary>
 /// Tests for ChapterStyleProfile caching behaviour, LinguisticAnalysisResult JSON round-trip,
-/// and book-wide comparison wiring added in plan a6.
+/// and book-wide comparison wiring.
 /// </summary>
 public class ChapterStyleProfileAndLinguisticTests
 {
-    // ─── JSON opts that mirror what AnalysisContextService / UnifiedAnalysisService use ────────
 
     /// <summary>
     /// Options used by TryExtractAndReserialize / ComputeChapterLinguisticMetricsAsync for
@@ -50,10 +49,10 @@ public class ChapterStyleProfileAndLinguisticTests
     // tests: FeatureModels is unset, so it falls back to AiOptions.DefaultModel's initializer. Profiles
     // seeded with THIS model are model-fresh (so cache-hit/fresh tests still exercise the timestamp path);
     // profiles seeded with null/other are model-stale (cross-model self-heal). Kept in sync with
-    // AiOptions.DefaultModel so the DEF-1 freshness gate is exercised deterministically.
+    // AiOptions.DefaultModel so the freshness gate is exercised deterministically.
     private const string ActiveModel = "qwen2.5:14b";
 
-    // ─── 1. Cache HIT: seeded row returned, LLM never called ─────────────────────────────────
+    // 1. Cache HIT: seeded row returned, LLM never called.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_CacheHit_ReturnsSeedRowWithoutLlmCall()
@@ -81,8 +80,8 @@ public class ChapterStyleProfileAndLinguisticTests
             ChapterId = chapterId,
             Language = language,
             MetricsJson = "{\"syntaxMetrics\":{\"sentenceCount\":5}}",
-            // Model-fresh so this test isolates the timestamp cache-hit path (DEF-1 freshness now also
-            // gates on model; a null here would self-heal and call the LLM).
+            // Model-fresh so this test isolates the timestamp cache-hit path (freshness also gates on
+            // model; a null here would self-heal and call the LLM).
             BuiltWithModel = ActiveModel
         };
         db.ChapterStyleProfiles.Add(seeded);
@@ -108,7 +107,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(1, count);
     }
 
-    // ─── 1. Cache MISS → build: profile persisted, LLM called once ───────────────────────────
+    // 1. Cache MISS → build: profile persisted, LLM called once.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_CacheMiss_BuildsAndPersistsProfile()
@@ -165,20 +164,17 @@ public class ChapterStyleProfileAndLinguisticTests
             "IAiRouter should be called once on a cache miss");
     }
 
-    // ─── 1b. Cache MISS → build with Hebrew prose-wrapped JSON: baseline still builds ─────────
-    // Regression for the divergent-extractor bug: ComputeChapterLinguisticMetricsAsync used to
-    // parse with a local first-'{'-to-last-'}' helper, while the user-facing LinguisticAnalysis
-    // path uses UnifiedAnalysisService.ExtractJson (bidi stripping + balanced-brace matching +
-    // Hebrew-prose-brace rejection). An LLM reply with Hebrew prose containing braces BEFORE the
-    // real JSON would parse on the main path but fail the baseline build, so the profile was never
-    // built and scene deviations lacked [CHAPTER_STYLE_BASELINE]. With the shared extractor the
-    // leading {Hebrew prose} braces are skipped and the real object is extracted, so the build
-    // succeeds. The old helper would have spliced first-'{'..last-'}' into invalid JSON → null.
+    // 1b. Cache MISS → build with Hebrew prose-wrapped JSON: baseline still builds.
+    // ComputeChapterLinguisticMetricsAsync must parse with the same UnifiedAnalysisService.ExtractJson
+    // as the user-facing LinguisticAnalysis path (bidi stripping + balanced-brace matching +
+    // Hebrew-prose-brace rejection). A reply with Hebrew prose containing braces BEFORE the real JSON
+    // then has the leading braces skipped and the real object extracted; a first-'{'-to-last-'}' splice
+    // yields invalid JSON, so no profile is built and scene deviations lack [CHAPTER_STYLE_BASELINE].
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_HebrewProseWrappedJson_StillBuildsProfile()
     {
-        // Hebrew preamble containing its OWN braces, then the real metrics object. The old
+        // Hebrew preamble containing its OWN braces, then the real metrics object. A
         // first-'{'-to-last-'}' parser would extract "{הערה...}\n\n{...real...}" → JsonException.
         const string llmResponse = """
             לפניכם ניתוח לשוני של הפרק {הערה ראשונית: הטקסט תקין}.
@@ -230,9 +226,9 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(1, count);
     }
 
-    // ─── 1c. JSON-mode reply with an array INSIDE a string: baseline still builds (be-c08) ─────
+    // 1c. JSON-mode reply with an array INSIDE a string: baseline still builds.
     // The baseline build sends JsonMode like the user-facing LinguisticAnalysis run, so it shares that path's
-    // exposure to `"deviations":"[...]"` (measured on LineEdit, 2 of 6 cloud replies, 2026-09-10). Without the
+    // exposure to `"deviations":"[...]"` (measured on LineEdit, 2 of 6 cloud replies). Without the
     // shared StringifiedArrayFields repair the typed deserialize throws and the profile is never built.
 
     [Fact]
@@ -274,7 +270,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(0.95, parsed!.GrammaticalityScore, precision: 5);
     }
 
-    // ─── 2. Graceful degradation: missing chapter → null, no throw, no row ──────────────────
+    // 2. Graceful degradation: missing chapter → null, no throw, no row.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_MissingChapter_ReturnsNullWithoutThrowing()
@@ -300,7 +296,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(0, count);
     }
 
-    // ─── 2. Graceful degradation: LLM returns empty → null, no throw, no row ────────────────
+    // 2. Graceful degradation: LLM returns empty → null, no throw, no row.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_LlmReturnsEmpty_ReturnsNullWithoutThrowing()
@@ -331,7 +327,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(0, count);
     }
 
-    // ─── 2. Graceful degradation: LLM throws → null, no throw, no row ────────────────────────
+    // 2. Graceful degradation: LLM throws → null, no throw, no row.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_LlmThrows_ReturnsNullWithoutThrowing()
@@ -362,7 +358,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(0, count);
     }
 
-    // ─── 3. JSON round-trip: serialize → deserialize preserves all new fields ─────────────────
+    // 3. JSON round-trip: serialize → deserialize preserves all fields.
 
     [Fact]
     public void LinguisticAnalysisResult_JsonRoundTrip_DeviationsAndConsistencyIssuesSurvive()
@@ -413,7 +409,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal("last line", roundTripped.ConsistencyIssues[2].Span);
     }
 
-    // ─── 3. JSON round-trip from hand-written camelCase string (simulates model output) ───────
+    // 3. JSON round-trip from hand-written camelCase string (simulates model output).
 
     [Fact]
     public void LinguisticAnalysisResult_DeserializesFromCamelCaseModelOutput()
@@ -466,7 +462,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal("Tense inconsistency detected.", result.ConsistencyIssues[0].Description);
     }
 
-    // ─── 3. JSON key contract: serialised JSON contains the expected camelCase property names ─
+    // 3. JSON key contract: serialised JSON contains the expected camelCase property names.
 
     [Fact]
     public void LinguisticAnalysisResult_SerializesToExpectedJsonKeys()
@@ -495,7 +491,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Contains("\"description\"", json);
     }
 
-    // ─── 4. BuildContextAsync wiring - LinguisticAnalysis scope with StyleProfile present ─────
+    // 4. BuildContextAsync wiring - LinguisticAnalysis scope with StyleProfile present.
 
     [Fact]
     public async Task BuildContextAsync_LinguisticAnalysis_WithStyleProfile_PopulatesStyleProfile_AndBookStyleAveragesIsNull()
@@ -556,13 +552,12 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal("neutral", context.StyleProfile!.DominantTone);
         Assert.Equal("third-limited", context.StyleProfile.Pov);
 
-        // BookStyleAverages is intentionally null for this PR: it previously duplicated the
-        // qualitative StyleProfile under a mislabeled marker. Real numeric book-average metrics
-        // and a book-comparison output are deferred to Plan 5.
+        // BookStyleAverages is intentionally null: it would duplicate the qualitative StyleProfile
+        // under a mislabeled marker.
         Assert.Null(context.BookStyleAverages);
     }
 
-    // ─── 4. BuildContextAsync wiring - LinguisticAnalysis scope, no StyleProfile → null ──────
+    // 4. BuildContextAsync wiring - LinguisticAnalysis scope, no StyleProfile → null.
 
     [Fact]
     public async Task BuildContextAsync_LinguisticAnalysis_WithoutStyleProfile_BookStyleAveragesIsNull()
@@ -613,7 +608,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(AnalysisScope.Chapter, context.Scope);
     }
 
-    // ─── 4. BuildContextAsync wiring - non-LinguisticAnalysis → baseline stays null ──────────
+    // 4. BuildContextAsync wiring - non-LinguisticAnalysis → baseline stays null.
 
     [Fact]
     public async Task BuildContextAsync_NonLinguisticScope_ChapterStyleBaselineIsNull()
@@ -648,9 +643,9 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Null(context.BookStyleAverages);
     }
 
-    // ─── 5. Context envelope wiring - LinguisticAnalysis pulls preceding/following neighbours ──
-    // Regression test: chapter-scope LinguisticAnalysis no longer pulls the adjacent-chapter context
-    // envelope. At Chapter scope the chapter is self-contained, so injecting neighbouring-chapter text
+    // 5. Context envelope wiring - LinguisticAnalysis pulls preceding/following neighbours.
+    // Chapter-scope LinguisticAnalysis does NOT pull the adjacent-chapter context envelope. At Chapter
+    // scope the chapter is self-contained, so injecting neighbouring-chapter text
     // would surface cross-chapter consistency issues that are not navigable in this unit. The envelope
     // is reserved for Scene scope (within-chapter boundary detection).
 
@@ -698,7 +693,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Null(context.FollowingContext);
     }
 
-    // ─── 5. Context envelope wiring - Scene-scope LinguisticAnalysis DOES pull the envelope ─────
+    // 5. Context envelope wiring - Scene-scope LinguisticAnalysis DOES pull the envelope.
     // Companion positive test for BuildContextAsync_ChapterScopeLinguistic_DoesNotPullAdjacentChapterEnvelope.
     // At Scene scope the adjacent-scene envelope IS pulled so the prompt can detect cross-paragraph
     // register/tense/POV breaks at scene boundaries within a chapter. A future refactor that
@@ -782,7 +777,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Contains(nextSceneMarker, context.FollowingContext, StringComparison.Ordinal);
     }
 
-    // ─── 5. Context envelope wiring - non-envelope analysis type leaves neighbours null ────────
+    // 5. Context envelope wiring - non-envelope analysis type leaves neighbours null.
 
     [Fact]
     public async Task BuildContextAsync_LiteraryAnalysis_LeavesContextEnvelopeNull()
@@ -815,7 +810,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Null(context.FollowingContext);
     }
 
-    // ─── 6. Cache STALE → rebuild: existing row refreshed, LLM called once ──────────────────────
+    // 6. Cache STALE → rebuild: existing row refreshed, LLM called once.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_StaleProfile_RebuildsAndUpdatesRow()
@@ -890,7 +885,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(1, count);
     }
 
-    // ─── 6. Cache FRESH: profile newer than chapter, LLM never called ────────────────────────
+    // 6. Cache FRESH: profile newer than chapter, LLM never called.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_FreshProfile_ReturnsCachedRowWithoutLlmCall()
@@ -953,7 +948,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(1, count);
     }
 
-    // ─── 6a. Stale profile + failed rebuild: return null, never the outdated cached row ────────────
+    // 6a. Stale profile + failed rebuild: return null, never the outdated cached row.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_StaleProfile_RebuildFails_ReturnsNullNotStaleRow()
@@ -1005,7 +1000,7 @@ public class ChapterStyleProfileAndLinguisticTests
             "A stale profile must trigger a rebuild attempt");
     }
 
-    // ─── 6b. Empty chapter content: do NOT return a stale baseline from the previous full chapter ──
+    // 6b. Empty chapter content: do NOT return a stale baseline from the previous full chapter.
 
     [Fact]
     public async Task LoadOrBuildChapterStyleProfileAsync_EmptyChapterContent_StaleProfile_ReturnsNullWithoutLlm()
@@ -1106,10 +1101,10 @@ public class ChapterStyleProfileAndLinguisticTests
             Times.Never);
     }
 
-    // ─── 7. Model-config regression: Chapter FK = Cascade, Book FK = Restrict (P0 fix guard) ──────
+    // 7. Model-config guard: Chapter FK = Cascade, Book FK = Restrict.
     // The InMemory provider does NOT enforce cascade/restrict at runtime, so a delete-based test
     // would pass regardless of the FK config. Instead assert the configured DeleteBehavior on the
-    // model directly. This is the reliable guard for the P0 fix: deleting a chapter must cascade to
+    // model directly. Deleting a chapter must cascade to
     // its cached ChapterStyleProfile, while the Book FK stays Restrict to avoid SQL Server's
     // "multiple cascade paths" error (BooksController.Delete removes profiles explicitly).
 
@@ -1131,7 +1126,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(DeleteBehavior.Restrict, bookFk.DeleteBehavior);
     }
 
-    // ─── 7. Book-delete cleanup: profiles for the book are removed before the book is deleted ─────
+    // 7. Book-delete cleanup: profiles for the book are removed before the book is deleted.
     // Mirrors BooksController.Delete's explicit RemoveRange of ChapterStyleProfiles (required because
     // the Book FK is Restrict). InMemory is fine here because the cleanup is explicit C#, not a DB
     // cascade. Replicates the controller's RemoveRange to avoid wiring BookIntelligenceService.
@@ -1192,7 +1187,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Single(db.ChapterStyleProfiles.Where(p => p.BookId == otherBookId));
     }
 
-    // ─── 8. Chapter-scope LinguisticAnalysis with NO per-chapter profiles → no baseline, no LLM ─────
+    // 8. Chapter-scope LinguisticAnalysis with NO per-chapter profiles → no baseline, no LLM.
     // At Chapter scope the [CHAPTER_STYLE_BASELINE] reference is the BOOK AVERAGE (mean of the per-chapter
     // ChapterStyleProfile rows), never the chapter compared against itself. When no profiles exist yet the
     // book average degrades to null (the section is omitted → deviations []) and, crucially, the book-average
@@ -1240,7 +1235,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(0, await db.ChapterStyleProfiles.CountAsync());
     }
 
-    // ─── 8. Bug 1 + Bug 2: scene-scope LinguisticAnalysis builds the baseline using the REQUEST ────
+    // 8. Scene-scope LinguisticAnalysis builds the baseline using the REQUEST
     // language (override / normalized code), not the raw book language, so the cache key, build prompt
     // and [CHAPTER_STYLE_BASELINE] agree with the analysis language.
 
@@ -1307,7 +1302,7 @@ public class ChapterStyleProfileAndLinguisticTests
         // Baseline built for scene scope.
         Assert.NotNull(context.ChapterStyleBaseline);
 
-        // Bug 1: the baseline is keyed/built with the REQUEST language ("en"), not the book's "he".
+        // The baseline is keyed/built with the REQUEST language ("en"), not the book's "he".
         Assert.Equal("en", context.ChapterStyleBaseline!.Language);
         var persisted = await db.ChapterStyleProfiles.SingleAsync();
         Assert.Equal("en", persisted.Language);
@@ -1318,7 +1313,7 @@ public class ChapterStyleProfileAndLinguisticTests
             "Scene-scope LinguisticAnalysis builds the chapter baseline once");
     }
 
-    // ─── 8. Bug 3: a failed stale-refresh save must not leave a tracked Modified entity ────────────
+    // 8. A failed stale-refresh save must not leave a tracked Modified entity.
     // If the refresh SaveChanges throws, the profile must be detached so a later SaveChanges on the
     // same scoped DbContext (e.g. from UnifiedAnalysisService) is not poisoned by the pending change.
 
@@ -1414,7 +1409,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Null(ex);
     }
 
-    // ─── 9. BuildBookStyleAverageProfileAsync: mean math over multiple chapter profiles ───────────
+    // 9. BuildBookStyleAverageProfileAsync: mean math over multiple chapter profiles.
     // The book-average baseline is the per-metric MEAN of the numeric syntax + morphology fields across
     // every chapter that ALREADY has a profile. Text fields (formality, summary, deviations) are ignored.
 
@@ -1466,7 +1461,7 @@ public class ChapterStyleProfileAndLinguisticTests
                 ChapterId = chapterIds[i],
                 Language = language,
                 MetricsJson = JsonSerializer.Serialize(payload),
-                // Model-fresh so aggregating these fresh profiles needs no rebuild (DEF-1).
+                // Model-fresh so aggregating these fresh profiles needs no rebuild.
                 BuiltWithModel = ActiveModel
             });
         }
@@ -1505,12 +1500,12 @@ public class ChapterStyleProfileAndLinguisticTests
             "Aggregating fresh existing profiles must not call the LLM");
     }
 
-    // ─── 9. BuildBookStyleAverageProfileAsync: a profile with null metric sub-objects is SKIPPED ───
+    // 9. BuildBookStyleAverageProfileAsync: a profile with null metric sub-objects is SKIPPED.
     // A fresh same-model profile whose JSON carried an explicit "syntaxMetrics": null deserializes with
     // that sub-object NULL (overriding LinguisticAnalysisResult's non-null default). The Average(...)
-    // lambdas dereference SyntaxMetrics/MorphologyMetrics, so before the fix one such profile NRE'd and
-    // the outer catch degraded the ENTIRE book average to null. The fix excludes only the bad profile
-    // and aggregates the rest, so two good profiles still yield a non-null average.
+    // lambdas dereference SyntaxMetrics/MorphologyMetrics, so an unskipped profile NREs and the outer
+    // catch degrades the ENTIRE book average to null. Only the bad profile is excluded and the rest
+    // aggregate, so two good profiles still yield a non-null average.
 
     [Fact]
     public async Task BuildBookStyleAverageProfileAsync_ProfileWithNullSyntaxMetrics_SkippedNotWholeAverageNulled()
@@ -1546,7 +1541,7 @@ public class ChapterStyleProfileAndLinguisticTests
             consistencyIssues = Array.Empty<object>()
         };
         // BAD profile 2: explicit null syntaxMetrics, valid morphologyMetrics. Deserializes with
-        // SyntaxMetrics == null, which would NRE the Average(...) lambda before the skip fix.
+        // SyntaxMetrics == null, which would NRE the Average(...) lambda without the skip.
         const string badProfileJson = """
             {
               "syntaxMetrics": null,
@@ -1619,7 +1614,7 @@ public class ChapterStyleProfileAndLinguisticTests
             "Skipping a null-metrics profile must not trigger a rebuild");
     }
 
-    // ─── 9. BuildBookStyleAverageProfileAsync: fewer than 2 profiles → null (degradation) ─────────
+    // 9. BuildBookStyleAverageProfileAsync: fewer than 2 profiles → null (degradation).
 
     [Fact]
     public async Task BuildBookStyleAverageProfileAsync_FewerThanTwoProfiles_ReturnsNull()
@@ -1659,7 +1654,7 @@ public class ChapterStyleProfileAndLinguisticTests
             "Fewer than two profiles must short-circuit without force-building missing chapters");
     }
 
-    // ─── 9. BuildBookStyleAverageProfileAsync: never force-builds unprofiled chapters ──────────────
+    // 9. BuildBookStyleAverageProfileAsync: never force-builds unprofiled chapters.
     // The "existing-profile-only, no force-build" subtlety: a book with many unprofiled chapters and only
     // two profiled chapters must aggregate ONLY the two, never firing an LLM build for the rest.
 
@@ -1728,19 +1723,17 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(2, await db.ChapterStyleProfiles.CountAsync());
     }
 
-    // ─── DEF-1 REGRESSION: book-average aggregation is READ-ONLY (no inline rebuild storm) ─────────
-    // The severe perf regression: a single Chapter-scope analysis used to re-run the read-or-build method
-    // for EVERY profiled chapter, and after the model column was added every legacy (null-model) row was
-    // judged stale → rebuilt inline → N sequential gemma4:12b calls on one analysis. The fix makes the
-    // aggregation a pure DB read that EXCLUDES (never rebuilds) stale/cross-model profiles. These tests
-    // assert ZERO router calls.
+    // Book-average aggregation is READ-ONLY (no inline rebuild storm).
+    // The aggregation is a pure DB read that EXCLUDES (never rebuilds) stale/cross-model profiles. Running
+    // the read-or-build method per profiled chapter instead turns one Chapter-scope analysis into N
+    // sequential model calls, since every legacy (null-model) row is stale. These tests assert ZERO router calls.
 
     [Fact]
     public async Task BuildBookStyleAverageProfileAsync_AllLegacyNullModelProfiles_ZeroLlmCalls_ReturnsNull()
     {
         // Three profiled chapters whose BuiltWithModel is null (legacy rows after the migration). Every one
         // is model-stale relative to the active model, so the read-only aggregation EXCLUDES all three and
-        // returns null - WITHOUT making a single rebuild/LLM call. This is the proof the storm is gone.
+        // returns null - WITHOUT making a single rebuild/LLM call.
         using var provider = BuildServiceProvider(out var routerMock);
         var db = provider.GetRequiredService<AppDbContext>();
 
@@ -1787,7 +1780,7 @@ public class ChapterStyleProfileAndLinguisticTests
         // Every legacy profile is excluded as model-stale → fewer than 2 usable → null.
         Assert.Null(avg);
 
-        // THE REGRESSION GUARD: not a single rebuild/LLM call was made.
+        // THE GUARD: not a single rebuild/LLM call was made.
         routerMock.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()),
             Times.Never,
@@ -1931,7 +1924,7 @@ public class ChapterStyleProfileAndLinguisticTests
             "Stale/cross-model profiles are excluded from the mean, never rebuilt");
     }
 
-    // ─── 9. Scope selection: Scene → chapter profile, Chapter → book average ──────────────────────
+    // 9. Scope selection: Scene → chapter profile, Chapter → book average.
 
     [Fact]
     public async Task BuildContextAsync_ChapterScope_UsesBookAverageBaseline_WhenProfilesExist()
@@ -2055,18 +2048,12 @@ public class ChapterStyleProfileAndLinguisticTests
         });
 
         // Two sibling chapters, each WITH a FRESH, same-model profile of a very different
-        // averageSentenceLength (40). For this to be a REAL regression guard the sibling profiles must be
-        // eligible to enter a book average, which requires BOTH halves of the freshness gate to pass:
-        //   • the profile must link to an ACTUAL chapter row (ChapterId = the sibling's real Id), because
-        //     BuildBookStyleAverageProfileAsync excludes any profile whose ChapterId has no matching
-        //     chapter ("chapter gone -> cannot judge freshness -> exclude"); an orphaned Guid.NewGuid()
-        //     here is silently dropped, AND
-        //   • the profile must carry BuiltWithModel = ActiveModel (a null/mismatched model is treated as
-        //     stale and excluded too).
-        // A profile that fails either check is excluded REGARDLESS of scope, which would make the value-40
-        // "trap" inert and this guard a no-op. We also seed TWO of them because the book average needs at
-        // least two fresh same-model profiles to be non-null. With both in place, a wrong-scope (book
-        // average) implementation would surface the book mean (40), failing the 14.0 assertion below.
+        // averageSentenceLength (40), so a wrong-scope (book average) implementation surfaces 40 and fails the
+        // 14.0 assertion below. Each must pass BOTH halves of the freshness gate, or it is excluded regardless
+        // of scope and the trap is inert: it links to an ACTUAL chapter row (BuildBookStyleAverageProfileAsync
+        // drops a profile whose ChapterId has no chapter, so an orphaned Guid.NewGuid() is silently dropped)
+        // and carries BuiltWithModel = ActiveModel (a null/mismatched model is stale). TWO of them, because
+        // the book average needs at least two fresh same-model profiles to be non-null.
         var siblingOrder = 1;
         foreach (var siblingTitle in new[] { "Sibling A", "Sibling B" })
         {
@@ -2127,7 +2114,7 @@ public class ChapterStyleProfileAndLinguisticTests
         Assert.Equal(14.0, metrics!.SyntaxMetrics.AverageSentenceLength, precision: 5);
     }
 
-    // ─── DEF-1: cross-model cache safety ──────────────────────────────────────────────────────────
+    // Cross-model cache safety.
     // A cached profile built under a DIFFERENT model than the active LinguisticAnalysis model must be
     // treated as STALE and rebuilt (never served as a cross-model baseline). Under the empty AiOptions in
     // this helper the active (config-resolved) model is AiOptions.DefaultModel = "qwen2.5:14b" (= the
@@ -2177,7 +2164,7 @@ public class ChapterStyleProfileAndLinguisticTests
         await db.SaveChangesAsync();
 
         // Make the profile TIMESTAMP-fresh (newer than the chapter) so ONLY the model mismatch can make it
-        // stale - this isolates the DEF-1 model gate from the timestamp gate.
+        // stale - this isolates the model gate from the timestamp gate.
         var chapterEntry = db.Entry(db.Chapters.Local.Single(c => c.Id == chapterId));
         chapterEntry.Entity.UpdatedAt = DateTimeOffset.UtcNow.AddHours(-2);
         chapterEntry.State = EntityState.Unchanged;
@@ -2367,7 +2354,7 @@ public class ChapterStyleProfileAndLinguisticTests
                 : base.SaveChangesAsync(cancellationToken);
     }
 
-    // ─── Helper: build a DI ServiceProvider matching TextNormalizationAndContextTests convention ─
+    // Helper: build a DI ServiceProvider matching TextNormalizationAndContextTests convention.
 
     private static ServiceProvider BuildServiceProvider(
         out Mock<IAiRouter> routerMock,
@@ -2406,7 +2393,7 @@ public class ChapterStyleProfileAndLinguisticTests
 
         services.AddSingleton(routerMock.Object);
         services.Configure<AiOptions>(_ => { });
-        // AnalysisContextService now depends on the whole-book context assembler + summary service (wb1-c03).
+        // AnalysisContextService depends on the whole-book context assembler + summary service.
         // Register the small graph they need so the existing tests resolving IAnalysisContextService keep
         // working; these are never exercised by the ChapterStyleProfile tests but must be constructible.
         services.AddScoped<ChapterBriefService>();

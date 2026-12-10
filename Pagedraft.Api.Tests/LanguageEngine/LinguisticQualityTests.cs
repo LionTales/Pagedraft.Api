@@ -24,40 +24,16 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// Runs the REAL linguistic-analysis consistency path over each gold case in linguistic-gold.json
-/// and reports false-positive count (clean cases), planted-issue recall, and consistency-type
-/// accuracy. The sibling of ProofreadQualityTests — same skip-by-default gating, same DI wiring,
-/// same env-var bake-off model list, same ITestOutputHelper results table — applied to the
-/// LinguisticAnalysis `consistencyIssues` output (register / tense / pov shifts) instead of proofread
-/// corrections.
-///
-/// PATH CHOICE — PromptFactory + IAiRouter (NOT UnifiedAnalysisService):
-/// UnifiedAnalysisService.RunWithInputAsync cannot be cleanly constructed in a unit test — it needs an
-/// AppDbContext, AnalysisProgressTracker and IAnalysisContextService and resolves input from a persisted
-/// target. So this test drives the same underlying machinery directly, exactly mirroring
-/// UnifiedAnalysisService.RunWithInputAsync (see that method ~:477):
-///   1. instruction = PromptFactory.GetAnalysisPrompt(AnalysisType.LinguisticAnalysis, language[, context])
-///      — the STRUCTURED JSON prompt (LinguisticEn / LinguisticHe) that actually asks the model to emit
-///      `consistencyIssues`. The preceding/following gold context, when present, is injected through the
-///      context overload exactly as production does (PromptFactory builds [PRECEDING_CONTEXT] /
-///      [FOLLOWING_CONTEXT] sections).
-///   2. Call IAiRouter.CompleteAsync with AiRequest { TaskType = AiTaskType.LinguisticAnalysis,
-///      Instruction = instruction, JsonMode = true } — byte-for-byte the request
-///      UnifiedAnalysisService.RunWithInputAsync builds for LinguisticAnalysis.
-///   3. Parse the model JSON into LinguisticAnalysisResult and read its ConsistencyIssues.
-///
-/// PREMISE NOTE (deviation from the literal todo text): the todo suggested calling the router with NO
-/// Instruction. That is WRONG for LinguisticAnalysis: GetPrompt(AiTaskType.LinguisticAnalysis) returns a
-/// free-text "respond with headings/numbered lists" instruction that never produces `consistencyIssues`.
-/// The structured JSON output is reachable ONLY via GetAnalysisPrompt(AnalysisType.LinguisticAnalysis),
-/// which is what production sends. We therefore pass that instruction (matching
-/// UnifiedAnalysisService.RunWithInputAsync) so the eval scores the SAME output the user sees.
-///
-/// GATING — this test needs a live local model (Ollama) OR a configured cloud key. It is
-/// SKIP-BY-DEFAULT: it probes the Ollama endpoint first and, if every candidate is Ollama and the
-/// endpoint is unreachable, writes a message and returns (passes, does not fail). For a cloud
-/// (OpenRouter) provider it gates on the API key instead. This mirrors ProofreadQualityTests so CI
-/// stays green when no model is reachable.
+/// Runs the REAL linguistic-analysis consistency path over each gold case in linguistic-gold.json and
+/// reports clean false positives, planted-issue recall and consistency-type accuracy on the
+/// `consistencyIssues` output (register / tense / pov shifts). The sibling of ProofreadQualityTests.
+/// Drives what UnifiedAnalysisService.RunWithInputAsync sends, without its DB-coupled service:
+/// PromptFactory.GetAnalysisPrompt(AnalysisType.LinguisticAnalysis, language[, context]) (the gold's
+/// preceding/following context through the context overload), a LinguisticAnalysis AiRequest with
+/// JsonMode = true through IAiRouter, then LinguisticAnalysisResult.ConsistencyIssues.
+/// Always pass that instruction: with none, the router falls back to GetPrompt(AiTaskType.LinguisticAnalysis),
+/// a free-text headings prompt that never produces `consistencyIssues`.
+/// Needs a live Ollama, or for OpenRouter an API key; without one it logs and returns, so CI stays green.
 /// </summary>
 public class LinguisticQualityTests
 {
@@ -89,8 +65,8 @@ public class LinguisticQualityTests
     private const string BakeoffPerCaseEnvVar = "LINGUISTIC_BAKEOFF_PER_CASE";
 
     // Default bake-off shortlist: models actually pulled on the RTX 4070 laptop (~8 GB VRAM).
-    // qwen3.5:9b is the production default; DictaLM is the Hebrew-specialist local model (tag :latest is
-    // the locally pulled tag). 24B+ models are intentionally EXCLUDED because they won't fit in 8 GB VRAM.
+    // DictaLM is the Hebrew-specialist local model (tag :latest is the locally pulled tag). 24B+ models
+    // are intentionally EXCLUDED because they won't fit in 8 GB VRAM.
     private static readonly string[] DefaultBakeoffModels =
     {
         "qwen3.5:9b",
@@ -109,25 +85,15 @@ public class LinguisticQualityTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    // ─── Composite scoring formula (documented once, used everywhere) ──────────────────────────────
-    //
-    // Per model, over the gold set:
-    //   cleanFalsePositives = total consistencyIssues returned across all expectClean cases.
-    //                         (We also flag any case that exceeds its own maxConsistencyIssues.)
-    //   plantedRecall       = (planted cases where >= 1 consistencyIssue was returned) / (planted cases).
-    //   typeAccuracy        = (planted cases where some returned issue's `type` is in the case's
-    //                          expectedConsistencyTypes) / (planted cases).
-    //
-    // Composite (higher is better, range roughly [-inf, 1] but in practice [0, 1] since FP penalty is
-    // capped by clamping the final value at 0):
-    //   composite = 0.45 * plantedRecall
-    //             + 0.45 * typeAccuracy
-    //             - 0.10 * cleanFalsePositiveRate
-    // where cleanFalsePositiveRate = cleanFalsePositives / max(1, cleanCases), clamped to [0, 1].
-    // Recall and type-accuracy are weighted equally and dominate; clean false positives apply a small
-    // penalty so a model that flags everything cannot win on recall alone. The final value is clamped
-    // to >= 0 so a noisy model reads as 0, not a confusing negative. This is deterministic and
-    // sortable; it is INFORMATIONAL only — the test never fails on model quality.
+    // Composite scoring, per model over the gold set:
+    //   cleanFalsePositives = consistencyIssues returned across all expectClean cases (a case over its own
+    //                         maxConsistencyIssues is also flagged).
+    //   plantedRecall       = planted cases with >= 1 consistencyIssue / planted cases.
+    //   typeAccuracy        = planted cases where some returned `type` is in expectedConsistencyTypes / planted.
+    //   composite = 0.45*plantedRecall + 0.45*typeAccuracy - 0.10*cleanFalsePositiveRate, clamped to >= 0,
+    //   where cleanFalsePositiveRate = cleanFalsePositives / max(1, cleanCases), clamped to [0, 1].
+    // The FP penalty stops a model that flags everything from winning on recall alone. INFORMATIONAL only:
+    // the test never fails on model quality.
     private const double RecallWeight = 0.45;
     private const double TypeWeight = 0.45;
     private const double FpPenaltyWeight = 0.10;
@@ -173,8 +139,7 @@ public class LinguisticQualityTests
         _output.WriteLine($"Errored/timed-out:     {score.Errors}");
         _output.WriteLine($"Composite:             {score.Composite.ToString("F3", CultureInfo.InvariantCulture)}");
 
-        // ─── Post-anchoring survival (additive; planted cases only) ────────────────────────────────────
-        // Measures the SECOND leak the detection metrics above cannot see: a detected consistencyIssue
+        // Post-anchoring survival (planted cases only). Measures the SECOND leak the detection metrics above cannot see: a detected consistencyIssue
         // whose span is mis-quoted fails verbatim anchoring and never becomes a user-visible card. recall
         // can read 100% while cards are dropped. exactAnchorSurvival isolates the prompt's verbatim-quoting
         // quality; serviceAnchorSurvival reflects what production anchoring (SuggestionDiffService) emits.
@@ -214,11 +179,8 @@ public class LinguisticQualityTests
     /// per-model comparison table. Models come from the <c>LINGUISTIC_BAKEOFF_MODELS</c> env var
     /// (comma-separated) or a sensible default shortlist when unset. The provider comes from
     /// <c>LINGUISTIC_BAKEOFF_PROVIDER</c> (default Ollama; set to OpenRouter to test cloud models).
-    /// Modeled on ProofreadQualityTests.ProofreadQuality_ModelBakeoff_ReportTable.
-    ///
-    /// SKIP-BY-DEFAULT: for an Ollama sweep, if the endpoint is unreachable the test returns (passes).
-    /// For an OpenRouter sweep, if no API key is present the test returns (passes). RESILIENT: if a
-    /// single model errors or isn't pulled, its row is recorded NA and the loop CONTINUES. Run with:
+    /// Returns (passes) when the Ollama endpoint is unreachable or, for OpenRouter, no API key is set. A model
+    /// that errors or is not pulled gets an NA row and the loop continues. Run with:
     ///   dotnet test --filter "FullyQualifiedName~LinguisticQuality_ModelBakeoff"
     /// </summary>
     [Fact]
@@ -381,8 +343,7 @@ public class LinguisticQualityTests
         var typeAccuracyHits = 0;        // planted cases where some returned type matched the expected set
         var errors = 0;
 
-        // ─── Post-anchoring SURVIVAL metric (additive; does NOT affect composite/recall/typeAccuracy) ──
-        // For each PLANTED case we measure how many of the model's DETECTED consistencyIssues survive
+        // Post-anchoring SURVIVAL metric (does NOT affect composite/recall/typeAccuracy). For each PLANTED case we measure how many of the model's DETECTED consistencyIssues survive
         // verbatim anchoring into user-visible cards. This catches the leak where the model detects an
         // issue but mis-quotes its span (e.g. "ועוצר" re-quoted as "ועצר"), so the exact-substring
         // anchor fails and the card never appears.
@@ -392,11 +353,9 @@ public class LinguisticQualityTests
         var survivalDiffService = new SuggestionDiffService();
         var survivalLossLines = new List<string>(); // per-case lines where serviceAnchored < detected
 
-        // ─── Anchor QUALITY (additive) ──────────────────────────────────────────────────────────────
-        // Survival above counts how many detected issues become cards. This second metric checks the
+        // Anchor QUALITY. Survival above counts how many detected issues become cards. This second metric checks the
         // QUALITY of each produced card's anchor: that its span does NOT start or end MID-WORD in the
-        // normalized input (the near-match fallback's fixed-length window used to clip a leading/trailing
-        // letter). A clean anchor starts at index 0 or after whitespace, and ends at the input end or
+        // normalized input. A clean anchor starts at index 0 or after whitespace, and ends at the input end or
         // before whitespace/punctuation. Should be 0; any offender names the case id + offending span.
         var midWordAnchors = 0;
         var midWordAnchorLines = new List<string>();
@@ -492,8 +451,8 @@ public class LinguisticQualityTests
                 if (recall) plantedRecallHits++;
                 if (typeHit) typeAccuracyHits++;
 
-                // ─── Post-anchoring survival (additive; planted cases only) ────────────────────────────
-                // detected:        consistencyIssues the model returned for this case.
+                // Post-anchoring survival (planted cases only).
+                // detected:       consistencyIssues the model returned for this case.
                 // exactAnchored:    of those, how many spans are an EXACT verbatim substring of the
                 //                   normalized input — computed INDEPENDENTLY here (normalize input and
                 //                   each span via the same NormalizeTextForAnalysis, Ordinal IndexOf >= 0).
@@ -660,8 +619,6 @@ public class LinguisticQualityTests
     private sealed record BakeoffRow(
         string Model, int CleanFalsePositives, double PlantedRecall, double TypeAccuracy, double Composite, bool Ok);
 
-    // ─── Structured JSON parse (mirrors UnifiedAnalysisService.TryExtractAndReserialize shape) ───
-
     /// <summary>
     /// Parse the model's content into a LinguisticAnalysisResult. Uses the SAME extractor that
     /// production and the chapter-baseline builder use (<see cref="UnifiedAnalysisService.ExtractJson"/>:
@@ -684,8 +641,6 @@ public class LinguisticQualityTests
             return null;
         }
     }
-
-    // ─── Gold loading ───
 
     private static LinguisticGoldCase[] LoadLinguisticGold()
     {
@@ -714,8 +669,6 @@ public class LinguisticQualityTests
         public string? Notes { get; set; }
     }
 
-    // ─── Ollama reachability probe (skip-gate) — mirrors ProofreadQualityTests ───
-
     private static async Task<bool> IsOllamaReachableAsync()
     {
         // Probe both the configured host and the explicit IPv4 loopback: .NET's "localhost" can resolve
@@ -743,13 +696,10 @@ public class LinguisticQualityTests
         }
     }
 
-    // ─── Router DI (mirrors ProofreadQualityTests.CreateRouter) ───
-
     // Shared prompt factory — the structured instruction is the same for every model, so build it once.
     private static readonly PromptFactory _promptFactory = new();
 
-    // ─── Env-var knobs for the decoding-param sweep (params-f01) ──────────────────────────────────
-    // Set these before running the gold harness to override the LinguisticAnalysis tuning injected into
+    // Env-var knobs for the decoding-param sweep. Set these before running the gold harness to override the LinguisticAnalysis tuning injected into
     // the test DI. They are HARNESS-ONLY — they do NOT affect the production code path.
     // Values flow: env var -> CreateRouter -> AiOptions.ProviderSettings["Ollama_LinguisticAnalysis"]
     //              -> OllamaProvider.GetTuning -> Ollama request options.
@@ -759,13 +709,10 @@ public class LinguisticQualityTests
     private const string EnvNumCtx        = "LINGUISTIC_NUM_CTX";        // e.g. "16384"
     private const string EnvRepeatPenalty = "LINGUISTIC_REPEAT_PENALTY"; // e.g. "1.2"
 
-    // Appsettings production defaults for Ollama_LinguisticAnalysis — wired here so the harness
-    // measures the same params the real API path uses (instead of OllamaProvider's bare fallback of
-    // { Temperature=0.2, NumPredict=2048 }). Still separate literals (nothing reads the shipped file at
-    // bake-off time), but no longer hand-policed: HarnessConfigParityTests binds the real appsettings.json
-    // and pins these four against Ai:ProviderSettings:Ollama_LinguisticAnalysis. That pin reads
-    // LinguisticTuningDefaults() below — the DEFAULTS, never the env-overridden values — so setting
-    // LINGUISTIC_* for a sweep cannot turn the parity test red.
+    // The shipped Ollama_LinguisticAnalysis values, so the harness measures what the API path uses rather
+    // than the provider's bare fallback. Separate literals (nothing reads the shipped file at bake-off
+    // time), pinned against appsettings.json by HarnessConfigParityTests through LinguisticTuningDefaults(),
+    // never the env-overridden values, so setting LINGUISTIC_* for a sweep cannot turn the pin red.
     private const double DefaultLinguisticTemperature   = 0.2;
     private const int    DefaultLinguisticNumPredict    = 5120;
     private const int    DefaultLinguisticNumCtx        = 16384;
@@ -789,21 +736,11 @@ public class LinguisticQualityTests
     /// already-resolved Ollama tuning. <c>internal</c> for the same reason as
     /// <see cref="LinguisticTuningDefaults"/>: the parity pin resolves THIS dictionary against the shipped
     /// one instead of restating what it contains.
-    ///
-    /// CLOUD OUTPUT-CAP PARITY (p2-2). Only the OLLAMA key used to be wired, so a NON-Ollama sweep
-    /// resolved NO entry at all and fell through to the ProviderTuningOptions class default
-    /// MaxTokens = 2048 — while the local rows run at NumPredict 5120. That asymmetry is not
-    /// a model difference, it is a harness artifact: a truncated LinguisticAnalysis JSON fails
-    /// ExtractJson and scores as a MISS, so the cloud row would read worse for a reason that has
-    /// nothing to do with the model. Mirror the same budget onto the routed provider's per-task key,
-    /// using the family's own output knob (MaxTokens for the OpenAI-compatible/cloud families,
-    /// NumPredict for Ollama — see ProviderTuningResolver.ResolveOutputTokens, p1-2). This also
-    /// matches what production ships: appsettings' OpenRouter_LinguisticAnalysis is
-    /// { Temperature 0.2, MaxTokens 5120, NumCtx 16384 }, identical to the values written here.
-    /// RepeatPenalty is deliberately NOT mirrored: the OpenAI-compatible payload has no such field
-    /// (p1-3), so writing one would be dead config that reads as configured. Both halves of that claim —
-    /// the identity AND the deliberate omission — are pinned by HarnessConfigParityTests, so this
-    /// docstring no longer asserts them on its own authority.
+    /// A non-Ollama provider gets the same output budget on its own per-task key (MaxTokens, not NumPredict),
+    /// as production's OpenRouter_LinguisticAnalysis does: without it the class default 2048 truncates the
+    /// JSON, which fails ExtractJson and scores the cloud row as a MISS for a reason unrelated to the model.
+    /// RepeatPenalty is not mirrored: the OpenAI-compatible payload has no such field. Both are pinned by
+    /// HarnessConfigParityTests.
     /// </summary>
     internal static Dictionary<string, ProviderTuningOptions> BuildHarnessProviderSettings(
         string provider, ProviderTuningOptions linguisticTuning)

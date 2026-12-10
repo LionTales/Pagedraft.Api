@@ -11,7 +11,7 @@ namespace Pagedraft.Api.Services.Analysis;
 
 /// <summary>
 /// Read-only coverage status for a book's cached whole-book review (BookFinding rows). Surfaced by the
-/// GET status endpoint (wired by wb2-c03) so the FE can decide whether a (re)build is needed and render
+/// GET status endpoint so the FE can decide whether a (re)build is needed and render
 /// progress. MIRRORS <see cref="BookSummaryStatus"/> so the FE reuses the same status/progress UI shape.
 /// </summary>
 public sealed class BookReviewStatus
@@ -26,14 +26,14 @@ public sealed class BookReviewStatus
     public int FindingCount { get; init; }
 
     /// <summary>
-    /// Wave 3 / M3. Findings still at status <c>open</c> - never touched by the author. NOT derivable from
+    /// Findings still at status <c>open</c> - never touched by the author. NOT derivable from
     /// <see cref="FindingCount"/> minus <see cref="ResolvedFindingCount"/>, because <c>acknowledged</c> is a
     /// third bucket that is neither.
     /// </summary>
     public int OpenFindingCount { get; init; }
 
     /// <summary>
-    /// Wave 3 / M3. Findings at status <c>dismissed</c> or <c>done</c> - the same partition the shipped
+    /// Findings at status <c>dismissed</c> or <c>done</c> - the same partition the shipped
     /// findings ledger calls "resolved" (its active group is open + acknowledged). Working-through progress is
     /// this over <see cref="FindingCount"/>, so the stage spine can render it WITHOUT downloading the whole
     /// findings list. Read the split from <see cref="FindingStatusPartition"/>; do not re-spell the status
@@ -66,20 +66,19 @@ public sealed class BookReviewStatus
     /// When false, a build cannot produce findings and the FE should prompt to build the summary first.</summary>
     public bool HasBriefs { get; init; }
 
-    // ─── Coverage provenance (wb4-c06) ────────────────────────────────────────────────────────────────
     // Honest end-to-end coverage of the multi-pass (windowed MAP + reduce passes) build, so the FE can show
-    // "N/N chapters" rather than trusting a silent-truncation-prone single call. The STATUS probe derives
-    // what persisted state allows (ChaptersTotal from the book's chapter count; ChaptersReviewed == N/N once a
-    // review exists, since the windowed build covers every chapter as a primary); the build-time-only shape
-    // (WindowCount / RanSynthesis / RanContinuityReduce / FailedWindows) is known only during a build, so the
-    // status probe reports those as 0/false and the BUILD RESULT carries the precise counts.
+    // "N of M chapters" rather than trusting a silent-truncation-prone single call. The STATUS probe reads
+    // ChaptersReviewed / ChaptersTotal from the persisted BookReviewCoverage row, so a partial build reports
+    // reviewed < total after a reload; the build-time-only shape (WindowCount / RanSynthesis /
+    // RanContinuityReduce / FailedWindows) is not persisted, so the status probe reports those as 0/false
+    // and only the BUILD RESULT carries the precise counts.
 
-    /// <summary>Distinct PRIMARY chapters covered by the cached review. On the status probe this equals
-    /// <see cref="ChaptersTotal"/> when a review exists (the windowed build covers every chapter as a
-    /// primary) and 0 otherwise.</summary>
+    /// <summary>Chapters the last persisting build reviewed, from the BookReviewCoverage row; 0 when no
+    /// coverage row exists.</summary>
     public int ChaptersReviewed { get; init; }
 
-    /// <summary>Total chapters in the book (the coverage denominator). Derived from the book's chapter count.</summary>
+    /// <summary>The coverage denominator: the coverage row's total, else the book's reviewable (non-empty)
+    /// chapter count.</summary>
     public int ChaptersTotal { get; init; }
 
     /// <summary>Number of windows the last build mapped over. Known only at build time; 0 on the status probe.</summary>
@@ -120,7 +119,7 @@ public sealed class BookReviewBuildResult
 {
     /// <summary>True when the build (or a no-op fresh build) ended with a usable cached review. FALSE on a
     /// TOTAL failure (every dimension failed to produce findings): no fresh review was produced, the job is
-    /// surfaced as Failed, and the FE must not treat it as a successful (re)build (wb2-c05).</summary>
+    /// surfaced as Failed, and the FE must not treat it as a successful (re)build.</summary>
     public bool Ready { get; init; }
 
     /// <summary>True when nothing needed (re)building — the review was already fresh.</summary>
@@ -138,14 +137,12 @@ public sealed class BookReviewBuildResult
 
     /// <summary>Units that failed to parse / errored and contributed ZERO findings — WINDOWS on the default
     /// windowed path, or dimensions on the legacy per-dimension path. The job is never aborted by these; the
-    /// other units still persist. RETAINED for back-compat (wb2-c05 reads it); on the windowed path it equals
+    /// other units still persist. RETAINED for back-compat; on the windowed path it equals
     /// <see cref="FailedWindows"/>. New code should prefer the clearly-named window/pass fields below.</summary>
     public int FailedDimensions { get; init; }
 
-    // ─── Coverage provenance (wb4-c06) ────────────────────────────────────────────────────────────────
-    // The precise multi-pass shape of THIS build, threaded through so the status contract can be HONEST about
-    // coverage (closes the silent-truncation gap: the FE shows N/N chapters across the actual window count
-    // instead of trusting a single call that may have been truncated).
+    // The multi-pass shape of THIS build, so the FE shows N/N chapters across the actual window count instead
+    // of trusting a single call that may have been truncated.
 
     /// <summary>Distinct PRIMARY chapters covered across all windows this build (union of each window's
     /// IncludedChapterOrders minus its OverlapChapterOrders). With windowing this equals
@@ -158,12 +155,12 @@ public sealed class BookReviewBuildResult
     /// <summary>Number of windows this build mapped over (the windowed MAP fan-out; 1 for a small book).</summary>
     public int WindowCount { get; init; }
 
-    /// <summary>True when the wb4-c04 synthesis reduce pass executed (a full BookBrief existed). Means the pass
+    /// <summary>True when the synthesis reduce pass executed (a full BookBrief existed). Means the pass
     /// was ATTEMPTED, not that it produced findings -- a synthesis call that errored or returned empty still
     /// reports RanSynthesis=true.</summary>
     public bool RanSynthesis { get; init; }
 
-    /// <summary>True when the wb4-c05 continuity reduce pass executed (a full BookBrief AND ordered chapter
+    /// <summary>True when the continuity reduce pass executed (a full BookBrief AND ordered chapter
     /// briefs existed). Means the pass was ATTEMPTED (the deterministic continuity plan was non-null), not that
     /// it produced findings -- an errored or empty continuity call still reports RanContinuityReduce=true.</summary>
     public bool RanContinuityReduce { get; init; }
@@ -185,7 +182,7 @@ public sealed class BookReviewDimensionScore
     public int CutCount { get; init; }
 }
 
-/// <summary>The findings + per-dimension scores read surface (wb2-c03 wraps this in a REST DTO).</summary>
+/// <summary>The findings + per-dimension scores read surface (wrapped in a REST DTO).</summary>
 public sealed class BookReviewFindings
 {
     public Guid BookId { get; init; }
@@ -195,73 +192,33 @@ public sealed class BookReviewFindings
 }
 
 /// <summary>
-/// Whole-book developmental REVIEW orchestrator (wb2-c02, fan-out strategy wb2-r02). Assembles the budgeted
-/// book context ONCE via <see cref="BookContextAssembler"/>, then produces findings via one of two
-/// strategies selected by <see cref="AiOptions.BookReviewSingleCombined"/>: DEFAULT (true) runs ONE combined
-/// call (<see cref="PromptFactory.BuildBookReviewCombinedPrompt"/>) reviewing all six dimensions in a single
-/// pass (cheaper, a measured quality TIE per wb2-c04, and the only path that survives the 8 GB dev GPU on
-/// big books per wb2-c06); the FALLBACK (false) fans out the six per-dimension review prompts
-/// (<see cref="PromptFactory.BuildBookReviewPrompt"/>) through <see cref="IAiRouter"/> with a parallel cap,
-/// kept reversible for a future larger-GPU re-measure. Either way it parses the findings, unions + dedups
-/// them, rolls up per-dimension scores, and persists <see cref="BookFinding"/> rows PRESERVING any user-set
-/// Status across rebuilds.
-///
-/// REUSE: this is the REVIEW sibling of <see cref="BookSummaryService"/> and shares its async-job +
-/// progress-polling contract verbatim — a consented async build job (dedup via
-/// <see cref="BookReviewBuildRegistry"/>, idempotent skip-when-fresh), per-dimension progress through
-/// <see cref="AnalysisProgressTracker"/>, limited parallelism, and a status DTO carrying the model id — so
-/// the FE reuses the same progress UI. It does NOT fork a divergent job pattern.
-///
-/// SEAM with wb2-c03: c03 owns AnalysisType.BookReview, the AnalysisTaskMapping entry mapping it to
-/// AiTaskType.BookReview, the Ai:FeatureModels:BookReview appsettings key (+ breadcrumb), and the REST
-/// endpoints. This service only adds + tags AiTaskType.BookReview on its AiRequest so the router resolves
-/// that (future) key and the call is correctly labelled/capped. Until c03 sets the key, routing falls back
-/// to the default model — fine (no real model call happens in c02's tests; they mock IAiRouter).
-///
-/// FILE-SIZE WAIVER (CLAUDE.md's ~700-line soft ceiling) — STATED HONESTLY, BECAUSE THE LAST ONE WAS NOT.
-/// This file is STILL OVER the ceiling and there is no version of this note that makes that acceptable by
-/// assertion. The b1-b8 review recorded a "pre-existing waiver" for this file; be-c09 (P2-7) went looking for it
-/// and IT DID NOT EXIST — a claimed waiver is exactly the false-invariant-comment class this subsystem has now
-/// shipped five times, so what follows is a measurement, not a defence.
-///
-/// WHAT WAS EXTRACTED (be-c09, a pure MOVE — no behavior change, same test count before and after):
-///   • <see cref="BookReviewDigests"/> — the two REDUCE digests + their rationale caps and no-anchor token. They
-///     decide what a reduce pass SEES, which is the same thing as deciding its anchor allowlist; they belong with
-///     each other (the two must AGREE) far more than with the orchestration.
-///   • <see cref="BookFindingReconciler"/> — the persist-time MATCH TIERS, the scoped-delete predicate, and the
-///     anchor-scope tri-state they both read. Pure, static, and the only part of the persist step that decides
-///     anything; the service keeps the EF work.
-///   • <c>ChapterAnchorResolver.LogResolution</c> — observability over the resolver's OWN counters, moved to the
-///     class that owns them.
-/// Also already extracted by the b1-b8 change set itself, for the same reason: <see cref="ChapterAnchorResolver"/>,
-/// <see cref="NearDuplicateCollapser"/> (its own, separately-argued waiver), <see cref="SynthesisMergeMap"/>,
-/// <see cref="DigestAnchorGate"/>, <see cref="BookReviewResponseParser"/>, <see cref="WindowOutcome"/>.
-///
-/// WHAT REMAINS, AND WHY IT IS STILL TOO BIG: one sequenced build pipeline (assemble → window MAP → synthesis
-/// reduce → continuity reduce → union/dedup → repair → persist → roll up) plus the status/coverage probes, all
-/// sharing this class's injected state (_db, _router, _progress, _contextAssembler). Every remaining member is
-/// either a step of that one flow or a private helper of a step, so a further split would cut the pipeline in the
-/// middle and thread this class's fields through the seam — buying a line count, not a boundary. The honest next
-/// cut, if this grows again, is the four public result/status DTOs at the top of this file (they are not part of
-/// the service at all) and then the continuity-reduce PLANNING (grouping/packing), which is genuinely a separate
-/// algorithm. Neither was done here: be-c09's charter was the members the review NAMED, and a refactor that
-/// wanders is a refactor that hides a behavior change.
+/// Whole-book developmental REVIEW orchestrator. Assembles the book context into windows via
+/// <see cref="BookContextAssembler"/>, then produces findings by one of two strategies selected by
+/// <see cref="AiOptions.BookReviewSingleCombined"/>: DEFAULT (true) reviews all six dimensions in one combined
+/// call per window (<see cref="PromptFactory.BuildBookReviewCombinedPrompt"/>), the only path that survives the
+/// 8 GB dev GPU on big books; FALSE fans out the six per-dimension prompts
+/// (<see cref="PromptFactory.BuildBookReviewPrompt"/>) through <see cref="IAiRouter"/> with a parallel cap. Either
+/// way it unions + dedups the findings, rolls up per-dimension scores, and persists <see cref="BookFinding"/> rows
+/// PRESERVING any user-set Status across rebuilds. Shares <see cref="BookSummaryService"/>'s async-job and
+/// progress contract (<see cref="BookReviewBuildRegistry"/>, skip-when-fresh, <see cref="AnalysisProgressTracker"/>)
+/// so the FE reuses the same progress UI; do not fork a divergent job pattern.
+/// File-size waiver: over the ~700-line ceiling. Every member is a step of the one build pipeline (or a status
+/// probe) sharing this class's injected state, so a split would cut the pipeline mid-flow. Next cut if it grows:
+/// the public result/status DTOs above, then the continuity-reduce planning.
 /// </summary>
 public class BookReviewService
 {
     /// <summary>The six editorial dimensions the review fans out over. Order is stable for deterministic
     /// progress reporting and dedup-iteration; the model is instructed to stamp each finding's dimension.
     ///
-    /// <para>INTERNAL, not private, since chatbot phase B: <c>BookArtifactSelector</c>'s dimension-word key
+    /// <para>INTERNAL, not private: <c>BookArtifactSelector</c>'s dimension-word key
     /// resolves against THIS array rather than re-declaring the vocabulary, so a chat question can never name
     /// a seventh dimension that exists nowhere else in the product.</para></summary>
     internal static readonly string[] Dimensions =
         { "plot", "character", "pacing", "tone", "theme", "continuity" };
 
-    // NIT-5: internal (not private) so SynthesisMergeMap.cs — which round-trips the SAME BookFinding.ChapterAnchorsJson
-    // field via the SAME shape (List&lt;FindingChapterAnchor&gt;) — can reference these directly instead of
-    // re-declaring an identical pair of its own. Two independently-maintained option sets for the same wire shape
-    // is drift waiting to happen; single-sourcing them here removes the possibility rather than documenting it.
+    // Internal so SynthesisMergeMap.cs, which round-trips the same BookFinding.ChapterAnchorsJson shape, uses
+    // these instead of declaring its own pair: two option sets for one wire shape drift apart.
     internal static readonly JsonSerializerOptions DeserializeOpts = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -310,12 +267,10 @@ public class BookReviewService
     }
 
     /// <summary>The resolved active BookReview model id — the cross-model staleness target and the row's
-    /// BuiltWithModel stamp. Until wb2-c03 sets Ai:FeatureModels:BookReview this resolves to the default
+    /// BuiltWithModel stamp. Until Ai:FeatureModels:BookReview is set this resolves to the default
     /// model (same fallback the router applies).</summary>
     internal string? ActiveBookReviewModel =>
         LinguisticModelResolver.ResolveModelForTask(_aiOptions.Value, AiTaskType.BookReview);
-
-    // ─── Status ───────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Read-only review status for (bookId, language): coverage (HasReview/FindingCount), lastUpdatedAt,
@@ -330,7 +285,7 @@ public class BookReviewService
     {
         var lang = BaselineLanguageResolver.Normalize(language);
 
-        // Status rides along on the SAME projection (Wave 3 / M3): the working-through counts cost one more
+        // Status rides along on the SAME projection: the working-through counts cost one more
         // column on a query that already runs, not a second request and not the full findings payload.
         var findings = await _db.BookFindings
             .AsNoTracking()
@@ -363,22 +318,11 @@ public class BookReviewService
         // Does the book have usable structured briefs to review at all? Cheap composition probe (no LLM).
         var hasBriefs = await HasUsableBriefsAsync(bookId, lang, ct);
 
-        // data-c01 HONEST coverage the STATUS probe reads from PERSISTED state so a reload stays honest (never
-        // claims N/N after a partial/degraded build):
-        //   • When a BookReviewCoverage row exists for (bookId, lang), report its persisted ChaptersReviewed +
-        //     ChaptersTotal — the exact honest counts the last persisting build computed (be-c01). A partial
-        //     build persists reviewed < total, so the probe now reports the SAME reviewed < total, not N/N.
-        //   • When NO row exists (a review built before data-c01, or no review yet), fall back to
-        //     (0, reviewable-chapter count) — old reviews keep working and the probe never crashes. The
-        //     denominator is the REVIEWABLE (non-empty) chapter count, NOT the raw Chapters row count: a windowed
-        //     build persists ChaptersTotal as the distinct reviewable primaries only (a chapter with no brief,
-        //     summary, or text never enters a window), so using the raw count here would make the status
-        //     denominator JUMP after the first build on any book with empty chapters. CountReviewableChaptersAsync
-        //     derives the SAME reviewable set through the assembler's shared per-chapter selection, so the
-        //     fallback denominator matches what the first build will persist.
-        // The build-time-only shape (WindowCount / RanSynthesis / RanContinuityReduce / FailedWindows) is NOT
-        // persisted, so it is left at its default (0/false) here — the precise per-build counts ride on
-        // BookReviewBuildResult, not this cached probe.
+        // Coverage comes from PERSISTED state so a reload never claims N/N after a partial build: the
+        // BookReviewCoverage row's counts when one exists, else (0, reviewable-chapter count). The fallback
+        // denominator is the REVIEWABLE (non-empty) count, not the raw Chapters count, because a build persists
+        // only reviewable primaries; the raw count would make the denominator jump after the first build.
+        // The build-time-only shape (WindowCount, RanSynthesis, ...) is not persisted and stays 0/false here.
         var coverage = await _db.BookReviewCoverages
             .AsNoTracking()
             .Where(c => c.BookId == bookId && c.Language == lang)
@@ -445,12 +389,10 @@ public class BookReviewService
             or AnalysisProgressStatus.Failed
             or AnalysisProgressStatus.Canceled;
 
-    // ─── Read findings ──────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// Reads the persisted findings for (bookId, language) ordered by severity desc then dimension, and
     /// rolls up the per-dimension keep/improve/cut scores from those rows (so the read surface is consistent
-    /// with what was persisted, not a re-derived model field). DTO-ready for wb2-c03 to wrap.
+    /// with what was persisted, not a re-derived model field). DTO-ready.
     /// </summary>
     public async Task<BookReviewFindings> GetFindingsAsync(
         Guid bookId,
@@ -476,8 +418,6 @@ public class BookReviewService
             Scores = scores
         };
     }
-
-    // ─── Build ────────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Build (or refresh) the whole-book review for (bookId, language). Assembles the budgeted book context
@@ -516,7 +456,7 @@ public class BookReviewService
                 NoOp = true,
                 FindingCount = preStatus.FindingCount,
                 FailedDimensions = 0,
-                // wb4-c06: a no-op did not re-run the passes, so the build-time shape (windows / reduce passes /
+                // A no-op did not re-run the passes, so the build-time shape (windows / reduce passes /
                 // failed windows) is unknown here (0/false); carry the persisted coverage (N/N) from the probe.
                 ChaptersReviewed = preStatus.ChaptersReviewed,
                 ChaptersTotal = preStatus.ChaptersTotal,
@@ -567,15 +507,13 @@ public class BookReviewService
 
     /// <summary>
     /// The real build body, extracted so <see cref="BuildBookReviewAsync"/> can wrap it in a try/finally
-    /// that clears the in-progress registry even on a crash. Assembles the budgeted book context into WINDOWS
-    /// (wb4-c01 <see cref="BookContextAssembler.AssembleWindowsAsync"/>) then, on the DEFAULT single-combined
-    /// path (<see cref="AiOptions.BookReviewSingleCombined"/> true), runs the WINDOWED MAP: each window is
-    /// reviewed SEQUENTIALLY by one combined call (wb4-c03 windowed prompt), every window's findings are
-    /// ACCUMULATED in memory, the wb4-c04/c05 reduce passes append to that same list, and the whole set is
-    /// unioned/deduped and persisted ONCE (persisting per window would let the delete-vanished-open loop wipe
-    /// prior windows). A small book yields a single window (equivalent to the old assemble-once combined call).
-    /// The legacy per-dimension fan-out (toggle false) still runs over the whole-book context concatenated
-    /// from the windows via <see cref="RunPerDimensionFanOutAsync"/>. Both feed the SAME
+    /// that clears the in-progress registry even on a crash. Assembles the book context into WINDOWS
+    /// (<see cref="BookContextAssembler.AssembleWindowsAsync"/>; a small book is one window) then, on the
+    /// DEFAULT path (<see cref="AiOptions.BookReviewSingleCombined"/> true), reviews each window SEQUENTIALLY by
+    /// one combined call, ACCUMULATES every window's findings in memory, lets the reduce passes append to that
+    /// list, and unions/dedups and persists ONCE (persisting per window would let the delete-vanished-open loop
+    /// wipe prior windows). The per-dimension fan-out (toggle false) runs over the whole-book context
+    /// concatenated from the windows via <see cref="RunPerDimensionFanOutAsync"/>. Both feed the SAME
     /// union/dedup/persist/rollup/reporting tail.
     /// </summary>
     private async Task<BookReviewBuildResult> RunBuildAsync(
@@ -584,15 +522,10 @@ public class BookReviewService
         Guid? jobId,
         CancellationToken ct)
     {
-        // 1. Assemble the budgeted book context into WINDOWS (wb4-c01) — one BookContextAssembly per window in
-        //    narrative order. A small book yields a single window (equivalent to the old assemble-once); a big
-        //    book is partitioned so each window fits the model. Each window carries the trimmed BookBrief +
-        //    that window's chapters as READY-to-feed Text, plus its metadata (WindowIndex, IncludedChapterOrders,
-        //    OverlapChapterOrders). We MAP each window through the combined review call, ACCUMULATE every
-        //    window's findings in memory, then (after the wb4-c04/c05 reduce passes) union/dedup + persist ONCE.
-        //    be-c02: the CHARACTER REGISTER is read FIRST (one AsNoTracking row, zero LLM calls) and handed to
-        //    the assembler, which charges its block against every window's budget. This is the one analysis
-        //    whose stated job is judging characters and it used to be the one analysis with no character data.
+        // 1. Assemble the book context into WINDOWS, one BookContextAssembly per window in narrative order,
+        //    each sized to fit the model (trimmed BookBrief + that window's chapters, plus IncludedChapterOrders
+        //    and OverlapChapterOrders). The CHARACTER REGISTER is read first (one row, no LLM call) and handed to
+        //    the assembler, which charges its block against every window's budget.
         var characterRegister = await LoadCharacterRegisterForReviewAsync(bookId, ct);
 
         var windows = await _contextAssembler.AssembleWindowsAsync(
@@ -626,7 +559,7 @@ public class BookReviewService
             var existingCount = await _db.BookFindings.CountAsync(
                 f => f.BookId == bookId && f.Language == lang, ct);
 
-            // wb4-c06: briefs are gone → no review was produced this build. Coverage is zero-of-total: the book
+            // Briefs are gone → no review was produced this build. Coverage is zero-of-total: the book
             // still has chapters (the denominator) but none were reviewed; the windowed shape never ran.
             var briefsMissingChapterTotal = await _db.Chapters.CountAsync(c => c.BookId == bookId, ct);
 
@@ -644,28 +577,25 @@ public class BookReviewService
             };
         }
 
-        // Chapter Order → (Id, Title) for backfilling anchors/evidence chapterId (Phase-3 navigation).
+        // Chapter Order → (Id, Title) for backfilling anchors/evidence chapterId (navigation).
         var chaptersByOrder = await LoadChaptersByOrderAsync(bookId, ct);
 
         var singleCombined = _aiOptions.Value.BookReviewSingleCombined;
         var builtWithModel = ActiveBookReviewModel;
 
-        // 3. PRODUCE the findings. The DEFAULT path is the windowed MAP (single-combined per window); the
-        //    legacy per-dimension fan-out (toggle OFF) operates over the whole-book context concatenated back
-        //    from the windows (kept reversible for a future larger-GPU re-measure). Both funnel their findings
-        //    into the Dimensions-length per-dimension buckets that UnionAndDedup consumes, so the shared
-        //    union/dedup/persist/rollup is IDENTICAL.
+        // 3. PRODUCE the findings: the windowed MAP by default, or the per-dimension fan-out (toggle OFF) over
+        //    the whole-book context concatenated from the windows. Both fill the Dimensions-length buckets that
+        //    UnionAndDedup consumes, so the union/dedup/persist/rollup tail is shared.
         List<BookFindingItem>?[] perDimension;
         int failedUnits;   // failed windows (windowed path) or failed dimensions (per-dimension path)
         int totalUnits;    // windows (windowed path) or dimensions (per-dimension path) — for the warning text
 
-        // wb4-c06 coverage provenance for THIS build, threaded into the returned BookReviewBuildResult so the
-        // status contract is HONEST about the multi-pass shape (closes the silent-truncation gap). Populated on
-        // the windowed path (the default); the legacy per-dimension path leaves them at the whole-book defaults.
+        // Coverage for THIS build, returned on BookReviewBuildResult. The per-dimension path sets reviewed and
+        // total to the chapter count and leaves the window shape at 0/false.
         var chaptersReviewedCount = 0;     // distinct PRIMARY chapter orders SUCCESSFULLY reviewed across windows
         var chaptersTotalCount = 0;        // distinct PRIMARY chapter orders across ALL windows (the reviewable set)
         var windowCountForResult = 0;      // number of windows mapped over
-        // be-c01: windows that PARSED but returned ZERO findings — a SUSPECTED TRUNCATION (see WindowOutcome).
+        // Windows that PARSED but returned ZERO findings — a SUSPECTED TRUNCATION (see WindowOutcome).
         // Kept SEPARATE from failedUnits on purpose: a failed window is an OBSERVED failure (error/unparseable) and
         // the FE renders it as "N window(s) failed"; an empty window is an UNPROVEN one. It is surfaced instead
         // where it is honest and already first-class — the coverage claim (reviewed < total) — plus a WARNING log.
@@ -673,76 +603,49 @@ public class BookReviewService
         var ranSynthesis = false;          // synthesis reduce pass executed
         var ranContinuityReduce = false;   // continuity reduce pass executed
 
-        // b8 — the synthesis MERGE MAP, declared out here because it is PRODUCED by the synthesis pass inside the
+        // The synthesis MERGE MAP, declared out here because it is PRODUCED by the synthesis pass inside the
         // windowed block and CONSUMED by UnionAndDedup below it. NULL means "the synthesis pass did not run"
         // (the legacy per-dimension path, or a book with no BookBrief): there is then no merge channel and nothing
         // to report, which is a different thing from "it ran and proposed no merges" (an instance with 0 groups).
         SynthesisMergeMap.Resolution? synthesisMerges = null;
 
-        // wb4-c06 HONEST COVERAGE — the REVIEWED set, and the licence for the DESTRUCTIVE delete. Declared in the
+        // HONEST COVERAGE — the REVIEWED set, and the licence for the DESTRUCTIVE delete. Declared in the
         // OUTER scope (not inside the windowed block) for two reasons: (1) it is populated ONLY by a window whose
         // call produced findings (WindowOutcome.Reviewed), so neither a FAILED window nor an EMPTY (suspected
-        // truncation) one inflates the numerator; (2) a downstream persist step (be-c02) reuses this exact set at
+        // truncation) one inflates the numerator; (2) a downstream persist step reuses this exact set at
         // the PersistPreservingStatusAsync call site below, which lives outside the windowed block, where it scopes
         // the delete-vanished-open pass. Keep it in scope there — do not collapse it to a local count.
         var reviewedPrimaryOrders = new HashSet<int>();
 
-        // be-c03 (P1-2) — THE REVIEWABLE ORDER SET. The destructive delete reasons over THREE chapter-order sets,
-        // and this is the middle one: reviewed ⊆ reviewable ⊆ real. It is the set of orders this build actually PUT
-        // IN FRONT OF THE MODEL (windowed: the union of every window's PRIMARY orders; legacy: every chapter, since
-        // that path concatenates the whole book into ONE context — see each branch below).
-        //
-        // It is NOT chaptersByOrder.Keys on the windowed path, and that distinction is the whole fix. A GENUINELY
-        // EMPTY chapter (a title-only "Part I" divider, a DOCX artefact) produces a NULL block in
-        // BookContextAssembler.BuildChapterBlock and is SKIPPED by the windower, so it is never a primary of any
-        // window and can NEVER enter reviewedPrimaryOrders — on ANY build, by ANY model, forever. b3's book-wide
-        // (no-anchor) delete rule asks "did this build review the finding's WHOLE scope?"; measuring that against the
-        // RAW chapter set made the question PERMANENTLY unanswerable on such a book (reviewed ⊇ real could never be
-        // true), so every vanished-open BOOK-WIDE finding was preserved on every rebuild = unbounded accumulation:
-        // the exact immortal-orphan class b2 was written to kill, resurrected through a different set. The honest
-        // question is "did this build review everything it COULD review?" — and that is what this set answers.
-        //
-        // It must stay SEPARATE from realChapterOrders (do not collapse them): the phantom-anchor half of
-        // BookFindingReconciler.IsVanishedOpenDeletable needs the REAL set to tell "this anchor order is no chapter of this book at all"
-        // (a phantom → no preservation weight) from "a REAL chapter that was not reviewed this build" (→ PRESERVE,
-        // the be-c02 rule that keeps a multi-chapter continuity finding alive when a LATER anchor's window failed).
-        // Merging the sets would either resurrect the immortal orphan or start deleting findings we never re-read.
+        // THE REVIEWABLE ORDER SET, the middle of the three sets the destructive delete reads:
+        // reviewed ⊆ reviewable ⊆ real. It holds the orders this build put in front of the model (windowed: every
+        // window's PRIMARY orders; per-dimension: every chapter). It is NOT chaptersByOrder.Keys: an empty chapter
+        // (a title-only divider) is skipped by the windower and can never be reviewed, so judging the book-wide
+        // (no-anchor) delete against the raw set would preserve every vanished book-wide finding forever.
+        // Keep it SEPARATE from realChapterOrders: BookFindingReconciler.IsVanishedOpenDeletable needs the real set
+        // to tell a phantom anchor (no preservation weight) from a real chapter not reviewed this build (preserve).
         var totalReviewableOrders = new HashSet<int>();
 
-        // be-c02 (P1-1) — THE DIGEST ANCHOR GATE. The two REDUCE passes anchor from a DIGEST of what the earlier
-        // passes found, and b7 derives their allowlist AND their shown-set from the orders that digest prints. So a
-        // digest rendered from the windows' RAW anchors would hand the reduce the windows' HALLUCINATIONS as an
-        // allowlist, and the resolver — seeing a real order inside the reduce's own shown-set — would then accept
-        // them. The gate resolves each finding's anchors against the REAL chapters AND the finding's OWN shown-set
-        // BEFORE they can become either. Built once here (it is a pure function of the book's chapters) and threaded
-        // into both reduce passes; it is a SEPARATE ChapterAnchorResolver instance from the build's, on purpose —
-        // this one only PREVIEWS, and must not add its answers to the drop counters the build warns on.
+        // THE DIGEST ANCHOR GATE. Both REDUCE passes take their anchor allowlist and shown-set from the orders
+        // their digest prints, so a digest of the windows' RAW anchors would turn the windows' hallucinations into
+        // an allowlist. The gate resolves each finding's anchors against the REAL chapters AND the finding's OWN
+        // shown-set first. It uses its own ChapterAnchorResolver on purpose: it only previews, and must not add to
+        // the drop counters the build warns on.
         var digestAnchorGate = new DigestAnchorGate(chaptersByOrder);
 
         if (singleCombined)
         {
-            // ── WINDOWED MAP (wb4-c04/c05 reduce passes slot in AFTER this loop, before UnionAndDedup) ──
-            // reducePassCount reserves a progress chunk per reduce CALL up front so progress reaches 100% for
-            // BOTH the single-call and the multi-group cases:
-            //   • wb4-c04 SYNTHESIS is exactly ONE call → contributes 1.
-            //   • wb4-c05 CONTINUITY makes a VARIABLE, DETERMINISTIC number of calls (see ContinuityPlan):
-            //     ONE call when the whole skeleton fits one budget window, else (group calls + a final reduce).
-            //     The skeleton + grouping are pure functions of the already-composed ChapterBriefs, so we plan
-            //     it HERE, before SetTotalChunks, and reserve exactly that many chunks — never a hardcoded 2.
+            // WINDOWED MAP; the reduce passes run after this loop, before UnionAndDedup. Progress reserves one
+            // chunk per reduce CALL up front so it reaches 100%: synthesis is one call, continuity a deterministic
+            // count planned below from the composed ChapterBriefs (one call, or group calls + a final reduce).
             var windowCount = windows.Count;
             totalUnits = windowCount;
             windowCountForResult = windowCount;
 
-            // wb4-c06 HONEST COVERAGE — the DENOMINATOR (total reviewable set, `totalReviewableOrders`, declared in
-            // the OUTER scope above because be-c03 also feeds it to the persist step): union of EVERY window's
-            // PRIMARY chapter orders (IncludedChapterOrders minus OverlapChapterOrders), regardless of whether that
-            // window's model call later succeeds. This is the full set the build is RESPONSIBLE for reviewing,
-            // deduped by construction (a chapter is a primary in exactly one window). It replaces the old
-            // orderedChapterBriefs.Count denominator, which counted only chapters with a FRESH structured brief
-            // and therefore undercounted flat/raw-fallback chapters — letting the SUCCESS-based numerator EXCEED
-            // it (the >100% "Reviewed 64/40" regression). `reviewedPrimaryOrders` (the numerator) is a SUBSET of
-            // this set by construction, so the reviewed <= total invariant holds ALWAYS. It is populated in the
-            // window loop below (unconditionally, BEFORE each model call).
+            // COVERAGE DENOMINATOR (totalReviewableOrders): every window's PRIMARY orders, added before the
+            // window's model call whether or not it succeeds. Not orderedChapterBriefs.Count, which misses
+            // flat-fallback chapters. The numerator (reviewedPrimaryOrders) draws on the same primaries, so
+            // reviewed <= total always holds.
 
             // The FULL (untrimmed) BookBrief is shared by every window (each charges a TRIMMED copy to its own
             // budget but keeps the untrimmed object). Both reduce passes read it for their [BOOK_CONTEXT].
@@ -757,9 +660,6 @@ public class BookReviewService
                 foreach (var b in w.IncludedChapterBriefs)
                     chapterBriefsByOrder[b.Order] = b;
             var orderedChapterBriefs = chapterBriefsByOrder.Values.OrderBy(b => b.Order).ToList();
-            // NOTE: orderedChapterBriefs is STILL used below to build the continuity plan / reduce inputs. Only
-            // its COUNT is no longer the coverage denominator (that is now totalReviewableOrders, populated in the
-            // window loop and assigned to chaptersTotalCount after it).
 
             // Plan the continuity reduce DETERMINISTICALLY (no model call) so its call count is known before we
             // reserve progress chunks. A null plan (no brief / no chapter briefs) means the continuity pass is
@@ -803,7 +703,7 @@ public class BookReviewService
                 var firstOrder = primaryOrders.Count > 0 ? primaryOrders.Min() : 0;
                 var lastOrder = primaryOrders.Count > 0 ? primaryOrders.Max() : 0;
 
-                // wb4-c06 DENOMINATOR: every window's primaries join the reviewable-total set UNCONDITIONALLY,
+                // DENOMINATOR: every window's primaries join the reviewable-total set UNCONDITIONALLY,
                 // BEFORE the model call — a window is RESPONSIBLE for its chapters whether or not its call later
                 // succeeds. A failed window is reported separately via FailedWindows; it does NOT shrink the
                 // denominator. (The reviewed-numerator add is on the SUCCESS branch below, so a failed window
@@ -814,7 +714,7 @@ public class BookReviewService
                 var windowContext = BuildBookContextSection(window.Text);
                 var frame = new WindowFrame(windowIndex1Based, windowCount, firstOrder, lastOrder);
 
-                // b7 SHOWN-SET for this window: every chapter whose block its [BOOK_CONTEXT] actually prints —
+                // SHOWN-SET for this window: every chapter whose block its [BOOK_CONTEXT] actually prints —
                 // its PRIMARIES *plus* the leading OVERLAP chapters repeated from the previous window. The overlap
                 // belongs in here even though the window is not RESPONSIBLE for reporting on it (that is what the
                 // firstOrder..lastOrder frame says): the overlap exists precisely so a boundary-straddling issue is
@@ -826,14 +726,9 @@ public class BookReviewService
                 var windowFindings = await RunCombinedCallAsync(lang, windowContext, ct, frame, shownOrders);
                 var outcome = WindowOutcomes.Classify(windowFindings);
 
-                // final-r01: the DESTRUCTIVE licence is asked EXACTLY ONCE, of the ONE predicate that owns the
-                // contract — WindowOutcomes.CountsAsReviewed. It was written for precisely this decision and had NO
-                // production caller: the loop below switched on the enum directly, so the helper (and its green unit
-                // test) DOCUMENTED a safety contract that nothing enforced, which reads as a guarantee and is not one.
-                // Worse, the switch's catch-all `default:` arm was FAIL-OPEN: a future WindowOutcome member would land
-                // there, have its primaries added to reviewedPrimaryOrders, and thereby LICENSE the delete-vanished-open
-                // pass — the exact P0 be-c01 exists to close — while CountsAsReviewed said false. Asking the predicate
-                // here makes a new member NOT-reviewed until someone deliberately adds it to CountsAsReviewed.
+                // The DESTRUCTIVE licence (joining reviewedPrimaryOrders, which lets the delete-vanished-open pass
+                // fire) is asked of ONE predicate, WindowOutcomes.CountsAsReviewed, never of the switch arm below,
+                // so a new WindowOutcome member stays NOT-reviewed until it is deliberately added there.
                 var countsAsReviewed = outcome.CountsAsReviewed();
 
                 switch (outcome)
@@ -846,16 +741,11 @@ public class BookReviewService
                         break;
 
                     case WindowOutcome.EmptySuspectedTruncation:
-                        // be-c01 (P0, DATA LOSS). The call parsed but carried ZERO findings. The old code counted
-                        // this as a SUCCESS and marked these chapters REVIEWED — which is exactly what licensed
-                        // b3's book-wide delete rule (reviewed ⊇ real) to fire, wiping still-open findings on a
-                        // build that produced NOTHING for them. The model has no way to say "these chapters are
-                        // clean" that differs by even one byte from a truncated/short-circuited response (see
-                        // WindowOutcome), so we take the pessimistic reading: these chapters were NOT reviewed.
-                        // Nothing is accumulated (there is nothing to accumulate) and nothing is deleted for them.
-                        // NOT counted as a failed window: we did not OBSERVE a failure, and "N window(s) failed"
-                        // is a claim we cannot make. The honest surface is the coverage gap (reviewed < total),
-                        // which is already first-class on the result, the persisted coverage row and the FE.
+                        // DATA LOSS guard. The call parsed but carried ZERO findings, which is indistinguishable from
+                        // a truncated response (the schema has no "clean" verdict; see WindowOutcome). Counting it
+                        // as reviewed would license the delete rule to wipe still-open findings in these chapters,
+                        // so they are NOT reviewed. Not counted as a failed window either: no failure was observed.
+                        // It surfaces as the coverage gap (reviewed < total) and the warning below.
                         emptyWindowCount++;
                         _logger.LogWarning(
                             "Book review (window {Index}/{Count}, chapters {First}-{Last}): the model returned ZERO " +
@@ -866,7 +756,7 @@ public class BookReviewService
                         break;
 
                     case WindowOutcome.Reviewed:
-                        // wb4-c06 NUMERATOR, be-c01 TIGHTENED: only a window that actually PRODUCED findings counts
+                        // NUMERATOR: only a window that actually PRODUCED findings counts
                         // its primaries as REVIEWED — the one outcome that proves the model really reviewed them.
                         // reviewedPrimaryOrders stays a subset of totalReviewableOrders by construction (same
                         // primaryOrders source), so reviewed <= total holds always. Gated on CountsAsReviewed, not on
@@ -883,10 +773,8 @@ public class BookReviewService
                         break;
 
                     default:
-                        // FAIL-CLOSED. A WindowOutcome this loop does not know about: it has NOT been shown to be a
-                        // review, so its chapters do NOT join reviewedPrimaryOrders and nothing is deleted for them.
-                        // Counted with the failures (the honest surface: we cannot vouch for this window) rather than
-                        // silently treated as a success, which is what the old `default:` arm did.
+                        // FAIL-CLOSED. An unknown WindowOutcome is not shown to be a review: its chapters do NOT join
+                        // reviewedPrimaryOrders, and it counts as a failed window, never as a success.
                         failedWindows++;
                         _logger.LogWarning(
                             "Book review (window {Index}/{Count}): unhandled WindowOutcome '{Outcome}'. Treating it as " +
@@ -900,9 +788,8 @@ public class BookReviewService
                     _progress.ChunkCompleted(jobId.Value, windowIndex1Based, totalChunks);
             }
 
-            // be-c01 WINDOW COVERAGE — ONE UNCONDITIONAL line per build. A guard that logs only its POSITIVE count
-            // is indistinguishable from a guard that never ran (the lesson the collapser generated: 136 green tests,
-            // zero live effect), and this one gates a DESTRUCTIVE pass, so its ZERO must be visible too. It states
+            // WINDOW COVERAGE — ONE UNCONDITIONAL line per build. A guard that logs only its POSITIVE count
+            // is indistinguishable from a guard that never ran, and this one gates a DESTRUCTIVE pass, so its ZERO must be visible too. It states
             // the whole universe: every window is exactly one of produced / empty / failed, and reviewed+unreviewed
             // partition the reviewable chapters.
             _logger.LogInformation(
@@ -913,22 +800,13 @@ public class BookReviewService
                 bookId, lang, windowCount, windowCount - emptyWindowCount - failedWindows, emptyWindowCount,
                 failedWindows, reviewedPrimaryOrders.Count, totalReviewableOrders.Count);
 
-            // ── wb4-c04/c05 reduce passes append here ──
-            // The synthesis (wb4-c04) and continuity (wb4-c05) reduce passes run AFTER the window loop and
-            // APPEND their findings to `accumulated` (same in-memory list), then bump reducePassCount above
-            // (+1 each) so SetTotalChunks/ChunkStarted/Completed reserve a progress chunk per reduce pass.
-            // Keep them BEFORE the bucketing below so their findings flow through the same dedup/rollup.
+            // The reduce passes APPEND to `accumulated` and must stay BEFORE the bucketing below, so their
+            // findings flow through the same dedup/rollup.
 
-            // wb4-c04 SYNTHESIS reduce pass: ONE holistic pass over the FULL accumulated set. It ADDS
-            // book-level findings the per-window passes could not see AND reconciles/merges the windows'
-            // findings. It reports exactly ONE progress chunk (the chunk AFTER the last window). A synthesis
-            // failure (null/empty) contributes ZERO findings but must NOT fail an otherwise-good build: the
-            // windows already produced coverage. So it is guarded in its own try/catch and appends nothing on
-            // failure — the total-failure decision below still keys only on the whole deduped set being empty.
-            //
-            // The FULL (untrimmed) BookBrief was captured above (fullBookBrief) from the assembled windows.
-            // Synthesis needs a BookBrief for its [BOOK_CONTEXT]; when none exists (chapter-briefs-only book)
-            // the pass is skipped — windows still gave coverage.
+            // SYNTHESIS reduce pass: ONE call over the whole accumulated set that adds book-level findings no
+            // window could see and proposes merges; one progress chunk, right after the last window. Its failure
+            // appends nothing and must NOT fail a build the windows already carried. Skipped when the book has no
+            // BookBrief (its [BOOK_CONTEXT]).
             var synthesisChunkIndex = windowCount + 1; // 1-based: the chunk right after the last window
             if (fullBookBrief != null)
             {
@@ -941,7 +819,7 @@ public class BookReviewService
                         fullBookBrief, accumulated, lang, jobId, digestAnchorGate, characterRegister, ct);
                     if (synthesis != null)
                     {
-                        // b8 THE MERGE MAP — the reduce's DELETE channel. Captured here and applied as PASS 0 of
+                        // THE MERGE MAP — the reduce's DELETE channel. Captured here and applied as PASS 0 of
                         // UnionAndDedup (SynthesisMergeMap.Apply), before the near-duplicate collapser's passes. It
                         // names findings in `accumulated` BY REFERENCE, so it must be resolved against the list as it
                         // stood when the digest was built — which is exactly now, before anything is appended below.
@@ -952,24 +830,14 @@ public class BookReviewService
                             foreach (var item in synthesis.Findings)
                                 item.Dimension = NormalizeDimension(item.Dimension);
 
-                            // Append the synthesis's OWN new findings (the book-level observations no window could
-                            // see). They flow through the same dedup/collapse as everything else.
-                            //
-                            // b8 — WHAT THIS APPEND DOES *NOT* DO, corrected. The old comment here claimed a synthesis
-                            // finding that duplicates a window finding "dedups away by key, so reconciliation is free".
-                            // That was FALSE BY CONSTRUCTION and it is why the reduce never reconciled anything:
-                            //   • the dedup key is a SHA-256 of the exact prose, and a finding the model MERGED is new
-                            //     prose by definition, so it can never hash-match either original; and
-                            //   • the key folds the primary chapter order in, so even a verbatim re-emission anchored
-                            //     to the union [1,15] hashes as 1 while the ch15 copy hashes as 15 — two rows.
-                            // So appending a "merged" finding beside the two it meant to replace made the list LONGER.
-                            // Reconciliation is not free and never was: it costs the merge map above, which is the only
-                            // channel in which the model can say "delete these two and keep that one".
+                            // Appending does NOT reconcile a synthesis finding with the window findings it restates:
+                            // the dedup key hashes the exact prose and the primary chapter order, so a merged
+                            // restatement never matches either original. Only the merge map above removes originals.
                             accumulated.AddRange(synthesis.Findings);
                         }
                     }
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
                 {
                     throw;
                 }
@@ -991,12 +859,9 @@ public class BookReviewService
                 _progress.ChunkCompleted(jobId.Value, synthesisChunkIndex, totalChunks);
             }
 
-            // wb4-c05 HIERARCHICAL CONTINUITY reduce pass: runs AFTER synthesis, over the DETERMINISTIC
-            // continuity plan built above. It makes `continuityCallCount` calls occupying the chunks right
-            // after the synthesis chunk (windowCount + 2 .. windowCount + 1 + continuityCallCount). The whole
-            // pass is guarded: a group failure contributes nothing (non-fatal), and the total-failure decision
-            // below still keys only on the whole deduped set being empty. Continuity findings are FORCED to
-            // dimension='continuity' and appended BEFORE UnionAndDedup so they dedup/bucket with the rest.
+            // HIERARCHICAL CONTINUITY reduce pass, after synthesis, over the plan built above: its
+            // `continuityCallCount` calls occupy chunks windowCount + 2 .. windowCount + 1 + continuityCallCount.
+            // A failure is non-fatal. Its findings are FORCED to dimension 'continuity'.
             var continuityBaseChunkIndex = synthesisChunkIndex; // continuity chunks start at +1 from here
             if (continuityPlan != null)
             {
@@ -1012,19 +877,15 @@ public class BookReviewService
                         accumulated.AddRange(continuityFindings);
                     }
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
                 {
                     throw;
                 }
                 catch (Exception ex)
                 {
                     // Non-fatal: a continuity-pass exception must not sink a build the windows already carried.
-                    // Drain any continuity chunks the throwing pass left unreported so the job still reaches
-                    // 100% instead of stalling on orphaned reserved chunks. This is a DRAIN of a whole tail,
-                    // not one chunk finishing: ChunkCompleted now increments the count by exactly one (it is
-                    // a COUNT, no longer a monotonic max over indices), so expressing it as
-                    // ChunkCompleted(total, total) would advance the readout by a single chunk and leave the
-                    // job stuck. MarkAllChunksCompleted is the method that means "account for all of them".
+                    // Drain the chunks the throwing pass left unreported so the job still reaches 100%. Use
+                    // MarkAllChunksCompleted, not ChunkCompleted(total, total): ChunkCompleted counts ONE chunk.
                     if (jobId.HasValue)
                         _progress.MarkAllChunksCompleted(jobId.Value, totalChunks);
                     _logger.LogWarning(ex,
@@ -1034,22 +895,15 @@ public class BookReviewService
 
             ct.ThrowIfCancellationRequested();
 
-            // Bucket the accumulated (windows + future reduces) findings into the Dimensions-length slots
-            // UnionAndDedup consumes — identical to the single-combined bucketing, just over the union set.
+            // Bucket the accumulated (windows + reduces) findings into the Dimensions-length slots
+            // UnionAndDedup consumes.
             perDimension = BucketByDimension(accumulated);
             failedUnits = failedWindows;
 
-            // wb4-c06 coverage provenance for the returned result — ONE honest universe, invariant reviewed <= total:
-            //   • ChaptersTotal    = distinct primaries across ALL windows (the reviewable set — every chapter the
-            //     build was responsible for, including flat/raw-fallback chapters with no fresh structured brief).
-            //   • ChaptersReviewed = distinct primaries of the windows that PRODUCED FINDINGS (a strict subset).
-            //     reviewed == total iff EVERY window produced at least one finding; a FAILED window (be-c01: or an
-            //     EMPTY one, a suspected truncation) lowers reviewed below total; a partial-brief book can NEVER
-            //     produce reviewed > total. NOTE reviewed < total does NOT imply failedWindows > 0 — an empty window
-            //     lowers coverage without asserting an observed failure. The two counts answer different questions.
-            //   • RanSynthesis / RanContinuityReduce mirror the exact gates the reduce passes ran under above
-            //     (synthesis iff a full BookBrief existed; continuity iff the deterministic plan was non-null,
-            //     i.e. a full BookBrief AND ordered chapter briefs existed).
+            // Coverage for the returned result: total = primaries of ALL windows, reviewed = primaries of the
+            // windows that PRODUCED findings, so reviewed <= total. reviewed < total does NOT imply
+            // failedWindows > 0: an empty window lowers coverage without an observed failure. RanSynthesis and
+            // RanContinuityReduce are the gates the passes ran under, true even when a call errored.
             chaptersTotalCount = totalReviewableOrders.Count;
             chaptersReviewedCount = reviewedPrimaryOrders.Count;
             ranSynthesis = fullBookBrief != null;           // "attempted" gate: true even if the call errored or returned empty
@@ -1057,8 +911,7 @@ public class BookReviewService
         }
         else
         {
-            // ── LEGACY per-dimension fan-out (toggle OFF). Operates over the whole-book context concatenated
-            //    back from the windows (a small book is one window, so this equals the old assemble-once). ──
+            // Per-dimension fan-out (toggle OFF), over the whole-book context concatenated from the windows.
             var bookContextSection = BuildBookContextSection(
                 string.Join("\n\n", windows.Select(w => w.Text)));
             var (fanned, failedDimensions) = await RunPerDimensionFanOutAsync(
@@ -1067,12 +920,9 @@ public class BookReviewService
             failedUnits = failedDimensions;
             totalUnits = Dimensions.Length;
 
-            // b7 SHOWN-SET on the legacy path: this path concatenates EVERY window's text into ONE context, so the
-            // model is shown every chapter and the visibility gate is (correctly) a no-op — but it is STAMPED, not
-            // left null, so the property "every persisted anchor was seen by its author" holds on BOTH paths rather
-            // than being an accident of which toggle is on. It is derived from what the windows actually printed,
-            // not from chaptersByOrder: a genuinely empty chapter is never rendered into any window, so it is not
-            // something the model saw, and an anchor to it would be a guess here too.
+            // SHOWN-SET on this path: every rendered chapter. The visibility gate is then a no-op, but it is
+            // STAMPED, not left null, so "every persisted anchor was seen by its author" holds on both paths. Taken
+            // from what the windows printed, not chaptersByOrder: an empty chapter is never rendered.
             var legacyShownOrders = windows
                 .SelectMany(w => w.IncludedChapterOrders)
                 .Distinct().OrderBy(o => o).ToArray();
@@ -1082,33 +932,18 @@ public class BookReviewService
                     StampShownSet(bucket, legacyShownOrders);
             }
 
-            // be-c02 + be-c03: the legacy path reviews the WHOLE book in ONE concatenated context (not per-window),
-            // so there is no partial coverage to reason about here — EVERY chapter order is reviewed together, and
-            // every chapter order is therefore also REVIEWABLE. Seed BOTH sets from the SAME source, in ONE loop, so
-            // they can never drift apart:
-            //   • reviewedPrimaryOrders (be-c02) scopes the delete-vanished-open pass. Without the seed the set would
-            //     be empty here and the delete would NEVER fire, silently preserving regenerated noise.
-            //   • totalReviewableOrders (be-c03) is the denominator of b3's book-wide (no-anchor) superset rule.
-            // Because the two are IDENTICAL on this path, `reviewed ⊇ reviewable` holds on EVERY legacy build and
-            // the book-wide rule fires exactly as it did before be-c03: no behavior change here. The P1-2
-            // immortal-orphan bug is WINDOWED-ONLY — only that path derives `reviewed` from window PRIMARIES, and the
-            // windower SKIPS genuinely empty chapters, so its `reviewed` could never cover the raw chapter set.
-            // KEEP THEM WELDED: seeding `reviewed` from the rendered chapters alone while leaving `reviewable` at the
-            // raw keys (or vice versa) would re-open exactly that hole on this path.
+            // This path reviews the whole book in ONE context, so every chapter is both reviewed and reviewable.
+            // Seed BOTH sets from the same source in one loop: without the seed the delete-vanished-open pass
+            // would never fire here, and seeding them from different sources (rendered vs raw chapters) re-opens
+            // the hole where vanished book-wide findings are never deleted.
             foreach (var order in chaptersByOrder.Keys)
             {
                 reviewedPrimaryOrders.Add(order);
                 totalReviewableOrders.Add(order);
             }
 
-            // wb4-c06 coverage provenance for the RETURNED result on the legacy path. chaptersReviewedCount /
-            // chaptersTotalCount are otherwise assigned ONLY inside the windowed block above, so without this the
-            // returned BookReviewBuildResult reports 0/0 even though PersistPreservingStatusAsync writes HONEST
-            // coverage (reviewed == total == chapter count, from reviewedPrimaryOrders / chaptersByOrder.Count on
-            // this path). Mirror that persisted coverage here so the result agrees with what is stored: the whole
-            // book is reviewed in one concatenated context, so every chapter is both reviewable and reviewed.
-            // (windowCountForResult stays 0 — the legacy path has no windows; its message uses the dimensions
-            // wording, not the windowed coverage string, so the 0 window count never leaks into user-facing text.)
+            // The returned coverage must equal what the persist step stores (reviewed == total == chapter count).
+            // windowCountForResult stays 0: this path's message uses the dimensions wording, so it never shows.
             chaptersReviewedCount = reviewedPrimaryOrders.Count;
             chaptersTotalCount = chaptersByOrder.Count;
         }
@@ -1116,21 +951,14 @@ public class BookReviewService
         ct.ThrowIfCancellationRequested();
 
         // 4 + 5. UNION across dimensions and DEDUP by BookFinding.ComputeDedupKey(dimension, primaryOrder,
-        //         rationale). First occurrence wins; later duplicates are merged away. This runs ONCE over the
-        //         fully accumulated (all windows + reduce passes) set.
-        //
-        //         The model's chapter references are UNTRUSTED (it invents orders, and has been seen reading one
-        //         out of a chapter TITLE — a 1-chapter book whose only chapter is titled "פרק 16" got anchors
-        //         claiming orders 1 and 16). ChapterAnchorResolver resolves each one against the REAL chapters —
-        //         by order, then by title, else DROP — so a phantom anchor is never persisted with an empty
-        //         chapterId. See ChapterAnchorResolver.LogResolution: the drops are never swallowed silently.
-        //         b4: UnionAndDedup also runs the NEAR-DUPLICATE COLLAPSE after the exact-key dedup. The key is a
-        //         SHA-256 of the exact prose, so it cannot absorb the model's re-wording of the same finding (book
-        //         2cf6fcf2: 20 rows, 20 distinct keys, ~10 real findings — one tone finding emitted FOUR times).
-        //         The collapse is BUILD-TIME only and moves no stored key, so Status preservation is untouched.
+        //         rationale), first occurrence wins, ONCE over the whole accumulated set. The model's chapter
+        //         references are UNTRUSTED (it invents orders, even reads one out of a chapter title such as
+        //         "פרק 16"): ChapterAnchorResolver resolves each against the REAL chapters (order, then title,
+        //         else DROP) and LogResolution reports the drops. The NEAR-DUPLICATE COLLAPSE then absorbs the
+        //         model's re-wordings the exact-prose key cannot; it is build-time only and moves no stored key.
         var anchorResolver = new ChapterAnchorResolver(chaptersByOrder);
 
-        // b7 gate coverage, measured BEFORE the dedup collapses anything: how many of the findings this build
+        // Gate coverage, measured BEFORE the dedup collapses anything: how many of the findings this build
         // produced carry the shown-set of the pass that wrote them. Every production pass stamps one, so this
         // should equal the total — and when it does not, the log below says so instead of silently degrading.
         var allItems = perDimension.Where(d => d != null).SelectMany(d => d!).ToList();
@@ -1139,30 +967,16 @@ public class BookReviewService
         var deduped = UnionAndDedup(perDimension, anchorResolver, builtWithModel, lang, synthesisMerges, _logger);
         anchorResolver.LogResolution(_logger, bookId, lang, gatedFindings, allItems.Count);
 
-        // Shared repair config + Mode for BOTH the glossary (5b) and dynamic (5c) stages below. Hoisted here so
-        // the two seams read the SAME Mode and mirror UnifiedAnalysisService.ApplyAnalysisRepairAsync, where Mode
-        // selects WHICH deterministic/dynamic stage runs under the Enabled/PerType gate. repairMode defaults to
-        // Off when the block is null (a null block is a full no-op, exactly like Enabled=false).
+        // Shared repair config + Mode for both the glossary (5b) and dynamic (5c) stages, as in
+        // UnifiedAnalysisService.ApplyAnalysisRepairAsync: Mode selects which stage runs under the Enabled/PerType
+        // gate. A null block means Mode Off (a full no-op, like Enabled=false).
         var repairCfg = _aiOptions.Value.AnalysisRepair;
         var repairMode = repairCfg?.Mode ?? Ai.AnalysisRepairMode.Off;
 
-        // 5a-gate. be-c02 — the LAYER gate (Enabled + PerType-allows "BookReview"), evaluated ONCE for BOTH
-        //     stages below and logged ONCE, mirroring UnifiedAnalysisService.ApplyAnalysisRepairAsync's single
-        //     per-call gate log. Enabled/PerType is a whole-LAYER knob: when it closes, NEITHER the glossary
-        //     (5b) nor the dynamic (5c) stage runs, whatever Mode says. Evaluating it here fixes an OBSERVABILITY
-        //     asymmetry the h1 todo left behind one layer up from the predicate it de-duplicated:
-        //       - the glossary skip used to be logged only from INSIDE ApplyGlossaryToFindings, which under
-        //         Mode=Off/Dynamic is never CALLED — so half the layer vanished silently under 2 of the 4 Modes;
-        //       - the dynamic skip was logged unconditionally, so a Mode=Off build emitted exactly ONE line that
-        //         named only the dynamic stage, reading as "just the dynamic stage was gated out" when in fact
-        //         the ENTIRE layer was.
-        //     One line naming BOTH stages (and the Mode it did not need to consult) removes the asymmetry AND
-        //     today's DOUBLE line under Mode=GlossaryThenDynamic, where the two hooks logged the same reason
-        //     twice. Debug ONLY: a gated-out type is a normal steady state (BookReview is routinely absent from
-        //     a PerType allowlist) and must never rise to INFO/WARN.
-        //     NOTE: ApplyGlossaryToFindings KEEPS its own identical Enabled/PerType gate — deliberate
-        //     defence-in-depth for the other callers/tests that drive it directly; this hoist short-circuits
-        //     ahead of it rather than replacing it.
+        // 5a. The LAYER gate (Enabled + PerType allows "BookReview"), evaluated and logged ONCE for both stages:
+        //     when it closes NEITHER stage runs, whatever Mode says, and one line names both, so no Mode hides a
+        //     stage's skip or logs it twice. Debug only: a gated-out BookReview is a normal steady state.
+        //     ApplyGlossaryToFindings keeps its own identical gate for callers and tests that drive it directly.
         var repairLayerGateReason = Ai.AnalysisRepairGate.Evaluate(repairCfg, AnalysisType.BookReview.ToString());
         var repairLayerGateOpen = repairLayerGateReason == Ai.AnalysisRepairGateReason.Allowed;
         if (!repairLayerGateOpen)
@@ -1174,27 +988,13 @@ public class BookReviewService
                 AnalysisType.BookReview, repairLayerGateReason, bookId, lang, repairMode);
         }
 
-        // 5b. f5-wire JOB 2 — DETERMINISTIC GLOSSARY SAFETY NET over the finalised findings, BEFORE persist.
-        //     BookReview runs on the SAME gemma4:12b as LiteraryAnalysis and emits the SAME structured Hebrew
-        //     prose (findings[].rationale / suggestedAction), which leaks English terms STOCHASTICALLY — yet it
-        //     never flows through UnifiedAnalysisService.ApplyAnalysisRepairAsync (that seam feeds RunAsync/
-        //     streaming, not this whole-book engine), so the glossary must be hooked HERE. It Hebraises each
-        //     finding's Rationale + (non-null) SuggestedAction IN PLACE, touching NOTHING else. Gated on the
-        //     repair layer (Enabled + PerType-allows "BookReview") and a Hebrew book; NO new LLM (glossary
-        //     only). Fail-safe: it can NEVER throw into the build — on any fault the un-repaired findings are
-        //     persisted. Placed AFTER UnionAndDedup deliberately: DedupKey is derived from the RAW model
-        //     rationale there, so leaving it untouched here keeps Status preservation stable across rebuilds
-        //     (the model re-emits the same leak, we re-derive the same key) — the repair is display-only.
-        //     MODE GATE: runs ONLY when Mode is Glossary or GlossaryThenDynamic, mirroring the glossary stage in
-        //     UnifiedAnalysisService.ApplyAnalysisRepairAsync EXACTLY. Under the SHIPPED default (Mode=GlossaryThenDynamic)
-        //     this glossary stage still runs; Mode=Off / Dynamic now correctly SKIP it here
-        //     just as they do on the RunAsync seam (was previously un-gated, a Mode contract violation).
-        //     ApplyGlossaryToFindings keeps its own Enabled/PerType gate (belt-and-braces).
-        //     be-c06: the predicate itself lives ONCE, on the enum (AnalysisRepairModeExtensions.RunsGlossary) —
-        //     the "mirrors UnifiedAnalysisService EXACTLY" claim above is now enforced by construction (one
-        //     shared predicate) rather than by two longhand copies that had to be kept in step by hand.
-        //     be-c02: the Enabled/PerType half is the HOISTED repairLayerGateOpen above (evaluated + logged once
-        //     for the whole layer), so this seam now reads exactly like 5c: layer gate AND Mode-selects-stage.
+        // 5b. DETERMINISTIC GLOSSARY repair of English-term leaks in each finding's Rationale + SuggestedAction,
+        //     in place. This engine never passes through UnifiedAnalysisService.ApplyAnalysisRepairAsync, so the
+        //     hook lives here. Runs when the layer gate is open, Mode selects it (the shared
+        //     AnalysisRepairModeExtensions.RunsGlossary) and the book is Hebrew; no LLM call; a fault persists the
+        //     un-repaired findings.
+        //     Keep it AFTER UnionAndDedup: DedupKey hashes the RAW rationale, so a display-only repair here keeps
+        //     the key, and with it Status preservation, stable across rebuilds.
         if (repairLayerGateOpen && repairMode.RunsGlossary())
         {
             try
@@ -1216,44 +1016,20 @@ public class BookReviewService
             }
         }
 
-        // 5c. d4-wire — DYNAMIC span-scoped repair, layered AFTER the glossary above per Ai:AnalysisRepair.Mode
-        //     (AnalysisRepairMode). GATED exactly like ApplyGlossaryToFindings above (Enabled + PerType-allows
-        //     "BookReview") PLUS Mode — Mode is an ADDITIONAL knob layered UNDER Enabled/PerType, never a
-        //     substitute for them, so a null block / Enabled=false / a PerType exclusion must disable this
-        //     block too, regardless of Mode. Runs ONLY when that gate passes AND Mode is Dynamic or
-        //     GlossaryThenDynamic — under the SHIPPED default (Mode=GlossaryThenDynamic) this block DOES run
-        //     (after the glossary above); Mode=Glossary/Off is the rollback that skips it. When it runs, it repairs the SAME finalised findings'
-        //     Rationale + (non-null) SuggestedAction IN PLACE via DynamicTermRepairService.RepairFindingsAsync
-        //     (bidirectional, unlike the Hebrew-only glossary), touching nothing else. Fail-safe: can NEVER
-        //     throw into the build; on any fault the un-repaired (or glossary-only-repaired) findings persist.
-        //     be-c06: the Mode half of this gate is the SHARED predicate (AnalysisRepairModeExtensions.RunsDynamic),
-        //     the same one UnifiedAnalysisService.ApplyAnalysisRepairAsync's dynamic stage calls. Enabled/PerType
-        //     still gate FIRST and independently — RunsDynamic() answers ONLY "does this Mode select the stage".
-        // h1-observable-gate-skip: the Enabled/PerType half of this gate is OBSERVABLE — it names WHICH of the
-        // three reasons (null block / Enabled=false / PerType exclusion) closed it, since each has a different
-        // fix. A Mode that simply does not select the dynamic stage (e.g. Mode=Glossary) is NOT logged, that is
-        // ordinary stage selection, not a silently-skipped type. Byte-identical gate semantics to the original
-        // inline expression: `cfg is not null && cfg.Enabled && PerTypeAllows(cfg, "BookReview")` <=>
-        // `Evaluate(...) == Allowed`.
-        // be-c02: that evaluation + its Debug line now live ONCE at 5a-gate above, covering BOTH stages, because
-        // the reason is a property of the LAYER, not of this stage — logging it here (and only here) made a
-        // Mode=Off build report the dynamic stage as the only thing gated out while the glossary half of the
-        // path stayed invisible, and made a Mode=GlossaryThenDynamic build log the same reason twice.
+        // 5c. DYNAMIC span-scoped repair (DynamicTermRepairService.RepairFindingsAsync, bidirectional, unlike the
+        //     Hebrew-only glossary), after the glossary, on the same fields in place. Mode (the shared
+        //     AnalysisRepairModeExtensions.RunsDynamic) only selects the stage UNDER the layer gate, never
+        //     replaces it. Mode=Glossary/Off is the rollback that skips it; a Mode that does not select a stage is
+        //     not logged. A fault persists the un-repaired (or glossary-only) findings.
         var dynamicGateOpen = repairLayerGateOpen && repairMode.RunsDynamic();
         if (dynamicGateOpen)
         {
             try
             {
-                // e3: fetch the per-book proper-noun LEAVE set LAZILY, ONLY inside this dynamic gate — under
-                // the rollback Mode=Glossary/Off this gate never opens, so it never hits the DbContext. Deterministic +
-                // fail-safe (empty set on any fault / missing book = current behavior); the outer try/catch below
-                // also covers an unforeseen throw, so a fetch fault can never fail persistence.
-                //
-                // final-r02: pass the SAME `lang` handed to RepairFindingsAsync below — the review language this
-                // build is scoped to. The repair layer resolves the classifier's expected script from it, and the
-                // provider resolves its HARVEST direction from it through the same helper, so harvest and classify
-                // agree BY CONSTRUCTION. (The provider used to key the harvest on the book's STORED language, which
-                // could disagree with `lang` and leave the entity lever inert in the disagreeing direction.)
+                // Fetch the per-book proper-noun LEAVE set only inside this gate, so the rollback Modes never hit
+                // the DbContext. It returns an empty set on any fault or a missing book.
+                // Pass the SAME `lang` as RepairFindingsAsync below: the provider's harvest direction and the
+                // repair layer's expected script both derive from it, so they must agree.
                 var bookEntities = await _bookEntityProvider.GetEntitiesAsync(bookId, lang, ct).ConfigureAwait(false);
                 var dynamicRepairedFindings = await _dynamicTermRepair.RepairFindingsAsync(deduped, lang, bookEntities, ct)
                     .ConfigureAwait(false);
@@ -1272,44 +1048,23 @@ public class BookReviewService
             }
         }
 
-        // 6. TOTAL FAILURE: the ENTIRE accumulated + reduced set deduped to ZERO fresh findings — every window
-        //    AND both reduce passes produced nothing usable (errored/unparseable OR all-empty). This is the
-        //    same guard as the single-combined path (wb2-c05), now over the whole windowed set: keying on the
-        //    produced-finding count catches the errored AND the empty case, and covers findings dropped by the
-        //    rationale filter in UnionAndDedup. A total failure must NOT persist (see below).
+        // 6. TOTAL FAILURE: the whole accumulated + reduced set deduped to ZERO findings. Keying on the deduped
+        //    count catches errored, empty and rationale-filtered output alike. A total failure must NOT persist.
         var totalFailure = deduped.Count == 0;
 
-        // 7. PERSIST preserving user-set Status across the rebuild — ONLY when fresh findings were produced, and
-        //    exactly ONCE over the FULL set. On a total failure we SKIP the persist entirely so the cached
-        //    review survives a bad build; running it with an empty incoming set would delete every still-open
-        //    cached finding. Persisting once (not per window) is what keeps the delete-vanished-open loop from
-        //    wiping earlier windows' findings — the whole set is `incoming` together.
-        // data-c01 HONEST coverage to PERSIST alongside the findings so the status probe survives a reload:
-        //   • reviewed = reviewedPrimaryOrders.Count — the honest reviewed set on BOTH paths (windowed:
-        //     SUCCESS-only primaries; legacy: seeded with every chapter order above, since the whole book is
-        //     reviewed in one concatenated context). Equals chaptersReviewedCount on the windowed path.
-        //   • total = the reviewable denominator: chaptersTotalCount on the windowed path; the whole-book chapter
-        //     count (chaptersByOrder.Count) on the legacy path, where chaptersTotalCount stays 0 (it is only set
-        //     inside the singleCombined block). This keeps the legacy path persisting honest full coverage
-        //     (reviewed == total == chapter count) rather than 0/0.
+        // 7. PERSIST preserving user-set Status, ONCE over the full set and ONLY when findings were produced:
+        //    an empty incoming set would delete every still-open cached finding, so a total failure skips it and
+        //    the cached review survives. Coverage is persisted with the findings so the status probe survives a
+        //    reload: reviewed = reviewedPrimaryOrders, total = the reviewable denominator.
         var persistedReviewed = reviewedPrimaryOrders.Count;
         var persistedTotal = singleCombined ? chaptersTotalCount : chaptersByOrder.Count;
-        // b2: the book's REAL chapter orders, threaded into the persist step so its scoped delete can tell a
-        // "real chapter that was not reviewed this build" (PRESERVE — the be-c02 rule) from an "anchor order that
-        // is no chapter of this book at all" (an INVALID/phantom anchor, which must NOT block deletion forever).
-        // reviewedPrimaryOrders is always a SUBSET of this set on both paths (window primaries and the legacy
-        // whole-book seed are both derived from chaptersByOrder), which is exactly why a phantom order could never
-        // enter it — and so, pre-fix, could never be deleted.
+        // The book's REAL chapter orders let the scoped delete tell a real chapter not reviewed this build
+        // (PRESERVE) from an anchor order that is no chapter of this book (a phantom, which must not block
+        // deletion forever).
         var realChapterOrders = chaptersByOrder.Keys.ToHashSet();
-        // be-c03: the three sets travel TOGETHER into the persist step, and the containment chain
-        // reviewed ⊆ reviewable ⊆ real holds on BOTH paths by construction:
-        //   • windowed — reviewed = the primaries of windows that PRODUCED findings; reviewable = the primaries of
-        //     ALL windows (empty chapters are never windowed, so reviewable ⊊ real on a book with one); real = every
-        //     Chapters row.
-        //   • legacy   — reviewed = reviewable = real (the whole book in one context; seeded in one loop above).
-        // totalReviewableOrders.Count is also exactly `persistedTotal` on both paths (chaptersTotalCount on the
-        // windowed path, chaptersByOrder.Count on the legacy one), so the coverage DENOMINATOR the user reads and the
-        // set the book-wide delete rule measures against are the same thing, said twice.
+        // The three sets travel together: reviewed ⊆ reviewable ⊆ real on both paths, and
+        // totalReviewableOrders.Count equals persistedTotal, so the denominator the user reads is the set the
+        // book-wide delete rule measures against.
         if (!totalFailure)
             await PersistPreservingStatusAsync(
                 bookId, lang, deduped, reviewedPrimaryOrders, totalReviewableOrders, realChapterOrders,
@@ -1318,14 +1073,10 @@ public class BookReviewService
         var totalNow = await _db.BookFindings.CountAsync(
             f => f.BookId == bookId && f.Language == lang, ct);
 
-        // wb4-c06 HONEST coverage tail. The windowed (default) path speaks in chapters/windows/passes; the
-        // legacy per-dimension path keeps its dimensions wording. The success/partial message leads with the
-        // honest "Reviewed N/N chapters across W windows" claim (+ a continuity note and a failed-window count
-        // when relevant), so the FE never has to trust a possibly-truncated single call. No em-dash (U+2014)
-        // anywhere — a regular hyphen only. `coverage` is the shared HONEST prefix.
-        // be-c01: an EMPTY window is named EXPLICITLY here (it is not in failedUnits, so the "N window(s) failed"
-        // clause below would never mention it, and a silently-degraded coverage number is how this class of bug
-        // hides). It rides the shared `coverage` prefix, so it shows in BOTH the success and the partial message.
+        // The windowed path's message leads with the "Reviewed N/N chapters across W windows" coverage prefix;
+        // the per-dimension path keeps its dimensions wording. No em-dash (U+2014) in these strings. An EMPTY
+        // window is named in the shared prefix because it is not in failedUnits, so "N window(s) failed" never
+        // mentions it.
         var coverage = $"Reviewed {chaptersReviewedCount}/{chaptersTotalCount} chapters across " +
                        $"{windowCountForResult} window(s)" +
                        (ranContinuityReduce ? " + continuity pass" : string.Empty) +
@@ -1345,9 +1096,8 @@ public class BookReviewService
         }
         else if (failedUnits > 0)
         {
-            // PARTIAL warning: some windows (or, in the legacy path, dimensions) failed but others produced
-            // findings. Surfaced as Succeeded-with-warning carrying the failed count. Preserve the "warning"
-            // token + the failed count the FE red-banner / warn logic keys on, now on the honest coverage line.
+            // PARTIAL: some windows (or dimensions) failed but others produced findings. Succeeded with a
+            // warning; keep the "warning" token and the failed count, which the FE warn logic keys on.
             msg = singleCombined
                 ? $"Whole-book review built with warnings: {coverage}, {failedUnits} window(s) failed " +
                   $"({deduped.Count} findings)."
@@ -1363,12 +1113,9 @@ public class BookReviewService
 
         if (jobId.HasValue)
         {
-            // wb4-c06: stamp the TRANSIENT build-shape onto the job BEFORE the terminal status, so the SAME
-            // terminal progress poll that observes Succeeded/Failed also carries the window/continuity/failed-
-            // window counts. These are build-time-only (the persisted status probe reports 0/false), so this
-            // live progress payload is the FE's channel for the "N windows[, continuity pass]" detail + the
-            // "N windows failed" partial warning. Values mirror the returned result exactly (0/false/failedUnits
-            // on the legacy per-dimension path, where windowCount is 0 so the FE hides the window detail).
+            // Stamp the build-time-only shape BEFORE the terminal status, so the poll that sees Succeeded/Failed
+            // also carries it: the status probe reports 0/false, so this is the FE's only channel for the window
+            // detail and the failed-window warning. Values equal the returned result's.
             _progress.SetBookReviewShape(jobId.Value, windowCountForResult, ranContinuityReduce, failedUnits);
             _progress.SetStatus(
                 jobId.Value,
@@ -1384,9 +1131,8 @@ public class BookReviewService
             NoOp = false,
             BriefsMissing = false,
             FindingCount = totalNow,
-            FailedDimensions = failedUnits,   // back-compat (wb2-c05): failed WINDOW count on the windowed path
-            // wb4-c06 coverage provenance (precise per-build counts; the status probe reports the persisted
-            // subset). FailedWindows is the clearly-named twin of FailedDimensions on the windowed path.
+            FailedDimensions = failedUnits,   // failed WINDOW count on the windowed path
+            // Per-build counts; the status probe reports only the persisted subset.
             ChaptersReviewed = chaptersReviewedCount,
             ChaptersTotal = chaptersTotalCount,
             WindowCount = windowCountForResult,
@@ -1428,9 +1174,8 @@ public class BookReviewService
                 perDimension[index] = await RunDimensionAsync(
                     Dimensions[index], lang, bookContextSection, ct);
 
-                // The tracker owns the completion COUNT now — it increments per call under the entry lock —
-                // so pass this dimension's 1-based INDEX, matching the ChunkStarted above. The local
-                // Interlocked tally this used to keep is gone: two counters for one number is how they drift.
+                // The tracker owns the completion COUNT — it increments per call under the entry lock —
+                // so pass this dimension's 1-based INDEX, matching the ChunkStarted above.
                 if (jobId.HasValue)
                     _progress.ChunkCompleted(jobId.Value, index + 1, Dimensions.Length);
             }
@@ -1478,7 +1223,7 @@ public class BookReviewService
 
     /// <summary>
     /// Window framing passed to <see cref="RunCombinedCallAsync"/> to select the WINDOWED prompt
-    /// (wb4-c03 <see cref="PromptFactory.BuildBookReviewWindowPrompt"/>). <see cref="WindowIndex"/> is 1-BASED
+    /// (<see cref="PromptFactory.BuildBookReviewWindowPrompt"/>). <see cref="WindowIndex"/> is 1-BASED
     /// (the frame says "window X of N"); <see cref="FirstOrder"/> / <see cref="LastOrder"/> are the min/max
     /// PRIMARY chapter orders the window is responsible for, so the frame names exactly the chapters shown
     /// (overlap chapters excluded).
@@ -1486,38 +1231,13 @@ public class BookReviewService
     private readonly record struct WindowFrame(int WindowIndex, int WindowCount, int FirstOrder, int LastOrder);
 
     /// <summary>
-    /// Runs ONE combined review call for a single window of the windowed MAP path: prepends the shared
-    /// [BOOK_CONTEXT] to the wb4-c03 <see cref="PromptFactory.BuildBookReviewWindowPrompt"/> for
-    /// <paramref name="window"/>, calls the router with <see cref="AiTaskType.BookReview"/>, and parses the
-    /// multi-dimension findings[] via the shared <see cref="UnifiedAnalysisService.ExtractJson"/> extractor.
-    /// Returns the parsed findings, or NULL when the model errors or the output cannot be parsed (the caller
-    /// treats null as a window failure). Mirrors <see cref="RunDimensionAsync"/>'s request shape +
-    /// null-on-failure contract.
-    /// NOTE the EMPTY case is NOT collapsed into null here: a parsed-but-zero-finding result is returned as an
-    /// EMPTY list and CLASSIFIED by the caller (<see cref="WindowOutcomes.Classify"/>), because the windowed caller
-    /// treats it as a suspected truncation (be-c01) while other shapes may not. Do not "simplify" empty to null:
-    /// the two carry different information (nothing parsed vs nothing reported).
-    ///
-    /// NIT-7: <paramref name="window"/> is a REQUIRED parameter, not optional. It used to default to null with a
-    /// ternary selecting <see cref="PromptFactory.BuildBookReviewCombinedPrompt"/> (the whole-book, non-windowed
-    /// prompt) for the null case — but this method has exactly ONE call site (inside the windowed MAP loop in
-    /// <see cref="RunBuildAsync"/>), and it always constructs and passes a <see cref="WindowFrame"/>. The
-    /// non-windowed branch was therefore unreachable in production; confirmed by grep before removing it, per
-    /// house discipline that a comment/branch asserting reachability is a finding until verified. If a future
-    /// caller genuinely needs the non-windowed combined prompt again, call
-    /// <see cref="PromptFactory.BuildBookReviewCombinedPrompt"/> directly rather than reviving an optional
-    /// parameter that silently changes this method's prompt shape.
-    ///
-    /// b7 SHOWN-SET. <paramref name="shownOrders"/> is the set of chapter orders THIS call's [BOOK_CONTEXT]
-    /// actually displays — a window shows only its own chapters (primaries + overlap), not the whole book. It is
-    /// used TWICE, and the two uses are the whole point:
-    ///   • it is appended to the prompt as the explicit anchor ALLOWLIST (the model is told which orders exist
-    ///     for it), and
-    ///   • it is STAMPED on every parsed finding (<see cref="BookFindingItem.VisibleChapterOrders"/>) so
-    ///     <see cref="ChapterAnchorResolver"/> can DROP an anchor to a chapter this call never saw — even when
-    ///     that chapter is perfectly real, which is exactly the mis-anchoring b1's resolver could not catch.
-    /// A null shown-set leaves both off (unconstrained), preserving the pre-b7 behaviour for any caller that
-    /// cannot state what it displayed.
+    /// Runs ONE combined review call for one window: [BOOK_CONTEXT] + <see cref="PromptFactory.BuildBookReviewWindowPrompt"/>,
+    /// routed as <see cref="AiTaskType.BookReview"/>. Returns NULL on a model error or unparseable output (a
+    /// window failure), and an EMPTY list for parsed-but-zero findings, which the caller classifies
+    /// (<see cref="WindowOutcomes.Classify"/>) as a suspected truncation: do not collapse empty into null.
+    /// <paramref name="shownOrders"/> (the orders this call displays, primaries + overlap) become the anchor
+    /// ALLOWLIST and are STAMPED on every finding (<see cref="BookFindingItem.VisibleChapterOrders"/>) so
+    /// <see cref="ChapterAnchorResolver"/> drops an anchor to a real chapter this call never saw; null leaves both off.
     /// </summary>
     private async Task<List<BookFindingItem>?> RunCombinedCallAsync(
         string lang,
@@ -1558,11 +1278,9 @@ public class BookReviewService
                 return null;
             }
 
-            // be-c05: parsed through the defensive two-stage parser, so a stray/malformed `merges` key (which THIS
-            // pass's prompt never even asks for) cannot throw on the whole document and sink a window's findings.
-            // The findings tri-state is IDENTICAL to the old strict parse — and it is load-bearing for be-c01:
-            // an explicit `"findings": null` is a FAILURE (null), while an ABSENT key or `[]` is an EMPTY list that
-            // the caller classifies as a SUSPECTED TRUNCATION. Do not collapse them.
+            // The two-stage parser keeps a malformed `merges` key from sinking a window's findings. The findings
+            // tri-state is load-bearing: `"findings": null` is a FAILURE (null), while an ABSENT key or `[]` is an
+            // EMPTY list the caller classifies as a suspected truncation. Do not collapse them.
             var parsed = BookReviewResponseParser.Parse(json, DeserializeOpts, scope, _logger);
             if (parsed.Findings == null)
             {
@@ -1573,7 +1291,7 @@ public class BookReviewService
             StampShownSet(parsed.Findings, shownOrders);
             return parsed.Findings;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -1585,12 +1303,10 @@ public class BookReviewService
         }
     }
 
-    // ─── b7: the SHOWN-SET seam (one helper pair, used by EVERY anchor-bearing pass) ──────────────────
-
     /// <summary>
-    /// b7: renders the anchor ALLOWLIST clause for a pass, ready to append to its instruction (with the blank-line
+    /// Renders the anchor ALLOWLIST clause for a pass, ready to append to its instruction (with the blank-line
     /// separator every block in these prompts uses). A NULL shown-set means the caller declared no visibility, so
-    /// nothing is appended and the prompt is byte-identical to its pre-b7 shape; an EMPTY set is a real statement
+    /// nothing is appended; an EMPTY set is a real statement
     /// ("this pass shows you no chapter orders") and DOES emit a clause. Single-sourced through
     /// <see cref="PromptFactory.BuildChapterAnchorAllowlistRule"/> so the sentence the model reads and the set the
     /// resolver enforces are rendered from the SAME collection.
@@ -1601,7 +1317,7 @@ public class BookReviewService
             : "\n\n" + _promptFactory.BuildChapterAnchorAllowlistRule(lang, shownOrders);
 
     /// <summary>
-    /// b7: stamps the emitting pass's shown-set onto every finding it produced, which is what lets
+    /// Stamps the emitting pass's shown-set onto every finding it produced, which is what lets
     /// <see cref="ChapterAnchorResolver"/> — running LATER, once, over the whole accumulated set in
     /// <see cref="UnionAndDedup"/> — still know WHICH chapters each individual finding's author could see. Without
     /// this the resolver only knows the book's chapters, and a window-2 finding anchored to a window-1 chapter is
@@ -1615,50 +1331,17 @@ public class BookReviewService
             f.VisibleChapterOrders = shownOrders;
     }
 
-    // ─── Synthesis reduce pass (wb4-c04) ──────────────────────────────────────────────────────────
-    //
-    // be-c09 (P2-7): the digest RENDERING this pass reads — the rationale caps, the no-anchor token, and both
-    // reduce digests themselves — now lives in BookReviewDigests. What remains here is the PASS: the model call,
-    // its prompt, and the parse.
-
     /// <summary>
-    /// SYNTHESIS reduce pass (wb4-c04). Runs ONCE after the window MAP over the FULL accumulated finding set.
-    /// Builds a COMPACT digest — one terse line per accumulated finding (<c>dimension | chapterOrder |
-    /// rationale[..140]</c>), stripping evidence + suggestedAction so the digest fits the model window even for
-    /// ~100 findings — prepends the FULL (untrimmed) <paramref name="bookBrief"/> in [BOOK_CONTEXT], and calls
-    /// the model with <see cref="PromptFactory.BuildBookReviewSynthesisPrompt"/> to (1) add holistic book-level
-    /// findings the per-window passes could not see and (2) reconcile/merge the accumulated set. Output is the
-    /// SAME BookReviewResult/{findings:[BookFindingItem]} shape as the combined call, parsed identically.
-    ///
-    /// BUDGET: the [WINDOW_FINDINGS] digest is capped to the same token budget the assembler used
-    /// (<see cref="BookContextAssembler.ResolveBudgetTokens"/>) minus the brief block. If the full digest would
-    /// exceed the budget it is capped by dropping the LOWEST-severity findings first (highest severity kept)
-    /// and the cap is LOGGED (no silent truncation).
-    ///
-    /// FAILURE: mirrors <see cref="RunCombinedCallAsync"/>'s null-on-failure contract. On a model error /
-    /// unparseable output this returns NULL, which the caller treats as ZERO synthesis findings — NOT a
-    /// total-build failure, since the windows already produced coverage. Reports exactly ONE progress chunk.
-    ///
-    /// b8 MERGE MAP: the pass also returns the model's optional <c>merges</c> map, VALIDATED against the ids this
-    /// digest actually printed (<see cref="SynthesisMergeMap.Resolve"/>). It is the reduce's only way to REMOVE a
-    /// finding; without it, "merge these two" could only ever be expressed by ADDING a third. The resolution is
-    /// produced whether or not the kill-switch is on — with the switch OFF it is measured and logged, never applied.
-    ///
-    /// AND THE PROMPT ASKS FOR IT EITHER WAY (be-c06). <see cref="PromptFactory.BuildBookReviewSynthesisPrompt"/>
-    /// takes no switch and carries the merge contract in both states, by design: the OFF state is a MEASURE state,
-    /// and a measurement taken against an input the ON build would not receive would be worthless. The consequence is
-    /// stated plainly rather than hidden — an OFF build is NOT a pre-b8 build, because the model answers the b8
-    /// prompt (id column, 260-char cap, "express a merge ONLY through `merges`") in both. See
-    /// <see cref="SynthesisMergeMap"/>, KILL-SWITCH.
+    /// SYNTHESIS reduce pass, ONCE after the window MAP: the full <paramref name="bookBrief"/> plus a terse digest
+    /// line per accumulated finding go to <see cref="PromptFactory.BuildBookReviewSynthesisPrompt"/>, which adds
+    /// book-level findings no window could see and proposes merges. The digest is capped to the assembler's budget minus the brief block, dropping the
+    /// LOWEST-severity lines first and logging the cap. NULL on a model error or unparseable output (zero synthesis
+    /// findings, not a build failure). The <c>merges</c> map is validated against the ids the digest printed (<see cref="SynthesisMergeMap.Resolve"/>)
+    /// whether or not the kill-switch is on; OFF measures and logs it, never applies it. The prompt asks for merges
+    /// in both states, so an OFF build is NOT the build without merge support. See <see cref="SynthesisMergeMap"/>.
     /// </summary>
-    /// <param name="characterRegister">
-    /// be-c02: the same suppression-filtered register the windows carry, rendered ONCE here (this pass runs
-    /// once, so there is no per-window multiplier) into the same <c>[BOOK_CHARACTERS]</c> block. The synthesis
-    /// pass sees NO chapter text at all - its whole view of the book is the BookBrief plus the digest - so a
-    /// holistic character observation ("this character is named in nine chapters and never resolved") has no
-    /// other way to know who the cast is. Its cost is subtracted from the DIGEST's budget below, not added on
-    /// top of it.
-    /// </param>
+    /// <param name="characterRegister">Rendered once into <c>[BOOK_CHARACTERS]</c>, the pass's only view of the
+    /// cast (it sees no chapter text); its cost comes out of the digest's budget.</param>
     private async Task<SynthesisOutcome?> RunSynthesisAsync(
         BookBrief bookBrief,
         IReadOnlyList<BookFindingItem> accumulatedFindings,
@@ -1671,7 +1354,7 @@ public class BookReviewService
         try
         {
             var briefBlock = BookContextAssembler.FormatBookBrief(bookBrief);
-            // be-c02. The register block occupies the SAME window as the digest, so the digest's budget must be
+            // The register block occupies the SAME window as the digest, so the digest's budget must be
             // reduced by it exactly as it already is by the brief block. Passed in rather than re-rendered
             // inside the digest builder so the block that is CHARGED is provably the block that is EMITTED.
             var registerBlock = BookContextAssembler.FormatCharacterRegisterBlock(characterRegister);
@@ -1679,21 +1362,11 @@ public class BookReviewService
                 BookReviewDigests.BuildSynthesisDigest(
                     accumulatedFindings, lang, briefBlock, registerBlock, anchorGate, _contextAssembler, _logger);
 
-            // Input mirrors the combined call: whole-book context in the instruction's [BOOK_CONTEXT], then the
-            // compact [WINDOW_FINDINGS] digest, then the synthesis prompt body. InputText stays empty.
-            //
-            // b7 SHOWN-SET. Synthesis sees NO chapter text and NO chapter headings — its [BOOK_CONTEXT] is the
-            // BookBrief alone (genre / themes / synopsis). The ONLY chapter orders in front of it are the ones
-            // printed in the EMITTED digest lines. So that is its shown-set, and any other order in its output is
-            // a number it made up. (Note this also repairs a b1 oversight: the generic ChapterOrderRule baked into
-            // the synthesis prompt tells the model to copy orders "from the chapter heading inside [BOOK_CONTEXT]",
-            // a heading this pass is never given. The allowlist appended below names the orders that ARE there.)
-            //
-            // be-c02 (P1-1). "The orders the digest prints" is only a safe allowlist if the DIGEST itself is safe.
-            // It was not: it printed the windows' RAW anchors, so a window that anchored to a chapter it never read
-            // put that chapter into the SYNTHESIS allowlist — and the resolver then accepted the synthesis's copy of
-            // it, because by then the order was both real and "shown". The gate (DigestAnchorGate) closes that loop:
-            // an order reaches this digest only if the finding that carries it will KEEP it through resolution.
+            // SHOWN-SET. Synthesis sees no chapter text or headings (its [BOOK_CONTEXT] is the BookBrief), so the
+            // only orders in front of it are those the digest prints: that is its shown-set and allowlist. The
+            // prompt's generic ChapterOrderRule points at chapter headings this pass never gets; the allowlist
+            // names the orders that are there. The digest prints an order only if DigestAnchorGate says its
+            // finding will keep it through resolution, so a window's hallucinated anchor never becomes allowed.
             var bookContextSection = briefBlock + "\n\n"
                 + (registerBlock.Length > 0 ? registerBlock + "\n\n" : string.Empty)
                 + digestBlock + "\n\n";
@@ -1724,22 +1397,14 @@ public class BookReviewService
                 return null;
             }
 
-            // be-c05 (P1-5). THE TWO CHANNELS ARE PARSED SEPARATELY. `merges` is an OPTIONAL, model-supplied side
-            // channel, and until this fix a single malformed value in it — an object where the array belongs, ids as
-            // "W3,W7", ids as numbers — threw on the WHOLE document and the catch below discarded the synthesis
-            // ENTIRELY, taking its book-level findings (the holistic observations NO window can produce) with it. And
-            // the b8 kill-switch could not prevent that, because the PROMPT ASKS FOR `merges` WHETHER OR NOT THE
-            // SWITCH IS ON. BookReviewResponseParser confines a merges fault to the merge map: worst case is ZERO
-            // merge groups, never a lost finding.
+            // The two channels are parsed SEPARATELY: a malformed `merges` value (an object for the array, ids as
+            // "W3,W7" or numbers) must cost at most the merge map, never the book-level findings. The kill-switch
+            // cannot guard this, because the prompt asks for `merges` either way.
             var parsed = BookReviewResponseParser.Parse(json, DeserializeOpts, "synthesis", _logger);
 
-            // be-c05 (P2-8). `"findings": null` is NOT a failure here. System.Text.Json writes an explicit null OVER
-            // the `= new()` initialiser (the RepairableFields lesson — RepairableFields.For(BookReviewResult) guards
-            // this exact case for this exact DTO, and this consumer did not), and b8's prompt now EXPLICITLY invites a
-            // merges-only answer ("if there are no duplicates, omit `merges`… there is no limit on the number of
-            // groups"; the findings cap is on `findings` alone). So a synthesis with nothing new to ADD but real
-            // merges to PROPOSE legitimately emits {"findings": null, "merges": [...]} — and the old code threw BOTH
-            // away. Zero synthesis findings is a normal outcome; it is not a reason to discard the merge map.
+            // `"findings": null` is NOT a failure here: System.Text.Json writes the explicit null over the
+            // `= new()` initialiser, and the synthesis prompt allows a merges-only answer
+            // ({"findings": null, "merges": [...]}). Zero findings must not discard the merge map.
             var findings = parsed.Findings;
             if (findings == null)
             {
@@ -1757,17 +1422,15 @@ public class BookReviewService
 
             StampShownSet(findings, shownOrders);
 
-            // b8: resolve the merge map against the ids THIS digest printed. Validation is fail-closed and runs
-            // regardless of the kill-switch; only the APPLY step (SynthesisMergeMap.Apply, PASS 0 of UnionAndDedup)
-            // honours the switch, so the OFF state still measures what the model proposed instead of being blind.
-            // Every group the parser recovered arrives here UNCHANGED and faces the full all-or-nothing validation:
-            // be-c05 widened what the model may TYPE, never what it may DO.
+            // Resolve the merge map against the ids THIS digest printed. Validation is fail-closed, all-or-nothing
+            // per group, and runs regardless of the kill-switch; only the APPLY step (SynthesisMergeMap.Apply, pass 0
+            // of UnionAndDedup) honours the switch, so the OFF state still measures what the model proposed.
             var mergeMapEnabled = _aiOptions.Value.BookReview.SynthesisMergeMap;
             var merges = SynthesisMergeMap.Resolve(mergeMapEnabled, parsed.Merges, idMap, _logger);
 
             return new SynthesisOutcome(findings, merges);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -1779,7 +1442,7 @@ public class BookReviewService
         }
     }
 
-    /// <summary>What the synthesis reduce produced: the findings it ADDS (as before) and, b8, the validated
+    /// <summary>What the synthesis reduce produced: the findings it ADDS and the validated
     /// MERGE MAP it wants applied to the accumulated set (the channel that lets a reduce REMOVE, not only add).
     /// A null <see cref="SynthesisOutcome"/> from <see cref="RunSynthesisAsync"/> still means "the pass failed";
     /// an outcome with zero findings and zero merge groups means "it ran and had nothing to say".</summary>
@@ -1787,12 +1450,8 @@ public class BookReviewService
         List<BookFindingItem> Findings,
         SynthesisMergeMap.Resolution Merges);
 
-    // ─── Hierarchical continuity reduce pass (wb4-c05) ───────────────────────────────────────────────
-
-    /// <summary>Bounded recursion depth for the continuity grouping (wb4-c05). Level 0 = the group calls over
-    /// the skeleton; each deeper level regroups the previous level's group-findings union when even THAT would
-    /// overflow one budget window. Capped so a pathological book cannot recurse without end; the level count is
-    /// LOGGED (never silent). 3 levels of budget-sized fan-in covers any realistically-sized book.</summary>
+    /// <summary>Cap on the continuity plan's fan-in level count, so a pathological book still terminates. The
+    /// level is diagnostic (logged); the final reduce caps its own digest to the budget.</summary>
     private const int MaxContinuityReduceDepth = 3;
 
     /// <summary>A deterministic plan for the continuity reduce, computed from the already-composed ChapterBriefs
@@ -1819,23 +1478,12 @@ public class BookReviewService
     private sealed record ContinuityGroup(IReadOnlyList<ChapterBrief> Briefs);
 
     /// <summary>
-    /// DETERMINISTIC planner (no model call). "Fits one window" = full-BookBrief tokens + whole-skeleton tokens
-    /// &lt;= the SAME budget the windows/synthesis use (<see cref="BookContextAssembler.ResolveBudgetTokens"/>
-    /// over [BookReview], with <see cref="BookContextAssembler.CharsPerTokenForLanguage"/>). When it fits, the
-    /// plan is ONE group over ALL briefs → one call, no final reduce (auto-collapse). When it does NOT fit
-    /// (e.g. a 64-chapter book on the local 8192 window), greedily pack CONTIGUOUS briefs into groups so
-    /// (fullBriefTokens + groupSkeletonTokens) &lt;= budget, repeating the last K chapters of the previous group
-    /// as leading overlap (K = <see cref="AiOptions.BookReviewWindowOverlapChapters"/>, the SAME knob the
-    /// windows use).
-    ///
-    /// BOUNDED-DEPTH REGROUPING: if the greedy pack still yields SO many groups that even one representative
-    /// skeleton line PER GROUP (the densest the final reduce's union digest can be) would not fit one budget
-    /// window, the group count itself is unmanageable — the plan records another level and re-packs the group
-    /// REPRESENTATIVES the same way, up to <see cref="MaxContinuityReduceDepth"/> levels; the level count is
-    /// LOGGED (never silent). In practice one level covers any realistically-sized book; the recursion exists so
-    /// a pathological book still terminates. Called once up front; the returned plan's
-    /// <see cref="ContinuityPlan.TotalCallCount"/> is the exact number of model calls the pass will make, so
-    /// progress chunks are reserved correctly.
+    /// DETERMINISTIC planner (no model call), run once up front so <see cref="ContinuityPlan.TotalCallCount"/> is
+    /// the exact call count progress reserves. When the full BookBrief + whole skeleton fit the SAME budget the
+    /// windows use (<see cref="BookContextAssembler.ResolveBudgetTokens"/> over [BookReview]), the plan is ONE group.
+    /// Otherwise it greedily packs CONTIGUOUS briefs into groups that fit, repeating the previous group's last K
+    /// chapters as overlap (K = <see cref="AiOptions.BookReviewWindowOverlapChapters"/>, the windows' knob). The
+    /// level count (bounded by <see cref="MaxContinuityReduceDepth"/>) is logged and never changes the call count.
     /// </summary>
     private ContinuityPlan PlanContinuityReduce(IReadOnlyList<ChapterBrief> orderedBriefs, BookBrief bookBrief, string lang)
     {
@@ -1944,24 +1592,12 @@ public class BookReviewService
     }
 
     /// <summary>
-    /// Runs the HIERARCHICAL CONTINUITY reduce over the deterministic <paramref name="plan"/>. Two shapes:
-    ///
-    ///  • FITS ONE WINDOW (single group): ONE continuity call over the full BookBrief + the WHOLE skeleton,
-    ///    reported as the single reserved continuity chunk. NO final reduce — this is the auto-collapse a
-    ///    bigger window / cloud model gets for free.
-    ///
-    ///  • HIERARCHY (multiple groups): each group's continuity prompt runs SEQUENTIALLY (8 GB-GPU KV-cache
-    ///    safety — never concurrent, like the window MAP), collecting group-level continuity findings; THEN a
-    ///    FINAL reduce over the full BookBrief + a COMPACT union/digest of those group findings merges/dedups
-    ///    cross-group continuity issues. The union digest is CAPPED to the budget (lowest-severity dropped
-    ///    first, logged) rather than recursing per model output, so the call count stays the deterministic
-    ///    <see cref="ContinuityPlan.TotalCallCount"/> the progress reservation used. Deterministic regrouping
-    ///    recursion (bounded by <see cref="MaxContinuityReduceDepth"/>) is planned up front, not here.
-    ///
-    /// A GROUP failure (null parse / model error) contributes ZERO findings and is NON-FATAL — the pass moves
-    /// on. Every reserved continuity chunk is reported started+completed (even a failed/empty group) so
-    /// progress reaches 100% in both shapes. Returns the (possibly empty) continuity findings; the caller
-    /// forces dimension='continuity' and appends them before dedup.
+    /// Runs the CONTINUITY reduce over <paramref name="plan"/>: ONE call over the whole skeleton when it fits one
+    /// window; otherwise each group SEQUENTIALLY, then ONE final reduce over a digest of the group findings. That
+    /// digest is CAPPED to the budget (lowest severity dropped first, logged) rather than recursing, so the call
+    /// count stays the <see cref="ContinuityPlan.TotalCallCount"/> progress reserved. A failed group contributes
+    /// zero findings and is non-fatal; every reserved chunk is reported started and completed, so progress
+    /// reaches 100%.
     /// </summary>
     private async Task<List<BookFindingItem>> RunContinuityReduceAsync(
         BookBrief bookBrief,
@@ -1976,7 +1612,7 @@ public class BookReviewService
         var briefBlock = BookContextAssembler.FormatBookBrief(bookBrief);
         var nextChunk = baseChunkIndex; // continuity chunks start at baseChunkIndex + 1
 
-        // ── Single group: the whole skeleton fits one window → ONE call, no final reduce (auto-collapse). ──
+        // Single group: the whole skeleton fits one window → ONE call, no final reduce (auto-collapse).
         if (plan.FitsOneWindow)
         {
             nextChunk++;
@@ -1984,7 +1620,7 @@ public class BookReviewService
                 _progress.ChunkStarted(jobId.Value, nextChunk, totalChunks);
 
             var skeleton = BookContextAssembler.FormatContinuitySkeleton(plan.Groups[0].Briefs);
-            // b7: a continuity group's shown-set is exactly the chapters whose skeleton LINES it prints. When the
+            // A continuity group's shown-set is exactly the chapters whose skeleton LINES it prints. When the
             // whole book fits one group that is every chapter (so the gate costs a legitimate cross-book continuity
             // finding nothing); when it does not, a group sees only its slice and must not anchor outside it.
             var findings = await RunContinuityCallAsync(
@@ -1996,7 +1632,7 @@ public class BookReviewService
             return findings;
         }
 
-        // ── Hierarchy: SEQUENTIAL group calls, then ONE final reduce over their findings union. ──
+        // Hierarchy: SEQUENTIAL group calls, then ONE final reduce over their findings union.
         // SEQUENTIAL on purpose: on the 8 GB dev GPU each continuity call carries the full model context;
         // running groups concurrently doubles the KV cache and wedges the runner (Ollama-8GB tuning breadcrumb).
         var groupFindings = new List<BookFindingItem>();
@@ -2038,7 +1674,7 @@ public class BookReviewService
         {
             // The final reduce reuses the CONTINUITY skeleton marker so the same prompt/parse path applies: the
             // digest of group findings is rendered as skeleton-shaped lines the continuity prompt already reads.
-            // b7: like synthesis, this pass sees NO chapter content — only the orders its digest lines print — so
+            // Like synthesis, this pass sees NO chapter content — only the orders its digest lines print — so
             // that is its shown-set.
             var (digestSkeleton, digestOrders) =
                 BookReviewDigests.BuildContinuityFindingsDigest(
@@ -2057,7 +1693,7 @@ public class BookReviewService
 
     /// <summary>
     /// One continuity model call: prepends the full BookBrief [BOOK_CONTEXT] to the
-    /// <c>[CONTINUITY_SKELETON]…[/CONTINUITY_SKELETON]</c> block, then the wb4-c03
+    /// <c>[CONTINUITY_SKELETON]…[/CONTINUITY_SKELETON]</c> block, then the
     /// <see cref="PromptFactory.BuildBookReviewContinuityReducePrompt"/> body, tags the request
     /// <see cref="AiTaskType.BookReview"/>, and parses the findings[] via the shared extractor. Mirrors
     /// <see cref="RunSynthesisAsync"/>'s request/parse/null-on-failure template. Returns NULL on a model error
@@ -2100,9 +1736,8 @@ public class BookReviewService
                 return null;
             }
 
-            // be-c05: same defensive parse as the window and synthesis passes. This prompt does not ask for `merges`
-            // either, which is precisely why it must not be able to DIE of one: a stray merge key in a continuity
-            // group's output used to throw on the whole document and cost that group all of its findings.
+            // Same defensive parse as the window and synthesis passes: a stray `merges` key must not cost a
+            // continuity group its findings.
             var parsed = BookReviewResponseParser.Parse(json, DeserializeOpts, "continuity", _logger);
             if (parsed.Findings == null)
             {
@@ -2113,7 +1748,7 @@ public class BookReviewService
             StampShownSet(parsed.Findings, shownOrders);
             return parsed.Findings;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -2125,7 +1760,7 @@ public class BookReviewService
         }
     }
 
-    /// <summary>b7: the chapter orders a continuity SKELETON block prints — one line per brief, so the shown-set is
+    /// <summary>The chapter orders a continuity SKELETON block prints — one line per brief, so the shown-set is
     /// exactly those briefs' Orders. Single-sourced here so the group call, the plan and the allowlist all read the
     /// same set the skeleton renderer emits.</summary>
     private static IReadOnlyCollection<int> SkeletonOrders(IReadOnlyList<ChapterBrief> briefs) =>
@@ -2134,39 +1769,23 @@ public class BookReviewService
     /// <summary>Normalises a model-supplied dimension to one of the six known dimensions (case-insensitive,
     /// trimmed). An unknown or blank value falls back to "plot" — the same unknown-dimension fallback the
     /// per-dimension prompt uses — so a bad self-label never poisons the dedup key or score rollup.
-    /// be-c09: internal (not private) so <see cref="BookReviewDigests"/> — which prints this exact normalised
+    /// Internal (not private) so <see cref="BookReviewDigests"/> — which prints this exact normalised
     /// dimension in every digest line — calls the ONE implementation rather than growing a second copy of it
-    /// (the same single-sourcing NIT-5 applied to <see cref="DeserializeOpts"/>).</summary>
+    /// (the same single-sourcing applied to <see cref="DeserializeOpts"/>).</summary>
     internal static string NormalizeDimension(string? dimension)
     {
         var d = (dimension ?? string.Empty).Trim().ToLowerInvariant();
         return Array.IndexOf(Dimensions, d) >= 0 ? d : "plot";
     }
 
-    // ─── Per-dimension model call + parse ─────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Runs ONE dimension's review: prepends the shared [BOOK_CONTEXT] section to the dimension prompt,
-    /// calls the router with <see cref="AiTaskType.BookReview"/>, parses the single-dimension findings[] via
-    /// the shared <see cref="UnifiedAnalysisService.ExtractJson"/> extractor (BOM/bidi-stripping,
-    /// balanced-brace). Returns the parsed findings, or NULL when the model errors or the output cannot be
-    /// parsed — the caller treats null as zero findings WITHOUT aborting the build.
-    ///
-    /// P3-3, NO ALLOWLIST ON THIS CALL. Unlike every windowed-path call (<see cref="RunCombinedCallAsync"/>,
-    /// <see cref="RunSynthesisAsync"/>, the continuity reduce), the instruction built here is NOT suffixed with
-    /// <see cref="AllowlistSuffix"/> — the caller (<see cref="RunPerDimensionFanOutAsync"/>, the legacy path) only
-    /// STAMPS a shown-set on the returned findings after the fact (see the "b7 SHOWN-SET on the legacy path"
-    /// comment at the call site), it never tells the MODEL what that set is. The shown-set itself is derived from
-    /// the concatenated window text handed to <paramref name="bookContextSection"/>'s caller, which is every
-    /// chapter in the book — but a big book's concatenated context can exceed the model's num_ctx, and the AI
-    /// provider silently truncates an over-budget prompt rather than failing it. If that happens, the model
-    /// genuinely did not see some tail chapters, yet the shown-set still lists them as shown (it is derived from
-    /// what was ASSEMBLED, not from what the model actually attended to) — the resolver's visibility gate then
-    /// treats an anchor into that tail as SEEN when it may have been a guess, precisely where the b7 gate exists
-    /// to catch a wrong one. Documented, not gated: the toggle that selects this path ships OFF by default
-    /// (<see cref="AiOptions.BookReviewSingleCombined"/> = true), it is kept only for a future larger-GPU
-    /// re-measure, and adding an allowlist here would still not fix the underlying truncation risk — only
-    /// windowing (the default path) bounds the per-call context to a size that is known to fit.
+    /// Runs ONE dimension's review ([BOOK_CONTEXT] + the dimension prompt, routed as
+    /// <see cref="AiTaskType.BookReview"/>). NULL on a model error or unparseable output: zero findings, the build
+    /// goes on. NO ALLOWLIST on this call, unlike the windowed-path calls: the caller only STAMPS the shown-set (every
+    /// rendered chapter) afterwards. Known gap: a big book's concatenated context can exceed num_ctx and the
+    /// provider silently truncates it, so the visibility gate then treats an anchor into the unseen tail as seen.
+    /// Left ungated because this path is off by default (<see cref="AiOptions.BookReviewSingleCombined"/> = true)
+    /// and an allowlist would not fix the truncation; only windowing bounds the per-call context.
     /// </summary>
     private async Task<List<BookFindingItem>?> RunDimensionAsync(
         string dimension,
@@ -2182,7 +1801,7 @@ public class BookReviewService
             {
                 InputText = string.Empty, // the whole-book context lives in the instruction's [BOOK_CONTEXT]
                 Instruction = instruction,
-                // wb2-c03 attaches AnalysisType.BookReview -> AiTaskType.BookReview in AnalysisTaskMapping
+                // AnalysisType.BookReview maps to AiTaskType.BookReview in AnalysisTaskMapping
                 // and the Ai:FeatureModels:BookReview key; tagging the request here labels/caps the call.
                 TaskType = AiTaskType.BookReview,
                 Language = lang,
@@ -2218,7 +1837,7 @@ public class BookReviewService
 
             return parsed.Findings;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -2231,31 +1850,15 @@ public class BookReviewService
         }
     }
 
-    // ─── Glossary safety net (f5-wire JOB 2) ──────────────────────────────────────────────────────
-
     /// <summary>
-    /// DETERMINISTIC English -> Hebrew glossary safety net for the whole-book review ENGINE path. BookReview
-    /// runs on the SAME gemma4:12b as LiteraryAnalysis and emits the SAME structured Hebrew prose, which
-    /// leaks English terms stochastically, but it NEVER flows through the RunAsync/streaming repair seam
-    /// (<c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c>) — so it gets its own hook here. Each finalised
-    /// <see cref="BookFinding"/>'s Rationale + (non-null) SuggestedAction is Hebraised IN PLACE via
-    /// <see cref="RepairableFields.For(BookFinding)"/> + <see cref="GlossaryRepairPass.RepairFields"/> (the
-    /// SAME single glossary the seam uses; NO new LLM). Everything else on the entity — Dimension / Verdict /
-    /// Severity / EvidenceJson / ChapterAnchorsJson / DedupKey / Status / BuiltWithModel — is never exposed to
-    /// the glossary, so it stays byte-identical.
-    ///
-    /// GATE (mirrors ApplyAnalysisRepairAsync): runs only when <see cref="Ai.AnalysisRepairGate.Evaluate"/>
-    /// (Enabled + PerType allows "BookReview") is Allowed AND the book language is Hebrew (the Hebrew check
-    /// lives inside <see cref="GlossaryRepairPass.RepairFields"/>).
-    /// A null/off config, a PerType exclusion, or a non-Hebrew book is a strict no-op. NOTE: this hook is
-    /// deliberately glossary-ONLY and ignores <see cref="Ai.AnalysisRepairOptions.GuardOnly"/> — BookReview
-    /// never runs the value-scoped LLM stage (this glossary hook itself makes no model call; the separate
-    /// dynamic span-scoped stage, gated by Mode=Dynamic/GlossaryThenDynamic, is the only model-calling repair on this path).
-    ///
-    /// FAIL-SAFE: per-finding try/catch means a repair fault on one finding leaves THAT finding un-repaired
-    /// and continues (mirrors the engine's non-fatal reduce-pass pattern); combined with the caller's outer
-    /// try/catch, the pass can NEVER throw into the review build. Static + pure (config passed in) so it is
-    /// unit-testable WITHOUT the windowed engine or a GPU. Returns the count of findings whose prose changed.
+    /// DETERMINISTIC English -> Hebrew glossary repair for the review engine, which never passes through
+    /// <c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c>. Hebraises each finding's Rationale + (non-null)
+    /// SuggestedAction IN PLACE via <see cref="RepairableFields.For(BookFinding)"/> +
+    /// <see cref="GlossaryRepairPass.RepairFields"/>; no other field is exposed, and no LLM is called. Runs only
+    /// when <see cref="Ai.AnalysisRepairGate.Evaluate"/> is Allowed for "BookReview" and the book is Hebrew (checked
+    /// inside RepairFields). Glossary-only: it ignores <see cref="Ai.AnalysisRepairOptions.GuardOnly"/>, since
+    /// BookReview never runs the value-scoped LLM stage. Never throws: a fault leaves that finding un-repaired.
+    /// Static so tests drive it without the engine. Returns the count of findings whose prose changed.
     /// </summary>
     internal static int ApplyGlossaryToFindings(
         IReadOnlyList<BookFinding> findings,
@@ -2263,18 +1866,12 @@ public class BookReviewService
         Ai.AnalysisRepairOptions? cfg,
         ILogger? logger = null)
     {
-        // final-r01 null-collection guard: a null/empty incoming set is a no-op (never throws).
+        // Null-collection guard: a null/empty incoming set is a no-op (never throws).
         if (findings is null || findings.Count == 0)
             return 0;
 
-        // Layer gate: a null block or Enabled=false is a FULL no-op; a non-empty PerType map that excludes
-        // "BookReview" also skips. (The Hebrew-book gate is enforced inside GlossaryRepairPass.RepairFields.)
-        //
-        // h1-observable-gate-skip: name WHICH of the three reasons closed the gate via the shared
-        // AnalysisRepairGate predicate (also consulted by UnifiedAnalysisService.ApplyAnalysisRepairAsync,
-        // BookIntelligenceService.RepairStructuredProfileJsonAsync, and this class's dynamic-repair hook below),
-        // Debug-only — BookReview is routinely gated out on non-BookReview PerType allowlists, so this must
-        // never rise to INFO/WARN.
+        // Layer gate: a null block, Enabled=false, or a PerType map that excludes "BookReview" is a no-op. The
+        // log names which reason closed it; Debug only, since BookReview is routinely gated out.
         var gateReason = Ai.AnalysisRepairGate.Evaluate(cfg, AnalysisType.BookReview.ToString());
         if (gateReason != Ai.AnalysisRepairGateReason.Allowed)
         {
@@ -2326,54 +1923,14 @@ public class BookReviewService
         return changedFindings;
     }
 
-    // ─── Union + dedup ────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Unions the per-dimension findings into one set and dedups by
-    /// <see cref="BookFinding.ComputeDedupKey"/>(dimension, primaryChapterOrder, rationale) where
-    /// primaryChapterOrder = the first RESOLVED chapter anchor's Order, else NULL (a book-wide, NO-ANCHOR
-    /// finding). First occurrence of a dedup key wins; later duplicates are dropped. Each item is projected to a
-    /// <see cref="BookFinding"/> with anchors/evidence RESOLVED against the book's real chapters by
-    /// <paramref name="anchors"/> (Phase-3 navigation), Status defaulted to "open" (the persist step preserves any
-    /// prior user Status), and BuiltWithModel stamped.
-    ///
-    /// b3 — the key is derived from the RESOLVED anchors, so PROJECT FIRST, then dedup (pre-b3 the key came from
-    /// the RAW model anchor, before resolution). Two reasons:
-    ///   • STABILITY. The model guesses orders (it has read one out of a chapter TITLE). Two builds that guess
-    ///     DIFFERENT phantom orders which both resolve to the same real chapter used to produce two different keys
-    ///     and hence two rows; resolving first collapses them onto one stable key.
-    ///   • THE SENTINEL. "No anchor" must be distinguishable from "anchored to chapter 0" — and after b1 a finding
-    ///     whose anchors are all unresolvable BECOMES a no-anchor finding, so the two are now routinely produced by
-    ///     the same build. <see cref="BookFinding.ComputeDedupKey"/> takes an <c>int?</c> for exactly this.
-    /// The rationale + dimension halves of the key still come from the RAW model item (the term-repair layers
-    /// rewrite Rationale in place AFTER this, and the key must not move when they do — see step 5b).
-    ///
-    /// Projecting before the dedup check means an exact-duplicate item has its anchors resolved (and any drop
-    /// counted) before it is discarded, so the resolver's diagnostic counters count dropped REFERENCES, including
-    /// those of items the dedup then collapses. That is a log-only effect.
-    ///
-    /// b4 — TWO dedup stages, in this order:
-    ///   1. EXACT-KEY (here). Byte-identical prose (modulo case / trim / whitespace runs) → one row. Cheap, and it
-    ///      is the stage whose key is PERSISTED, so it must stay exactly as it is: the persist step re-matches a
-    ///      cached row by that key to carry the user's Status across a rebuild.
-    ///   2. NEAR-DUPLICATE COLLAPSE (<see cref="NearDuplicateCollapser"/>). The exact key is a HASH, so it cannot
-    ///      absorb RE-WORDING — and the model routinely emits one finding two to four times with a word changed,
-    ///      which is what the user was seeing as "the same finding, listed again". The collapser buckets by
-    ///      (dimension, RESOLVED chapter order) and merges rationales whose normalized content-token sets are
-    ///      highly similar; it then folds a BOOK-WIDE copy into the ANCHORED copy of the same finding (b4b), and
-    ///      finally merges what the model filed under TWO DIFFERENT dimensions when the two are NEAR-IDENTICAL
-    ///      (b4c — a much stricter cut-off, because two dimensions are two questions asked of the same prose).
-    ///      It runs AFTER the exact-key stage (cheaper filter first) and changes NO key: it only decides which of
-    ///      the freshly built findings reach the persist step, so there is nothing to migrate.
-    ///
-    /// b8 — and BEFORE either of those, PASS 0: the SYNTHESIS MERGE MAP (<see cref="SynthesisMergeMap.Apply"/>). It
-    /// runs FIRST because it is the only pass that read the findings' MEANING rather than their tokens: the reduce
-    /// model saw every accumulated finding at once and named the ones that are one finding. The token metric is
-    /// provably exhausted on this corpus (a true duplicate at 0.455 sits BELOW a genuinely distinct pair at 0.462,
-    /// so no threshold can separate them), so the model's own judgement is the only signal that can. Running it
-    /// first means the deterministic passes then work on the already-merged set and never re-litigate it. It is
-    /// gated by a kill-switch that ships OFF, and it changes NO dedup key (the merge unions ANCHORS onto a survivor
-    /// that is one of the originals, by APPEND, so the first anchor — the key's primary-order input — cannot move).
+    /// Projects every item to a <see cref="BookFinding"/> and dedups by <see cref="BookFinding.ComputeDedupKey"/>,
+    /// first occurrence wins. PROJECT FIRST: the key's primary order is the first RESOLVED anchor (NULL for a
+    /// book-wide finding), so guessed orders resolving to one chapter share a key. The rationale half is the RAW
+    /// item's, so the later term repairs (steps 5b and 5c) never move a key. This exact key is PERSISTED and re-matches
+    /// cached rows: do not change it. Then pass 0, the SYNTHESIS MERGE MAP (<see cref="SynthesisMergeMap.Apply"/>,
+    /// ships OFF), then the NEAR-DUPLICATE COLLAPSE (<see cref="NearDuplicateCollapser"/>) for re-worded copies;
+    /// neither changes a key. Why the merge map runs first: docs/BOOK_REVIEW_DECISIONS.md.
     /// </summary>
     private static List<BookFinding> UnionAndDedup(
         IReadOnlyList<List<BookFindingItem>?> perDimension,
@@ -2385,14 +1942,12 @@ public class BookReviewService
     {
         var byKey = new Dictionary<string, BookFinding>(StringComparer.Ordinal);
 
-        // The collapse pass buckets on the RESOLVED primary chapter order — the SAME value that fed the dedup key
-        // (ProjectToEntity hands it back rather than us re-deriving it from the serialized anchors, so the bucket
-        // key and the dedup key can never drift apart).
+        // The collapse pass buckets on the RESOLVED primary chapter order ProjectToEntity hands back, the same
+        // value that fed the dedup key; do not re-derive it from the serialized anchors.
         var candidates = new List<NearDuplicateCollapser.Candidate>();
 
-        // b8: the RAW model item each candidate was projected from, index-aligned with `candidates`. The merge map
-        // names ITEMS (that is what the digest listed), the collapse works on ENTITIES; this is the bridge, and it
-        // is built here rather than reconstructed later so the two can never fall out of step.
+        // The RAW model item each candidate was projected from, index-aligned with `candidates`: the merge map
+        // names ITEMS (what the digest listed) while the collapse works on ENTITIES.
         var candidateItems = new List<BookFindingItem>();
 
         foreach (var dimensionFindings in perDimension)
@@ -2407,16 +1962,9 @@ public class BookReviewService
 
                 var entity = ProjectToEntity(item, anchors, builtWithModel, lang, out var primaryOrder);
 
-                // NIT-8, PRE-EXISTING: first occurrence wins, and the discarded duplicate's ENTIRE projected entity
-                // is dropped with it — including any EXTRA anchors it carried that the first occurrence did not.
-                // The dedup key hashes (dimension, primaryOrder, rationale) only, so two items with byte-identical
-                // rationale/dimension/primary-order but DIFFERENT full anchor lists (e.g. [3,5] vs [3,7] — both
-                // resolve to the same primary order 3) collide on the SAME key, and whichever arrived second loses
-                // its "7" silently. b8's SynthesisMergeMap.Apply inherits this: it unions anchors onto a merge
-                // survivor from whatever the exact-key dedup already kept, so it can never recover an anchor lost
-                // here. Not fixed: the two items ARE the same finding (identical rationale), just with the model
-                // giving slightly different chapter lists across windows, and there is no principled way to prefer
-                // one item's anchor list over the other's without evidence beyond "which one this loop saw first".
+                // First occurrence wins and the duplicate's whole entity is dropped, including extra anchors
+                // ([3,5] vs [3,7] share primary order 3, so the "7" is lost; SynthesisMergeMap.Apply cannot recover
+                // it). Known and left as is: see docs/BOOK_REVIEW_DECISIONS.md.
                 if (byKey.ContainsKey(entity.DedupKey))
                     continue; // first occurrence wins
 
@@ -2426,32 +1974,21 @@ public class BookReviewService
             }
         }
 
-        // ── PASS 0: the synthesis MERGE MAP (b8) — the model's own "these are one finding" call. ──
+        // PASS 0: the synthesis MERGE MAP — the model's own "these are one finding" call.
         var merged = SynthesisMergeMap.Apply(candidates, candidateItems, synthesisMerges, logger);
 
         return NearDuplicateCollapser.Collapse(merged, logger);
     }
 
     /// <summary>
-    /// Projects a model <see cref="BookFindingItem"/> into a <see cref="BookFinding"/> entity. Anchors and
-    /// evidence are CHAPTER-level only (never character offsets) and are RESOLVED against the book's REAL
-    /// chapters by <see cref="ChapterAnchorResolver"/>: by Order, then by Title, else DROPPED.
-    ///
-    /// The model is UNTRUSTED on chapter references (see the resolver's remarks: it has been seen inventing an
-    /// order, or reading one out of a chapter TITLE). An anchor that matches no real chapter is NOT persisted —
-    /// previously such an anchor was written with <c>ChapterId = Guid.Empty</c>, which is unusable for navigation
-    /// AND (its order being no real chapter's order) un-deletable by the scoped delete-vanished-open pass, so it
-    /// accumulated forever. A finding whose anchors are ALL dropped is still KEPT: its rationale can be valid
-    /// book-wide criticism, so it simply becomes a NO-ANCHOR finding (an empty anchors list) — an existing,
-    /// supported state — rather than a finding with a phantom anchor.
-    ///
-    /// b3: this is also where the DEDUP KEY is stamped (both the current key and the transient legacy-V1 key the
-    /// persist step migrates from), because the key's primary-order input is the first RESOLVED anchor — which
-    /// only exists here. See <see cref="UnionAndDedup"/> for why the key must be derived post-resolution.
+    /// Projects a model <see cref="BookFindingItem"/> into a <see cref="BookFinding"/>. Chapter-level anchors and
+    /// evidence are RESOLVED by <see cref="ChapterAnchorResolver"/> (order, then title, else DROPPED): an empty
+    /// <c>ChapterId</c> cannot navigate and a phantom order would make the row undeletable. A finding whose anchors
+    /// are ALL dropped is KEPT as a book-wide finding. Stamps the DEDUP KEY and the transient legacy-V1 key here,
+    /// since the key's primary order is the first RESOLVED anchor.
     /// </summary>
-    /// <param name="primaryChapterOrder">OUT: the resolved primary chapter order that fed the dedup key (the first
-    /// resolved anchor's Order, or NULL for a no-anchor / book-wide finding). Handed back so the near-duplicate
-    /// collapse pass buckets on the SAME value the key hashes instead of re-deriving it from the serialized JSON.</param>
+    /// <param name="primaryChapterOrder">OUT: the primary order that fed the dedup key (NULL for a book-wide
+    /// finding), so the collapse buckets on the same value.</param>
     private static BookFinding ProjectToEntity(
         BookFindingItem item,
         ChapterAnchorResolver resolver,
@@ -2459,7 +1996,7 @@ public class BookReviewService
         string lang,
         out int? primaryChapterOrder)
     {
-        // b7: the shown-set of the PASS that produced this finding (null = the producer declared no visibility →
+        // The shown-set of the PASS that produced this finding (null = the producer declared no visibility →
         // unconstrained). Threaded per-ITEM, not per-build, because the whole point is that different findings in
         // the SAME accumulated set were written by passes that saw DIFFERENT chapters.
         var shownOrders = item.VisibleChapterOrders;
@@ -2481,7 +2018,7 @@ public class BookReviewService
 
         // RESOLVE the evidence by chapterOrder (evidence carries no title). An order that is not a real chapter
         // order is a phantom nav target, so the item is dropped rather than pinned to a chapter it is not in.
-        // b7: so is an order naming a real chapter this pass never saw — the model cannot have excerpted it.
+        // So is an order naming a real chapter this pass never saw — the model cannot have excerpted it.
         // Null-safe for the same reason as anchors above: "evidence": null projects to no evidence.
         var evidence = new List<FindingEvidence>();
         if (item.Evidence != null)
@@ -2495,15 +2032,14 @@ public class BookReviewService
 
         var severity = Math.Clamp(item.Severity, 1, 3);
 
-        // b3 DEDUP KEY. The primary chapter order is the first RESOLVED anchor's Order, or NULL when the finding
-        // anchors NO chapter — the model emitted none, or every anchor it emitted was unresolvable and dropped
-        // above. NULL, not 0: chapter 0 is a REAL chapter in every (0-based) book, so the old 0-as-"no anchor"
-        // sentinel made a book-wide finding hash identically to a first-chapter one.
+        // DEDUP KEY. The primary chapter order is the first RESOLVED anchor's Order, or NULL when the finding
+        // anchors NO chapter (none emitted, or all dropped above). NULL, not 0: chapter 0 is a REAL chapter in
+        // every (0-based) book, so 0 would make a book-wide finding hash like a first-chapter one.
         int? primaryOrder = anchors.Count > 0 ? anchors[0].Order : null;
-        primaryChapterOrder = primaryOrder; // b4: same value, handed to the near-duplicate collapse bucketing.
+        primaryChapterOrder = primaryOrder; // same value, handed to the near-duplicate collapse bucketing.
         var dedupKey = BookFinding.ComputeDedupKey(item.Dimension, primaryOrder, item.Rationale);
 
-        // MIGRATION SHIM (transient, never persisted). The key this finding WOULD have had under the pre-b3
+        // MIGRATION SHIM (transient, never persisted). The key this finding WOULD have had under the legacy
         // derivation — RAW (unresolved) first anchor order, 0 when the model emitted none. The persist step uses it
         // to re-match a cached row that was written under V1 so the user's Status survives the derivation change,
         // then upgrades that row's stored key. Derived from the SAME raw model item V1 hashed, which is why this
@@ -2536,81 +2072,18 @@ public class BookReviewService
         return v is "keep" or "improve" or "cut" ? v : "improve";
     }
 
-    // ─── Persist preserving user Status across rebuilds ───────────────────────────────────────────
-
     /// <summary>
-    /// Persists the freshly-built findings PRESERVING any user-set Status, mirroring the suggestion
-    /// outcome-preservation idiom (match incoming to existing rows by a stable key; never clobber a user
-    /// decision on rebuild). A fresh finding is matched to its cached row in THREE tiers — the current dedup key,
-    /// then b3's legacy-V1 key, then b4b's RE-WORDING match — run TIER-MAJOR: every incoming finding goes through
-    /// tier 1 before ANY finding is offered to tier 2, and every leftover through tier 2 before ANY reaches tier 3
-    /// (be-c04 — see <see cref="BookFindingReconciler.MatchIncomingToExistingRows"/> for why the old per-finding interleaving could let a
-    /// fuzzy GUESS steal the row an exact key matched, and RESURRECT a dismissed finding as an open card).
-    /// All three tiers mean the same thing ("this fresh finding IS that row") and are handled identically:
-    ///   • MATCH: keep the existing Status (acknowledged/dismissed/done stays; an existing "open" stays
-    ///     "open") and refresh the content (verdict/severity/rationale/evidence/anchors/suggestedAction) +
-    ///     BuiltWithModel + UpdatedAt — the finding regenerated (identically, or re-worded) but its text may have
-    ///     shifted. The one exception: a RE-WORDING match whose fresh copy anchors NO chapter does not blank a real
-    ///     anchor the cached row already has (the anchored side keeps the chapter link) — and, be-c08 / P3-6, such a
-    ///     row keeps its own DEDUP KEY too, because the primary chapter order is an input to that key and a row whose
-    ///     key disagreed with its own anchors lost those anchors on the very next build.
-    ///   • NEW: insert as "open".
-    ///   • VANISHED (existing row whose key is NOT in the new set): a user decision must not be lost, so
-    ///     DELETE ONLY rows still "open" (pure regenerated noise the model no longer surfaces) and PRESERVE
-    ///     any the user acted on (acknowledged/dismissed/done) — they remain as a record of that decision.
-    ///     be-c02 SCOPING: the delete is FURTHER gated to only findings whose EVERY anchored chapter order is in
-    ///     <paramref name="reviewedChapterOrders"/> (the primaries of windows that PRODUCED FINDINGS this
-    ///     build). A vanished-open finding anchored to ANY chapter whose window FAILED (or was never covered) is
-    ///     PRESERVED — we did not actually re-review that chapter, so its absence from `incoming` is a
-    ///     truncation/failure artifact, NOT the model retracting the finding. Checking ALL anchors (not just the
-    ///     first) matters for MULTI-chapter continuity findings: one whose first anchor was re-reviewed but a
-    ///     later anchored chapter's window failed must survive. Without this scope a partial rebuild (some windows
-    ///     fail) would silently wipe the prior still-open findings — and their user Status path was already handled
-    ///     above — for the un-reviewed chapters. be-c01 (2026-07-13) TIGHTENED what "reviewed" means: a window that
-    ///     PARSED but returned ZERO findings is a SUSPECTED TRUNCATION (the model cannot express "clean" distinctly
-    ///     from "cut short" — see <see cref="WindowOutcome"/>), so its chapters are NOT in
-    ///     <paramref name="reviewedChapterOrders"/> either. Only a window that PRODUCED findings licenses a delete
-    ///     on its chapters; a finding anchored ENTIRELY within such chapters IS deleted — those windows reviewed
-    ///     them and no longer surface it (regenerated noise).
-    ///     b2 IMMORTAL-ORPHAN FIX: that scope is evaluated over the anchors that name a REAL chapter of this book
-    ///     only (see <see cref="BookFindingReconciler.IsVanishedOpenDeletable"/>). An anchor order the book does not have is an INVALID
-    ///     (phantom) anchor — it can never appear in <paramref name="reviewedChapterOrders"/> (a subset of the real
-    ///     orders), so under the raw all-anchors test it blocked the delete on EVERY rebuild, forever. The be-c02
-    ///     preservation intent is untouched; an invalid anchor simply carries no preservation weight.
-    ///
-    /// DECISION (delete-open vs superseded status): we DELETE vanished "open" rows rather than introduce a
-    /// "superseded" status. A superseded status would need a migration + widening the status set + FE
-    /// handling, with no user value (an open finding the model no longer surfaces is exactly regenerated
-    /// noise). Preserving user-acted rows already covers the only case where losing the row would lose
-    /// information. So: delete-open / preserve-touched, no schema change.
+    /// Persists the freshly-built findings PRESERVING any user-set Status. A fresh finding is matched to its
+    /// cached row by the current dedup key, then the legacy-V1 key, then a RE-WORDING match, run TIER-MAJOR so a
+    /// fuzzy guess never steals a row an exact key matched (<see cref="BookFindingReconciler.MatchIncomingToExistingRows"/>).
+    /// A match keeps Status and refreshes content; an unmatched finding is inserted "open". A vanished row is
+    /// deleted only while still "open" and only when <see cref="BookFindingReconciler.IsVanishedOpenDeletable"/>
+    /// says this build re-reviewed its whole scope, judged on <paramref name="reviewedChapterOrders"/> (windows that
+    /// PRODUCED findings), <paramref name="reviewableChapterOrders"/> (no empty chapters) and
+    /// <paramref name="realChapterOrders"/> (phantom anchors ignored). Why not a superseded status:
+    /// docs/BOOK_REVIEW_DECISIONS.md. <paramref name="chaptersReviewed"/>/<paramref name="chaptersTotal"/> upsert
+    /// the <see cref="BookReviewCoverage"/> row in the same save.
     /// </summary>
-    /// <param name="reviewedChapterOrders">The distinct PRIMARY chapter orders of the windows that PRODUCED
-    /// FINDINGS this build (<c>reviewedPrimaryOrders</c>, passed through verbatim; a window that errored, was
-    /// unparseable, or came back EMPTY is excluded — see <see cref="WindowOutcome"/>). A vanished-open finding is
-    /// deleted ONLY when EVERY REAL chapter order it anchors is in this set; a finding anchored to any un-reviewed
-    /// REAL chapter is preserved. On a build where every window produced findings this covers every reviewable
-    /// chapter, so the delete behaves exactly as before (no behavior change).</param>
-    /// <param name="reviewableChapterOrders">be-c03: the chapter orders this build actually PUT IN FRONT OF THE
-    /// MODEL (<c>totalReviewableOrders</c>) — the union of every window's PRIMARY orders on the windowed path, every
-    /// chapter order on the legacy whole-book-context path. A GENUINELY EMPTY chapter (title-only divider, DOCX
-    /// artefact) is skipped by the windower, so it is in <paramref name="realChapterOrders"/> but NOT here. This is
-    /// the denominator of the b3 BOOK-WIDE (no-anchor) rule: such a finding is retractable only by a build that
-    /// reviewed everything it COULD review. Measuring it against the RAW chapter set instead made the test
-    /// PERMANENTLY unsatisfiable on any book with an empty chapter, so every vanished-open book-wide finding was
-    /// preserved on every rebuild, forever (the b2 immortal-orphan class, resurrected).
-    /// Contains <paramref name="reviewedChapterOrders"/>; is contained by <paramref name="realChapterOrders"/>.</param>
-    /// <param name="realChapterOrders">b2: the book's REAL chapter orders (<c>chaptersByOrder.Keys</c>, 0-based).
-    /// An anchor order OUTSIDE this set is a phantom the model invented (b1 stops NEW ones being written, but rows
-    /// persisted before that fix still carry them) and is IGNORED when scoping the delete — otherwise it pins the
-    /// row alive on every future rebuild. <paramref name="reviewedChapterOrders"/> is always a subset of this
-    /// set. Kept SEPARATE from <paramref name="reviewableChapterOrders"/> on purpose (be-c03): only the REAL set can
-    /// tell a phantom anchor (no preservation weight) from a real-but-unreviewed chapter (PRESERVE).</param>
-    /// <param name="chaptersReviewed">data-c01 HONEST coverage numerator to persist (see
-    /// <see cref="BookReviewCoverage"/>): chapters actually reviewed this build. Upserted into the (BookId,
-    /// Language) coverage row inside this SAME persist step so the status probe stays honest across a reload.</param>
-    /// <param name="chaptersTotal">data-c01 HONEST coverage denominator to persist: chapters this build was
-    /// responsible for. Always &gt;= <paramref name="chaptersReviewed"/>. Equals
-    /// <paramref name="reviewableChapterOrders"/>.Count on both build paths.</param>
     private async Task PersistPreservingStatusAsync(
         Guid bookId,
         string lang,
@@ -2630,28 +2103,17 @@ public class BookReviewService
             .GroupBy(f => f.DedupKey, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        // b3 KEY MIGRATION. Rows cached under the PRE-b3 derivation carry a stale key, so matching on the current
-        // key alone would orphan EVERY user-acted finding and silently drop its Status. The CURRENT key is tried
-        // first (for every incoming finding), then the fresh finding's LEGACY-V1 key (BookFinding.LegacyDedupKeyV1,
-        // re-derived in ProjectToEntity from the same raw model item V1 hashed); a legacy hit preserves the row and
-        // UPGRADES its stored key in place. Idempotent and self-healing: after one rebuild the row matches on the
-        // current key and the fallback never fires again for it.
-        //
-        // Matched rows are tracked BY ID, not by key: with two key derivations in play, key-set membership can no
-        // longer answer "was this cached row claimed by an incoming finding?" (a legacy-matched row's stored key is
-        // in NEITHER incoming key set until we rewrite it). A row is claimed at most once — by the STRONGEST tier
-        // that wants it (be-c04), never merely by the first finding in list order — so two incoming findings can
-        // never be folded onto the same row.
+        // KEY MIGRATION. Rows cached under the legacy derivation carry a stale key; matching on the current key
+        // alone would drop their user Status. A legacy-V1 hit (BookFinding.LegacyDedupKeyV1) keeps the row and
+        // UPGRADES its stored key in place, so the fallback fires once per row.
+        // Matched rows are tracked BY ID: a legacy-matched row's stored key is in no incoming key set until it is
+        // rewritten. A row is claimed at most once, by the strongest tier that wants it.
         var matchedExistingIds = new HashSet<Guid>();
 
-        // b4b TIER 3 — the RE-WORDING match. The two key tiers above are hashes, so they only see a finding the
-        // model re-emitted CHARACTER-FOR-CHARACTER. When it rephrases one instead, the fresh finding matches
-        // nothing, is inserted as a new open row, and lands NEXT TO the row it is a rewording of — visibly, because
-        // a user-acted (acknowledged/dismissed/done) row is never deleted and is therefore always still there. That
-        // is the duplicate pair the user reported. Offer every existing row (with the chapter it is compared on)
-        // to the collapser as a possible original; see NearDuplicateCollapser.FindPersistedNearDuplicate for the
-        // Status semantics, which are exactly the exact-key tier's (the row survives, Status untouched, content
-        // refreshed) because a rewording of a finding IS that finding.
+        // TIER 3, the RE-WORDING match: the key tiers are hashes, so a rephrased finding would otherwise land as a
+        // new open card next to the (never-deleted, user-acted) row it rewords. Every existing row is offered to the
+        // collapser with the chapter it is compared on; a match behaves like an exact-key match
+        // (see NearDuplicateCollapser.FindPersistedNearDuplicate).
         var persistedCandidates = new List<NearDuplicateCollapser.PersistedCandidate>(existing.Count);
         foreach (var row in existing)
         {
@@ -2663,7 +2125,7 @@ public class BookReviewService
                     row, BookFindingReconciler.ComparisonOrderOf(anchorOrders, realChapterOrders)));
         }
 
-        // be-c04: the three tiers run TIER-MAJOR (every incoming finding through tier 1, then the leftovers through
+        // The three tiers run TIER-MAJOR (every incoming finding through tier 1, then the leftovers through
         // tier 2, then the leftovers through tier 3) rather than FINDING-major, so an EXACT-key match can never lose
         // its row to an earlier finding's 0.45-similarity guess. See BookFindingReconciler.MatchIncomingToExistingRows.
         var matches = BookFindingReconciler.MatchIncomingToExistingRows(
@@ -2695,13 +2157,9 @@ public class BookReviewService
                 {
                     rewordFoldsOntoUserActed++;
 
-                    // AUDIT TRAIL FOR A DESTRUCTIVE PATH (P2-2 / be-f01), mirroring SynthesisMergeMap's KEPT/DELETED
-                    // log for its own destructive operation. This fuzzy fold is the ONLY path that can rewrite a
-                    // USER-ACTED row's prose: Status is preserved correctly, but if the 0.45-0.60 similarity guess
-                    // is WRONG, the user's acknowledgement/dismissal now attaches to text they never read, and the
-                    // OLD text is unrecoverable the moment it is overwritten below. A bare count cannot tell a
-                    // correct fold from a bad one, so log the actual before/after snippets and the score that cleared
-                    // (or the be-c07 stricter bar it had to clear, on an anchor mismatch).
+                    // AUDIT TRAIL: this fuzzy fold is the only path that rewrites a USER-ACTED row's prose, and a
+                    // wrong guess attaches the user's decision to text they never read while the old text is lost.
+                    // Log the before/after snippets and the score against the bar it had to clear.
                     _logger.LogInformation(
                         "Book review (dedup): book {BookId} ({Lang}) — fuzzy re-wording fold onto USER-ACTED row " +
                         "{RowId} (status '{Status}', score {Score} >= required {Required}). OLD: [{OldDim}] \"{Old}\". " +
@@ -2723,47 +2181,25 @@ public class BookReviewService
             prior.Rationale = fresh.Rationale;
             prior.EvidenceJson = fresh.EvidenceJson;
 
-            // THE KEY AND THE ANCHORS TRAVEL TOGETHER (be-c08 / P3-6). A fold whose fresh copy anchors NO chapter
-            // while the row it claims anchors a REAL one must not blank that anchor: the anchored side always keeps
-            // the chapter link (the same rule the build-time cross-bucket fold enforces). Only the ANCHOR is
-            // preserved, never the evidence — evidence is excerpts, and pairing one copy's quotes with another copy's
-            // prose would fabricate a finding neither states.
-            //
-            // ...and when the row keeps its ANCHORS it must ALSO keep its KEY, because the primary chapter order is
-            // an INPUT to that key (b3). Writing the anchor-less fresh key onto an anchored row made the row's key
-            // disagree with the row's own anchors, and that is not a cosmetic inconsistency — it is a NON-FIXED-POINT
-            // that DESTROYS the very anchor this branch exists to protect, on the NEXT build:
-            //     build N   — the row (anchored ch5) is fuzzy-claimed by a book-wide copy: anchors KEPT, key
-            //                 overwritten with the copy's "no-anchor" key.
-            //     build N+1 — the model emits the same book-wide copy. Its key now EQUALS the row's stored key, so
-            //                 TIER 1 claims it — and a tier-1 match is not a KeepPriorAnchors match (the guard is
-            //                 fuzzy-tier-only, and rightly so: on a key match the order is an input to the key, so an
-            //                 anchored row and an anchor-less finding cannot normally share one). The `else` below
-            //                 fires and the row's chapter link is BLANKED.
-            // Keeping the row's own key closes the loop: the book-wide copy misses both key tiers again, the fuzzy
-            // tier re-claims the row, and the anchors survive every rebuild. It is now a fixed point.
-            //
-            // SAFE ON THE UNIQUE INDEX (BookId, Language, DedupKey) — by construction, thanks to be-c04's TIER-MAJOR
-            // matching: tier 1 has already run over EVERY incoming finding, so any row still unclaimed by the time
-            // the fuzzy tier reaches it carries a key that NO incoming finding will write. Keeping that key can
-            // therefore never collide with one.
+            // A fold whose fresh copy anchors NO chapter onto a row anchoring a REAL one keeps the row's anchors (the
+            // anchored side keeps the chapter link) but never its evidence: pairing one copy's quotes with the
+            // other's prose would fabricate a finding. The row ALSO keeps its own key, because the primary order is
+            // a key input; writing the anchor-less key blanks the anchors on the next build. It cannot collide on
+            // the unique index (BookId, Language, DedupKey): tier-major matching leaves such a row a key no incoming
+            // finding writes. Full case: docs/BOOK_REVIEW_DECISIONS.md.
             if (match.KeepPriorAnchors)
             {
-                // Neither the key nor the anchors move. (The rationale IS refreshed, so the key's rationale input is
-                // now stale — which is the same, already-accepted disagreement every repaired row carries: the key is
-                // hashed on the RAW prose and DynamicTermRepairService rewrites the stored prose afterwards. What must
-                // NOT drift is the key's PRIMARY-ORDER input, because that is what BookFindingReconciler.ComparisonOrderOf and the collapser
-                // bucket on.)
+                // Neither the key nor the anchors move. The key's rationale input goes stale, as on every repaired
+                // row; its PRIMARY-ORDER input must not, since BookFindingReconciler.ComparisonOrderOf and the
+                // collapser bucket on it.
             }
             else
             {
-                // b3 KEY MIGRATION (P2-3 / be-f01): a row's STORED key actually changes value exactly here, when the
-                // fresh finding's key differs from the one the row was cached under — every tier-2 (legacy) hit, and
-                // every tier-3 (fuzzy) fold that is NOT anchor-preserving. Measured on the WRITE itself (not inferred
-                // from the tier) so the count stays correct even if a future tier's invariant changes.
+                // A row's STORED key changes here (every legacy hit, every non-anchor-preserving fuzzy fold).
+                // Counted on the write itself, not inferred from the tier.
                 if (!string.Equals(prior.DedupKey, fresh.DedupKey, StringComparison.Ordinal))
                     keyUpgrades++;
-                prior.DedupKey = fresh.DedupKey; // b3: a no-op on a current-key match; the UPGRADE on a legacy one.
+                prior.DedupKey = fresh.DedupKey; // a no-op on a current-key match; the UPGRADE on a legacy one.
                 prior.ChapterAnchorsJson = fresh.ChapterAnchorsJson;
             }
 
@@ -2774,7 +2210,7 @@ public class BookReviewService
         }
 
         // Observability for a pass that SUPPRESSES rows: a silent suppressor is indistinguishable from a bug.
-        // UNCONDITIONAL (P1-6 / be-f01) — it must fire when nothing was folded too, so "0 folds" is distinguishable
+        // UNCONDITIONAL — it must fire when nothing was folded too, so "0 folds" is distinguishable
         // from "this pass never ran".
         _logger.LogInformation(
             "Book review (dedup): book {BookId} ({Lang}) — {Folds} freshly built finding(s) were RE-WORDINGS of an " +
@@ -2782,13 +2218,8 @@ public class BookReviewService
             "rows carry a user Status (acknowledged/dismissed/done), which is PRESERVED (the finding is not re-opened).",
             bookId, lang, rewordFolds, rewordFoldsOntoUserActed);
 
-        // Observability for the b3 dedup-key MIGRATION shim (P2-3 / be-f01) — UNCONDITIONAL, because the whole point
-        // is a RETIREMENT CRITERION: nobody can ever demonstrate zero legacy-keyed rows remain if a zero count looks
-        // identical to "this counter was never wired". legacyMatches = findings recovered ONLY via the pre-b3
-        // ComputeLegacyDedupKeyV1 key (tier 2); keyUpgrades = rows whose STORED key was actually rewritten this
-        // build (every legacy match, plus every fuzzy re-wording fold — both claim a row under a key that differs
-        // from the incoming finding's current one). Once legacyMatches is 0 across enough rebuilds, the shim can be
-        // retired.
+        // UNCONDITIONAL, because it is the migration shim's RETIREMENT CRITERION: once legacyMatches (tier-2 hits)
+        // stays 0 across rebuilds, the legacy key can go, and a zero must not look like an unwired counter.
         _logger.LogInformation(
             "Book review (dedup-key migration): book {BookId} ({Lang}) — {LegacyMatches} finding(s) matched via the " +
             "LEGACY (pre-b3) dedup key this build; {KeyUpgrades} existing row(s) had their stored key rewritten in " +
@@ -2796,24 +2227,17 @@ public class BookReviewService
             "rebuilds, is the signal that no row still carries the pre-b3 key and the shim can be retired.",
             bookId, lang, legacyMatches, keyUpgrades);
 
-        // VANISHED rows: delete ONLY those still "open" (regenerated noise); preserve user-acted ones. be-c02:
-        // AND scope the delete to chapters actually REVIEWED this build — a still-open finding is deleted ONLY when
-        // every REAL chapter order it anchors is in `reviewedChapterOrders` (windows that SUCCEEDED). A finding
-        // anchored to ANY real chapter whose window FAILED / was uncovered is PRESERVED (its absence from
-        // `incoming` is a truncation/failure artifact, not the model retracting it), stopping a partial rebuild
-        // from silently wiping prior open findings. b2: an anchor order that is NOT a real chapter order of this
-        // book is a PHANTOM (pre-b1 rows carry them) and is IGNORED by that scope — it could never be "reviewed",
-        // so requiring it kept the row alive forever. See BookFindingReconciler.IsVanishedOpenDeletable for the full
-        // case analysis. The anchor orders of an EXISTING row are derived in memory from its persisted
-        // ChapterAnchorsJson (every anchor's Order; EMPTY for a no-anchor/book-wide finding, null when the payload
-        // does not parse — see BookFindingReconciler.ChapterOrdersOf), since it is not SQL-queryable.
+        // VANISHED rows: delete only those still "open" whose every REAL anchored chapter was reviewed this build;
+        // an absence from `incoming` for an unreviewed chapter is a failure artifact, not a retraction. Phantom
+        // anchor orders are ignored. Anchor orders are read in memory from ChapterAnchorsJson (not SQL-queryable):
+        // EMPTY for a book-wide finding, null when it does not parse (BookFindingReconciler.ChapterOrdersOf).
         foreach (var stale in existing)
         {
             if (matchedExistingIds.Contains(stale.Id))
                 continue; // still present (matched on the current OR the legacy key) → handled above
             if (FindingStatusPartition.IsUserActed(stale.Status))
                 continue; // acknowledged/dismissed/done (or an unknown member) → preserve the user's decision.
-            // be-c02 multi-anchor scope + b2 invalid-anchor exclusion + b3 no-anchor rule (be-c03: measured against
+            // Multi-anchor scope, invalid-anchor exclusion and no-anchor rule (measured against
             // the REVIEWABLE set, not the raw chapter set) — see BookFindingReconciler.IsVanishedOpenDeletable.
             if (!BookFindingReconciler.IsVanishedOpenDeletable(
                     BookFindingReconciler.ChapterOrdersOf(stale),
@@ -2822,7 +2246,7 @@ public class BookReviewService
             _db.BookFindings.Remove(stale);
         }
 
-        // data-c01: UPSERT the HONEST coverage (reviewed/total) into the (BookId, Language) BookReviewCoverage
+        // UPSERT the HONEST coverage (reviewed/total) into the (BookId, Language) BookReviewCoverage
         // row inside THIS persist step, so both the findings and the coverage commit atomically on the same
         // SaveChanges — and the same detach-on-DbUpdateException hygiene below covers this row too. Reaching here
         // means the build PERSISTED (the caller skips this method on total-failure / no-op / briefs-missing), so
@@ -2852,24 +2276,12 @@ public class BookReviewService
         }
         catch (Exception ex) when (ex is DbUpdateException or InvalidOperationException)
         {
-            // A unique-index violation (e.g. the (BookId, Language, DedupKey) constraint, or a concurrent
-            // build racing the same key) must not leave this SCOPED DbContext dirty — the caller goes on to
-            // read CountAsync off the same context, and a future caller reusing it would re-attempt the failed
-            // writes. Mirror BookSummaryService.RunBuildAsync: log, DETACH every Added/Modified BookFinding AND
-            // the coverage row queued this batch (data-c01) so the failed batch is not retried, then surface a
-            // clean failure for the build to report.
-            //
-            // be-c08 (P3-15) — WHY THE FILTER IS ONE CLAUSE WIDER THAN `DbUpdateException`. Not every save failure is
-            // a DbUpdateException, and the one that is not is reachable from exactly the code this batch runs: EF
-            // orders a batch's commands itself, and when the rows' keys form a CYCLE (two rows swapping DedupKeys in
-            // one SaveChanges — which the fuzzy tier's in-place key rewrites can produce under the unique index) it
-            // gives up BEFORE issuing any SQL and throws a plain InvalidOperationException ("a circular dependency was
-            // detected"). That never reached this handler, so the detach hygiene was SKIPPED on the one failure that
-            // needs it just as much: the context stays dirty, the caller's CountAsync runs on it, and the next
-            // SaveChanges on this scoped context re-attempts the whole failed batch. The handler's job is "a failed
-            // batch must not poison the context", and that job does not depend on which exception type reports it.
-            // (OperationCanceledException is deliberately NOT caught: a cancelled request tears the scope down anyway,
-            // and swallowing it here would turn a cancellation into a persist failure.)
+            // A failed batch (a unique-index violation, a concurrent build racing the same key) must not leave this
+            // SCOPED DbContext dirty: the caller reads CountAsync off it and a later SaveChanges would retry the
+            // batch. As in BookSummaryService.RunBuildAsync: log, DETACH every queued BookFinding and coverage row,
+            // then throw a clean failure. InvalidOperationException is caught too: when rows swap DedupKeys in one
+            // SaveChanges (the fuzzy tier's key rewrites can) EF throws "a circular dependency was detected" before
+            // any SQL. OperationCanceledException is NOT caught: that would turn a cancellation into a persist failure.
             _logger.LogWarning(ex,
                 "Failed to persist BookFinding rows for book {BookId} ({Lang}); detaching the dirty batch", bookId, lang);
 
@@ -2889,8 +2301,6 @@ public class BookReviewService
                 $"Failed to persist whole-book review findings for book {bookId} ({lang}).", ex);
         }
     }
-
-    // ─── Score rollup ─────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Rolls up the per-dimension keep/improve/cut counts from a set of persisted findings and assigns a
@@ -2942,28 +2352,14 @@ public class BookReviewService
         return scores;
     }
 
-    // ─── Helpers ──────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Reads the book's persisted CHARACTER REGISTER for the review (automatic-coverage plan, d1 §3). ONE
-    /// <c>AsNoTracking</c> row, and ZERO model calls.
-    ///
-    /// <para><b>WHY NOT <c>AnalysisContextService.LoadCharacterRegisterAsync</c></b>, which is the method that
-    /// obviously loads a register: because that method can EXTRACT. It runs the character pre-pass when a
-    /// chapter has not contributed yet, and d1 §2 bounds the whole feature at one extraction call per analysis
-    /// request with a whole-book review triggering ZERO. Calling it here would let a review of a 40-chapter
-    /// book decide to spend model time on an extraction nobody asked for, on a machine where the review is
-    /// already the longest job there is. The review wants the register IF ONE EXISTS and nothing otherwise.</para>
-    ///
-    /// <para>The suppression + normalization projection is
-    /// <see cref="CharacterRegisterMerge.ForAnalysis"/> - the SAME one the per-analysis path applies - so an
-    /// entry the author struck out is not described to the review's model either. Re-deriving that rule here
-    /// is exactly the divergent second implementation the merge file's header forbids.</para>
-    ///
-    /// <para>FAIL-SAFE, matching every other reader of this column: a missing bible, a blank column or
-    /// unparseable JSON degrades to NULL and the review proceeds exactly as it did before the register reached
-    /// it. The fault is LOGGED rather than swallowed (a fail-safe that swallows blinds its caller's logger),
-    /// and no register CONTENT is logged - character names are the author's manuscript.</para>
+    /// Reads the book's persisted CHARACTER REGISTER for the review: one <c>AsNoTracking</c> row, ZERO model calls.
+    /// Not <c>AnalysisContextService.LoadCharacterRegisterAsync</c>: that method can run the extraction pre-pass,
+    /// and a whole-book review must trigger no extraction; it uses the register only if one exists.
+    /// <see cref="CharacterRegisterMerge.ForAnalysis"/> applies the same suppression + normalization as the
+    /// per-analysis path, so an entry the author struck out is not shown to the model; do not re-derive it here.
+    /// A missing bible, blank column or unparseable JSON returns NULL and the review runs without it; the fault is
+    /// logged, never the register's content (character names are the author's manuscript).
     /// </summary>
     private async Task<CharacterRegister?> LoadCharacterRegisterForReviewAsync(Guid bookId, CancellationToken ct)
     {
@@ -2988,15 +2384,10 @@ public class BookReviewService
 
     /// <summary>
     /// Returns the assembled book context as the prompt-prefix section, EXACTLY as <see cref="BookContextAssembler"/>
-    /// produced it. The assembler already wraps the BookBrief in a [BOOK_CONTEXT]…[/BOOK_CONTEXT] block (its own
-    /// FormatBookBrief emits the markers) and appends the chapter briefs after it, so this MUST NOT add a SECOND
-    /// [BOOK_CONTEXT] wrapper: doing so nested the markers and stranded every chapter brief between the inner
-    /// [/BOOK_CONTEXT] and the outer one, leaving the model — and only the model, since the eval harness and
-    /// every other assembly.Text consumer read it raw — with a malformed, double-wrapped context. Passing
-    /// assembly.Text through verbatim gives the review the SAME context shape every other consumer of the
-    /// assembler sends; the caller appends the dimension/combined instruction after the trailing blank line.
-    /// <para>The <c>[BOOK_CHARACTERS]</c> block (be-c02) is already inside <c>assembledText</c> too, placed and
-    /// charged by the assembler; nothing is added here.</para>
+    /// produced it. The assembler's FormatBookBrief already emits the [BOOK_CONTEXT]…[/BOOK_CONTEXT] markers, so do
+    /// NOT add a second wrapper: nested markers strand every chapter brief outside the inner block, and only the
+    /// model would see it, since the eval harness reads assembly.Text raw. The <c>[BOOK_CHARACTERS]</c> block is
+    /// already inside <c>assembledText</c> too.
     /// </summary>
     private static string BuildBookContextSection(string assembledText)
     {

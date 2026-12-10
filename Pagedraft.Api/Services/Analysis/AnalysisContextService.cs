@@ -13,10 +13,8 @@ using Pagedraft.Api.Services.Ai.Contracts;
 namespace Pagedraft.Api.Services.Analysis;
 
 /// <summary>
-/// Default implementation of <see cref="IAnalysisContextService"/> for Plan 0.
-/// Focuses on resolving the target text and basic scope metadata, while leaving
-/// hooks for richer context loading (BookBible, ChunkSummary, StyleProfile) in
-/// later plans.
+/// Default implementation of <see cref="IAnalysisContextService"/>: resolves the target text and
+/// scope metadata, and loads the richer context (character register, style baselines, narrative briefs).
 /// </summary>
 public class AnalysisContextService : IAnalysisContextService
 {
@@ -99,7 +97,7 @@ public class AnalysisContextService : IAnalysisContextService
         }
 
         // The LOAD gate asks PromptFactory the same question the RENDER gate answers, instead of carrying
-        // its own copy of the type list (c04). The field table in PromptFactory.GetRelevantFields is the
+        // its own copy of the type list. The field table in PromptFactory.GetRelevantFields is the
         // single source of truth; this call is the whole binding, so adding ContextField.Characters to a
         // new row starts loading the register for that type with no edit here.
         // Not merely a de-duplication: loading is expensive and writing (LoadCharacterRegisterAsync can
@@ -109,7 +107,7 @@ public class AnalysisContextService : IAnalysisContextService
         CharacterRegister? characters = null;
         if (bookId.HasValue && PromptFactory.RendersCharacterRegister(analysisType))
         {
-            // `chapterId` is the ledger key (be-c01): it drives WHICH chapter contributes to the
+            // `chapterId` is the ledger key: it drives WHICH chapter contributes to the
             // register on this request. It is null only at Book scope, which is deliberately outside
             // the ledger and keeps the old one-shot bootstrap - see LoadCharacterRegisterAsync.
             characters = await LoadCharacterRegisterAsync(bookId.Value, text, chapterId, ct);
@@ -124,21 +122,13 @@ public class AnalysisContextService : IAnalysisContextService
             styleProfile = await LoadStyleProfileAsync(bookId.Value, ct);
         }
 
-        // LinguisticAnalysis compares the analysed unit against a [CHAPTER_STYLE_BASELINE] reference,
-        // but the reference DIFFERS by scope:
-        //   • Scene scope  → the unit's OWN chapter baseline. We compare the scene against the chapter
-        //     it lives in, so a register/length/density shift WITHIN the chapter surfaces as a deviation.
-        //   • Chapter scope → the BOOK-WIDE average (mean of every chapter's metrics). Comparing the
-        //     chapter against ITSELF would surface spurious `deviations` from stochastic recomputation,
-        //     so instead we hand the model the book average: a chapter that diverges from the book's
-        //     typical style is the meaningful signal. The book average is synthesised from the
-        //     already-built per-chapter ChapterStyleProfile rows (no extra LLM call here).
-        //   • Book scope   → no single chapter to compare; baseline stays null.
-        // Fallback at every scope: a null baseline omits [CHAPTER_STYLE_BASELINE] and the model returns
-        // `deviations: []`, which is the correct degraded behaviour.
-        // NOTE: BookStyleAverages (the separate StyleProfileData field) is intentionally left null. The
-        // numeric book reference is now delivered via ChapterStyleBaseline at Chapter scope; the
-        // StyleProfileData-shaped BookStyleAverages slot is unused.
+        // LinguisticAnalysis's [CHAPTER_STYLE_BASELINE] reference depends on scope:
+        //   Scene   → the scene's own chapter profile, so a shift within the chapter surfaces as a deviation.
+        //   Chapter → the book-wide average of the built chapter profiles (no model call); comparing the
+        //             chapter with itself would yield spurious deviations from stochastic recomputation.
+        //   Book    → none.
+        // A null baseline omits the section and the model returns `deviations: []`. BookStyleAverages is
+        // intentionally left null: the book reference travels as ChapterStyleBaseline.
         ChapterStyleProfile? chapterStyleBaseline = null;
         if (analysisType is AnalysisType.LinguisticAnalysis && bookId.HasValue)
         {
@@ -165,7 +155,7 @@ public class AnalysisContextService : IAnalysisContextService
             }
         }
 
-        // wb1-c03: populate the structured narrative briefs (wb1-c02 made these read-able). These feed the
+        // Populate the structured narrative briefs. These feed the
         // [BOOK_CONTEXT]/[CHAPTER_CONTEXT] prompt sections (PromptFactory.GetRelevantFields) for the
         // analysis types that consume them. Both are READ-ONLY projections from already-built L0/rollup data
         // (no LLM call here) and degrade to null when the book summary has not been built yet.
@@ -186,7 +176,6 @@ public class AnalysisContextService : IAnalysisContextService
         {
             TargetText = text,
 
-            // Optional context fields – populated in later plans
             PrecedingContext = precedingContext,
             FollowingContext = followingContext,
             Characters = characters,
@@ -194,7 +183,6 @@ public class AnalysisContextService : IAnalysisContextService
             ChapterBrief = chapterBrief,
             BookBrief = bookBrief,
             ChapterStyleBaseline = chapterStyleBaseline,
-            // Deferred to Plan 5: real numeric book-average style metrics + book-comparison output.
             BookStyleAverages = null,
 
             Scope = scope,
@@ -206,18 +194,13 @@ public class AnalysisContextService : IAnalysisContextService
     }
 
     /// <summary>
-    /// Loads the cached <see cref="ChapterStyleProfile"/> for (chapterId, language), or builds and
-    /// persists one if absent. Mirrors the ChunkSummary cache-read-or-build idiom: look up by the
-    /// unique (ChapterId, Language) key first; on a miss, load the chapter text via the existing
-    /// resolver, compute the chapter-level linguistic metrics by reusing the same LLM-backed
-    /// computation that produces <see cref="LinguisticAnalysisResult"/>, serialize those metrics to
-    /// <see cref="ChapterStyleProfile.MetricsJson"/>, persist, and return the new row.
-    /// Degrades gracefully (returns null) when the chapter has no analysable text or the LLM call fails.
+    /// Loads the cached <see cref="ChapterStyleProfile"/> for the unique (chapterId, language) key, or builds
+    /// one from the chapter's <see cref="LinguisticAnalysisResult"/> metrics (a model call), persists it and
+    /// returns it. Null when the chapter has no analysable text or the model call fails.
     /// </summary>
     /// <param name="tier">
-    /// be-c02: the book's already-resolved tier, or null to resolve it from the database (the default,
-    /// and the pre-be-c02 behaviour). See <see cref="IAnalysisContextService"/> for why a multi-chapter
-    /// caller must pass its own value rather than let each call re-read the column.
+    /// The book's already-resolved tier, or null to read it from the database. See
+    /// <see cref="IAnalysisContextService"/> for why a multi-chapter caller passes its own value.
     /// </param>
     public async Task<ChapterStyleProfile?> LoadOrBuildChapterStyleProfileAsync(
         Guid bookId,
@@ -230,27 +213,12 @@ public class AnalysisContextService : IAnalysisContextService
         // whether built inline here or by the background StyleBaselineService.
         var lang = BaselineLanguageResolver.Normalize(language);
 
-        // p3-3: the BOOK's model tier. Used for BOTH halves of the atomic pairing below - the request the
-        // rebuild sends, and the active model the freshness gate compares against. See
-        // ActiveLinguisticModelFor for why the two must move together.
-        // be-c02: PREFER the caller's already-resolved value. A caller that spans several chapters
-        // (StyleBaselineService's build) resolves the tier once and threads it here, so a flip that lands
-        // mid-build cannot stamp its chapters under two different models. Only when no tier is supplied do
-        // we read the column ourselves - today that is the inline BuildContextAsync path, which builds ONE
-        // profile per call.
-        // final-r02, stated so the next reader does not over-read the line above: "no tier supplied" is NOT
-        // the same as "only one tier read in the whole operation". BuildContextAsync is reached from
-        // UnifiedAnalysisService.RunAsync, which resolves the book's tier again for its own request, so a
-        // Scene/Chapter-scope LinguisticAnalysis run still reads Book.AiTier twice and a flip between the two
-        // gates this baseline at one tier while the analysis request routes at the other. That is BOUNDED -
-        // the only consequence is that this chapter's profile reads stale on the next run and rebuilds once,
-        // which is the freshness gate working - and threading it would mean widening BuildContextAsync, which
-        // p3-3 deferred deliberately. What is NOT bounded, and is what this parameter exists for, is the
-        // multi-chapter build above.
-        // tier-ux-rework c1: the task asked about is LinguisticAnalysis, because the model this gate compares
-        // BuiltWithModel against is the LinguisticAnalysis one (ActiveLinguisticModelFor, just below). Asking
-        // about any other task would gate these profiles on a tier that never built them - and a per-task flip
-        // on, say, Proofread would then invalidate every chapter profile for nothing.
+        // The book's tier, for both halves of the pairing below: the request the rebuild sends and the active
+        // model the freshness gate compares (see ActiveLinguisticModelFor). Prefer the caller's value: a
+        // multi-chapter build (StyleBaselineService) resolves it once, so a mid-build tier flip cannot stamp its
+        // chapters under two models. The inline path reads it here and RunAsync reads it again, so a flip between
+        // the two makes this profile read stale and rebuild once (bounded). The task is LinguisticAnalysis because
+        // BuiltWithModel is compared with that task's model; another task's tier never built these profiles.
         var effectiveTier = tier
             ?? await BookAiTierResolver.ResolveAsync(_db, bookId, AiTaskType.LinguisticAnalysis, _logger, ct);
 
@@ -369,7 +337,7 @@ public class AnalysisContextService : IAnalysisContextService
 
             return profile;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             // Preserve cooperative cancellation so the outer analysis can stop immediately.
             throw;
@@ -384,30 +352,18 @@ public class AnalysisContextService : IAnalysisContextService
     }
 
     /// <summary>
-    /// Builds a SYNTHETIC, book-wide style baseline: the per-metric MEAN of the already-FRESH, same-model
-    /// <see cref="ChapterStyleProfile"/> rows for (bookId, language). Used as the [CHAPTER_STYLE_BASELINE]
-    /// reference at Chapter scope so a chapter is compared against the book's typical style, not itself.
-    ///
-    /// READ-ONLY, NO BUILD/REFRESH:
-    /// This is the cheap, inline path invoked during a single Chapter-scope analysis. It performs ONLY DB
-    /// reads and triggers NO LLM/rebuild work. It aggregates ONLY chapter profiles that are already FRESH
-    /// per the single source of truth <see cref="ChapterStyleProfileFreshness.IsFresh"/> (timestamp AND
-    /// active model). Timestamp-stale OR cross-model profiles (including legacy null-model rows) are
-    /// EXCLUDED from the mean - never rebuilt and never served - which keeps the average cross-model-safe.
-    /// The heavy work of (re)building chapter profiles belongs ONLY to the explicit Build/Refresh baseline
-    /// job (<see cref="StyleBaselineService"/>); doing it here would fan a single Chapter analysis out to N
-    /// sequential model calls (the regression this method was hardened against).
-    ///
-    /// Returns null when fewer than two FRESH same-model profiles are usable (a single chapter's "average"
-    /// is just that chapter, which is not a meaningful book reference; null omits the section -> deviations
-    /// []). After a model change or migration that leaves every profile model-stale, this returns null and
-    /// the user must run the explicit Build/Refresh baseline job to repopulate - the intended consented
-    /// degradation, not an inline rebuild storm.
+    /// A synthetic book-wide style baseline: the per-metric mean of the FRESH, same-model
+    /// <see cref="ChapterStyleProfile"/> rows for (bookId, language), used as [CHAPTER_STYLE_BASELINE] at
+    /// Chapter scope so a chapter is compared against the book, not itself.
+    /// <para>Read-only: no model call, no rebuild. Stale or cross-model rows (per
+    /// <see cref="ChapterStyleProfileFreshness.IsFresh"/>) are excluded, not rebuilt; rebuilding belongs to
+    /// <see cref="StyleBaselineService"/>, and doing it here would fan one analysis out to N model calls.
+    /// Null when fewer than two rows qualify (a one-chapter average is that chapter); after a model change
+    /// that holds until the user runs the Build/Refresh baseline job.</para>
     /// </summary>
     /// <param name="tier">
-    /// be-c02: the book's already-resolved tier, or null to resolve it from the database (the default,
-    /// and the pre-be-c02 behaviour). A caller that has JUST built the profiles it is about to average
-    /// must pass the tier it built them under - see the note on the resolve below.
+    /// The book's already-resolved tier, or null to read it from the database. A caller that has just built
+    /// the profiles it averages must pass the tier it built them under (see the note on the resolve below).
     /// </param>
     public async Task<ChapterStyleProfile?> BuildBookStyleAverageProfileAsync(
         Guid bookId,
@@ -423,14 +379,14 @@ public class AnalysisContextService : IAnalysisContextService
         {
             // The active LinguisticAnalysis model the deviations are compared against. A profile built under
             // a DIFFERENT model is excluded (cross-model metrics are apples-to-oranges); this is the same
-            // active-model resolution the (re)build gate uses, at the SAME book tier (p3-3) - resolving it
+            // active-model resolution the (re)build gate uses, at the SAME book tier - resolving it
             // untiered here would exclude every profile a thinking-tier book just built.
-            // be-c02: and for the same reason it must prefer the CALLER's tier when one is supplied. This
+            // For the same reason it must prefer the CALLER's tier when one is supplied. This
             // aggregator EXCLUDES rather than rebuilds, so re-reading Book.AiTier here after a mid-build
             // flip drops every row that build just wrote and returns null - no exception, no log, and the
             // caller's baseline is simply never persisted. Only a caller with no tier of its own (the
             // inline Chapter-scope read) falls through to the database read.
-            // tier-ux-rework c1: LinguisticAnalysis for the same reason as the builder above - this
+            // LinguisticAnalysis for the same reason as the builder above - this
             // aggregator's include/exclude test is the LinguisticAnalysis active model.
             var effectiveTier = tier
                 ?? await BookAiTierResolver.ResolveAsync(_db, bookId, AiTaskType.LinguisticAnalysis, _logger, ct);
@@ -544,28 +500,14 @@ public class AnalysisContextService : IAnalysisContextService
     }
 
     /// <summary>
-    /// Runs the same LLM-backed linguistic analysis that produces <see cref="LinguisticAnalysisResult"/>
-    /// (the canonical prompt from <see cref="PromptFactory.GetAnalysisPrompt(AnalysisType,string)"/> driven
-    /// through <see cref="IAiRouter"/>, exactly as LinguisticAnalysisEngine / UnifiedAnalysisService do),
-    /// then parses the response into the typed metrics. Returns null on any LLM/parse failure.
-    /// <para>
-    /// Also surfaces <see cref="AiResponse.Model"/> (the model the request was ACTUALLY routed to) so the
-    /// caller can stamp <see cref="ChapterStyleProfile.BuiltWithModel"/> with the real model rather than
-    /// re-resolving it from config. Under normal config these agree (the provider sets Model from the
-    /// same resolved selection), but the router-reported value is the most accurate.
-    /// </para>
-    /// <para>
-    /// TIER (p3-3), and this is HALF OF AN ATOMIC PAIRING - do not change one half without the other. The
-    /// request is stamped with the book's <see cref="AiTier"/> so the rebuild runs on the model the book is
-    /// actually on; the model it comes back with is stamped into
-    /// <c>ChapterStyleProfile.BuiltWithModel</c>, which
-    /// <see cref="ChapterStyleProfileFreshness.IsFresh"/> compares against
-    /// <see cref="ActiveLinguisticModelFor"/>. Stamping the request WITHOUT making the gate tier-aware would
-    /// make every thinking-tier book's profiles permanently stale (the cloud stamp never equals the local
-    /// active model) - one extra LLM call per chapter per analysis, forever. Making the gate tier-aware
-    /// WITHOUT stamping the request is the same failure mirrored. p3-2 deliberately deferred this stamp to
-    /// p3-3 for exactly that reason.
-    /// </para>
+    /// Runs the LinguisticAnalysis prompt (<see cref="PromptFactory.GetAnalysisPrompt(AnalysisType,string)"/>)
+    /// through <see cref="IAiRouter"/> and parses the typed metrics; null on any model or parse failure. Also
+    /// returns <see cref="AiResponse.Model"/>, the model actually routed to, for
+    /// <see cref="ChapterStyleProfile.BuiltWithModel"/>.
+    /// <para>The request carries the book's <see cref="AiTier"/>: one half of a pairing with the tier-aware gate
+    /// (<see cref="ActiveLinguisticModelFor"/>), so change both or neither. A tiered request against an untiered
+    /// gate leaves every thinking-tier book's profiles permanently stale (one extra model call per chapter per
+    /// analysis); the reverse fails the same way.</para>
     /// </summary>
     private async Task<(LinguisticAnalysisResult Metrics, string? Model)?> ComputeChapterLinguisticMetricsAsync(
         string text,
@@ -583,10 +525,10 @@ public class AnalysisContextService : IAnalysisContextService
             Instruction = instruction,
             TaskType = AiTaskType.LinguisticAnalysis,
             Language = language,
-            // JsonMode = true mirrors the main LinguisticAnalysis path (UnifiedAnalysisService line 357)
+            // JsonMode = true mirrors the main LinguisticAnalysis path in UnifiedAnalysisService
             // so the baseline build uses the same Ollama format=json path for reliable JSON parsing.
             JsonMode = true,
-            // p3-3: the book's tier, so this baseline build routes to the SAME model the user-facing
+            // The book's tier, so this baseline build routes to the SAME model the user-facing
             // LinguisticAnalysis run routes to. See the atomic-pairing note on this method.
             Tier = tier
         };
@@ -596,7 +538,7 @@ public class AnalysisContextService : IAnalysisContextService
         {
             response = await _router.CompleteAsync(request, ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             throw;
         }
@@ -619,7 +561,7 @@ public class AnalysisContextService : IAnalysisContextService
         if (string.IsNullOrWhiteSpace(json))
             return null;
 
-        // Same JSON-mode request as the user-facing path, so the same stringified-array repair (be-c08):
+        // Same JSON-mode request as the user-facing path, so the same stringified-array repair applies:
         // a `"deviations":"[...]"` reply would otherwise throw here and leave the baseline unbuilt.
         json = StringifiedArrayFields.Unwrap<LinguisticAnalysisResult>(json, _logger);
 
@@ -641,24 +583,14 @@ public class AnalysisContextService : IAnalysisContextService
     }
 
     /// <summary>
-    /// The resolved active LinguisticAnalysis model id from config for a given BOOK TIER (same resolution
-    /// AiRouter uses, via the shared <see cref="LinguisticModelResolver"/>). Used as the cross-model
-    /// staleness comparison target and as a fallback stamp value. May be null only when DefaultModel itself
-    /// is null/empty.
-    /// <para>
-    /// p3-3 made this TIER-AWARE, and that is what performs the tier's cache invalidation - there is no
-    /// separate invalidation pass. Because the shared gate
-    /// (<see cref="ChapterStyleProfileFreshness.IsFresh"/>) is a per-row
-    /// <c>BuiltWithModel == activeModel</c> comparison, moving a book to the thinking tier changes the
-    /// right-hand side for THAT BOOK ONLY: its profiles and its <c>BookStyleBaseline</c> read STALE and
-    /// rebuild once, every other book's rows are untouched, and the FE's existing
-    /// <c>builtWithDifferentModel</c> Refresh affordance renders it. On <see cref="AiTier.Fast"/> this
-    /// resolves byte-identically to the pre-tier behaviour.
-    /// </para>
-    /// <para>
-    /// PAIRED WITH the request stamp in <see cref="ComputeChapterLinguisticMetricsAsync"/> - see the atomic
-    /// pairing note there; the two must never move separately.
-    /// </para>
+    /// The active LinguisticAnalysis model for a book tier (the resolution AiRouter uses, via
+    /// <see cref="LinguisticModelResolver"/>): the cross-model staleness target and the fallback stamp. Null
+    /// only when DefaultModel itself is null/empty.
+    /// <para>Being tier-aware IS the tier's cache invalidation, with no separate pass:
+    /// <see cref="ChapterStyleProfileFreshness.IsFresh"/> compares <c>BuiltWithModel == activeModel</c> per row,
+    /// so moving a book to another tier makes only that book's profiles and <c>BookStyleBaseline</c> read stale
+    /// and rebuild once. Paired with the request stamp in <see cref="ComputeChapterLinguisticMetricsAsync"/>;
+    /// the two never move separately.</para>
     /// </summary>
     private string? ActiveLinguisticModelFor(AiTier tier) =>
         LinguisticModelResolver.ResolveModelForTask(_aiOptions.Value, AiTaskType.LinguisticAnalysis, tier);
@@ -672,7 +604,7 @@ public class AnalysisContextService : IAnalysisContextService
         ChapterStyleProfileFreshness.IsFresh(profile.UpdatedAt, profile.BuiltWithModel, chapter.UpdatedAt, activeModel);
 
     /// <summary>
-    /// Loads the structured narrative briefs (wb1-c02 read path) for the analysis context: the single
+    /// Loads the structured narrative briefs for the analysis context: the single
     /// <see cref="ChapterBrief"/> for the chapter under analysis (Chapter/Scene scope) and the L2
     /// <see cref="BookBrief"/> rollup. Only the briefs the analysis type actually consumes are fetched
     /// (PromptFactory.GetRelevantFields decides what is rendered, so loading the rest is wasted work).
@@ -739,7 +671,6 @@ public class AnalysisContextService : IAnalysisContextService
         return string.IsNullOrWhiteSpace(book?.Language) ? "he" : book.Language;
     }
 
-    // ─── Target resolution (mirrors UnifiedAnalysisService.ResolveTarget) ─────
 
     private async Task<(string Text, Guid? BookId, Guid? ChapterId, Guid? SceneId)> ResolveChapterAsync(
         Guid chapterId,
@@ -757,38 +688,14 @@ public class AnalysisContextService : IAnalysisContextService
 
     /// <summary>
     /// Resolve the book's character register for analysis context.
-    ///
-    /// <para>FAIL-SAFE CONTRACT (unchanged, and the reason for the shape of this method): any
-    /// non-cancellation failure degrades to a null register so the analysis still runs WITHOUT
-    /// character info, and <see cref="OperationCanceledException"/> still propagates so cooperative
-    /// cancellation works. Nothing added for provenance may turn a register problem into a failed
-    /// analysis.</para>
-    ///
-    /// <para>OBSERVABILITY: that swallowing catch used to be silent, which blinds every outer logger —
-    /// a broken merge or an unreadable register would ship as "this book just has no characters",
-    /// forever. Every degradation path here now logs with the bookId. Register CONTENT is never
-    /// logged: character names are the user's manuscript.</para>
-    ///
-    /// <para>COVERAGE (automatic-coverage plan, be-c01 / d1 §2). This method used to return early on
-    /// ANY non-empty stored register, so the extraction pre-pass fired exactly ONCE in a book's life,
-    /// against whichever unit happened to be analysed first — a character introduced in chapter 33
-    /// never entered the register at all, and what the register held depended on which chapter the
-    /// author opened first. That gate is replaced by <see cref="CharacterRegister.ScannedChapters"/>:
-    /// a CHAPTER-scoped (or scene-scoped, which is chapter-keyed) analysis of a chapter that has not
-    /// contributed — or whose <c>Chapter.UpdatedAt</c> has moved since it did — scans THAT chapter and
-    /// merges the result in. BOOK scope (<paramref name="chapterId"/> null) is deliberately outside
-    /// the ledger and keeps the old behaviour exactly.</para>
-    ///
-    /// <para>BOUND: at most ONE extraction call per request, no matter how many chapters are
-    /// unscanned. Coverage grows one chapter at a time, at the pace the author runs analyses
-    /// <c>PromptFactory.RendersCharacterRegister</c> admits (Proofread, LiteraryAnalysis, QA,
-    /// Synopsis) — this method is never reached for any other analysis type; reporting that gap
-    /// honestly is be-c03's job, not this method's.</para>
-    ///
-    /// <para>This is what makes <see cref="CharacterRegisterMerge"/> a LIVE path (it was correct but
-    /// dormant): every guarantee it carries — author-confirmed fields win, suppressed entries are
-    /// never resurrected, unmatched local entries are never deleted, and a no-op merge does not bump
-    /// <see cref="CharacterRegister.UpdatedAt"/> — now has to hold in production.</para>
+    /// <para>Fail-safe: any non-cancellation failure degrades to a null register (the analysis runs without
+    /// character info) and is logged with the bookId; <see cref="OperationCanceledException"/> propagates.
+    /// Register content is never logged: character names are the user's manuscript.</para>
+    /// <para>Coverage: a chapter- or scene-scoped analysis of a chapter missing from
+    /// <see cref="CharacterRegister.ScannedChapters"/>, or whose <c>Chapter.UpdatedAt</c> moved since, scans
+    /// that chapter and merges the result in through <see cref="CharacterRegisterMerge"/>; at most one
+    /// extraction call per request. Book scope (<paramref name="chapterId"/> null) stays outside the ledger.
+    /// Only types <c>PromptFactory.RendersCharacterRegister</c> admits reach this method.</para>
     /// </summary>
     /// <param name="chapterId">
     /// The ledger key. Non-null for Chapter and Scene scope; null at Book scope, where the assembled,
@@ -829,7 +736,7 @@ public class AnalysisContextService : IAnalysisContextService
                 }
             }
 
-            // 2. BOOK SCOPE keeps the ONE-SHOT gate, unchanged (d1 §2). `fullText` here is the
+            // 2. BOOK SCOPE keeps the ONE-SHOT gate, unchanged. `fullText` here is the
             // assembled, budget-capped multi-chapter context from BookContextAssembler, not any one
             // chapter's prose, so no ledger entry could truthfully be written for it. A non-empty
             // register is served as-is; an empty one still gets today's single bootstrap extraction
@@ -866,7 +773,7 @@ public class AnalysisContextService : IAnalysisContextService
                 // the register empty but IS scanned, and must not be re-extracted on every single
                 // analysis for the rest of the book's life.
                 //
-                // THE PREDICATE IS SHARED, NOT RESTATED (be-c03). The author-facing coverage report
+                // THE PREDICATE IS SHARED, NOT RESTATED. The author-facing coverage report
                 // (CharacterRegisterService.GetAsync) counts a chapter as covered by calling exactly
                 // this method over exactly this list. Inlining `entry.SourceStamp == chapter.UpdatedAt`
                 // here would leave two definitions of "already scanned" free to drift, and the visible
@@ -895,41 +802,21 @@ public class AnalysisContextService : IAnalysisContextService
             var language = string.IsNullOrWhiteSpace(book.Language) ? "he" : book.Language;
             var extracted = await ExtractCharacterRegisterAsync(extractionSource, language, ct);
 
-            // TWO DIFFERENT EXITS THAT LOOK LIKE ONE (final-r01). `extracted` is NULL only when there
-            // was no answer to read (the router threw, the response was blank or carried no parsable
-            // JSON); it is an EMPTY register when the model answered and named nobody.
-            //
-            //  - NULL, at ANY scope: write NOTHING. A chapter-keyed scan must NOT record a ledger entry
-            //    for a call that failed, or one wedged Ollama run marks every chapter analysed during
-            //    the outage permanently covered while having read none of them - and neither the
-            //    register (it looks like a chapter with no characters) nor the coverage report (it says
-            //    covered) can tell anyone. Nothing re-scans it until the author edits that chapter.
-            //  - EMPTY at BOOK scope: today's bootstrap behaviour, unchanged - no ledger exists to
-            //    write and there is nothing to merge.
-            //  - EMPTY at CHAPTER scope: fall through and record the ledger entry, so a chapter that
-            //    genuinely has no characters in it (a foreword, a title page) does not burn one LLM
-            //    call every time it is analysed, forever.
+            // `extracted` is NULL when there was no answer to read, EMPTY when the model named nobody.
+            //  - NULL, any scope: write nothing. A ledger entry for a failed call would mark the chapter
+            //    covered though unread, and nothing re-scans it until the author edits it.
+            //  - EMPTY at book scope: no ledger to write and nothing to merge.
+            //  - EMPTY at chapter scope: fall through and record the ledger entry, so a chapter with no
+            //    characters (a foreword, a title page) does not cost a model call on every analysis.
             if (extracted is null || (chapterId is null && extracted.Characters.Count == 0))
             {
                 if (extracted is null)
                 {
-                    // TWO DIFFERENT REASONS `extracted` CAN BE NULL, and only one of them is transient
-                    // (P3-7). `ExtractCharacterRegisterAsync` returns null with NO model call when its
-                    // truncated input is blank (`extractionSource` was already empty/whitespace here -
-                    // an empty or watermark-only chapter). That is exactly `IsScannable` returning false,
-                    // the same UNSCANNABLE state the coverage report already classifies correctly, and it
-                    // can never be resolved by retrying: every future scene analysis of this chapter hits
-                    // the same empty source and logs the same thing again. The genuine transient case -
-                    // the model was asked and gave no parsable answer - has a non-empty extractionSource
-                    // and stays a WARNING, because THAT retry can succeed once the model behaves.
-                    //
-                    // final-r01: the blank-source branch is NOT chapter-only. At BOOK scope
-                    // `extractionSource` is the assembled multi-chapter text, which is blank when the
-                    // whole book has nothing readable in it. The level and the "permanent, no model was
-                    // called" claim are right there too, but there is no chapter and the coverage report
-                    // made no classification about one, so the message names the SOURCE rather than
-                    // asserting a per-chapter verdict, and the UNSCANNABLE cross-reference is scoped to
-                    // the chapter case where it is actually true. `{ChapterId}` is null at book scope.
+                    // Two causes, one transient. A blank extractionSource (empty or watermark-only text) made
+                    // no model call: a permanent state retrying cannot fix, so Information; at chapter scope it
+                    // is the coverage report's UNSCANNABLE bucket (`IsScannable` false). At book scope the source
+                    // is the assembled text, so the message names the source, not a chapter (`{ChapterId}` is
+                    // null). Otherwise the model gave no parsable answer: a Warning, retried next analysis.
                     if (string.IsNullOrWhiteSpace(extractionSource))
                         _logger.LogInformation(
                             "Character register pre-pass skipped for book {BookId} (chapter {ChapterId}, null at book scope): the text handed to the pre-pass has no scannable content (empty or watermark-only), so no model call was made. This is a permanent state, not a transient failure - nothing is recorded as scanned and retrying will not resolve it. At chapter scope this is exactly the UNSCANNABLE bucket the coverage report already reports.",
@@ -953,28 +840,14 @@ public class AnalysisContextService : IAnalysisContextService
                 return CharacterRegisterMerge.ForAnalysis(stored);
             }
 
-            // ── RE-READ THE REGISTER BEFORE MERGING (c01) ──────────────────────────────────────
-            // `stored` above was read BEFORE ExtractCharacterRegisterAsync, a multi-second local-model
-            // call. An author PATCH (CharacterRegisterService.ApplyEditsAsync, a different request on
-            // its own scoped DbContext) can land inside that window. Merging the PRE-CALL snapshot and
-            // then writing the whole column back erases that edit with no error and no log line:
-            // BookBible has a unique index on BookId and NO concurrency token / RowVersion, so EF
-            // issues a plain UPDATE and nothing detects the loss. That window is not exotic, and it
-            // stopped being merely defensive when coverage shipped (be-c01): the register used to be
-            // written about ONCE PER BOOK and is now written once per chapter scanned, so this
-            // re-read is on the hot path rather than the edge of one. Do not weaken it.
-            //
-            // It is ALSO what makes two DIFFERENT chapters scanning concurrently safe for free:
-            // whichever request writes second re-reads immediately before merging, so it sees the
-            // first one's characters AND its ledger entry and merges on top of them instead of
-            // overwriting the column with its own pre-call snapshot.
-            //
-            // ReloadAsync, not a re-query, for the row already tracked: a TRACKING re-query resolves
-            // to the instance already in the change tracker and leaves its stale property values in
-            // place, so it would hand back the very snapshot we are trying to replace; an AsNoTracking
-            // re-query would read current values onto an entity we then could not write through.
-            // Reload refreshes the tracked instance from the store in place, so the merge input and
-            // the write target are the same current row.
+            // Re-read the register before merging. `stored` was read before a multi-second model call, and an
+            // author PATCH (CharacterRegisterService.ApplyEditsAsync, on its own DbContext) can land inside it.
+            // BookBible has no concurrency token, so writing back a merge of the pre-call snapshot erases that
+            // edit with no error. The register is written once per chapter scanned, so this is the hot path; do
+            // not weaken it. It narrows, but does not close, the race between two writers (two chapters scanning,
+            // or a scan and a PATCH): with no token or lock, two re-reads before either save still lose one write.
+            // ReloadAsync, not a re-query: a tracking re-query returns the tracked instance with its stale
+            // values, and an AsNoTracking one reads values onto an entity we could not write through.
             if (bible != null)
             {
                 await _db.Entry(bible).ReloadAsync(ct);
@@ -1022,23 +895,13 @@ public class AnalysisContextService : IAnalysisContextService
                 return null;
             }
 
-            // MERGE, never overwrite (d1 §3). This is the ONLY production re-extraction write, and it
-            // is the reason provenance exists: `stored` may hold author-confirmed genders, hand-added
-            // characters and permanently-suppressed entries, and a straight Serialize(extracted) would
-            // erase all three silently.
-            //
-            // REACHABILITY - re-measured 2026-08-06 for be-c01, and it CHANGED. This merge used to be
-            // correct-but-DORMANT: the old one-shot gate returned early on any non-empty stored
-            // register, so the only way here was a register that was absent or held zero entries. It
-            // is now the ordinary path. Every Chapter- or Scene-scoped analysis of a chapter that has
-            // not contributed to the ledger (or whose text has changed since it did) arrives here
-            // with a fully populated `stored`, which is exactly the input the merge was written for
-            // and had never actually been given in production. Its guarantees - confirmed fields win,
-            // suppressed entries are never resurrected, unmatched locals are never deleted, a no-op
-            // does not bump the stamp - are load-bearing from here on, not insurance.
-            //
-            // `stored` is the RE-READ value (c01), never the pre-call snapshot, so a concurrent
-            // author edit (or a sibling chapter's scan) is merged over rather than overwritten.
+            // MERGE, never overwrite. This is the only production re-extraction write: `stored` may hold
+            // author-confirmed genders, hand-added characters and suppressed entries, and a straight
+            // Serialize(extracted) would erase all three silently. Every chapter- or scene-scoped scan of an
+            // uncovered chapter lands here with a populated `stored`, so the merge's guarantees (confirmed fields
+            // win, suppressed entries are never resurrected, unmatched locals are never deleted, a no-op does not
+            // bump the stamp) are load-bearing. `stored` is the RE-READ value, so a concurrent author edit or a
+            // sibling chapter's scan is merged over rather than overwritten.
             var now = DateTimeOffset.UtcNow;
             var merged = CharacterRegisterMerge.Merge(stored, extracted, now);
 
@@ -1105,7 +968,7 @@ public class AnalysisContextService : IAnalysisContextService
 
             return CharacterRegisterMerge.ForAnalysis(final);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             // Preserve cooperative cancellation so the outer analysis can stop immediately.
             throw;
@@ -1123,11 +986,9 @@ public class AnalysisContextService : IAnalysisContextService
         }
     }
 
-    // The register-as-an-analysis-sees-it projection (NORMALIZE, then drop author-suppressed entries) now
-    // lives on CharacterRegisterMerge.ForAnalysis. It was PROMOTED there by the automatic-coverage plan's
-    // d1 §3 so BookReviewService can share ONE projection instead of re-deriving the suppression rule for
-    // the whole-book review. See that method for the full argument: why it normalizes first, why it writes
-    // nothing and never moves UpdatedAt, and why it is not applied inside PromptFactory.FormatCharacters.
+    // The register-as-an-analysis-sees-it projection (NORMALIZE, then drop author-suppressed entries)
+    // lives on CharacterRegisterMerge.ForAnalysis. See that method for why it normalizes first, why it
+    // writes nothing and never moves UpdatedAt, and why it is not applied inside PromptFactory.FormatCharacters.
 
     private async Task<StyleProfileData?> LoadStyleProfileAsync(
         Guid bookId,
@@ -1157,19 +1018,11 @@ public class AnalysisContextService : IAnalysisContextService
     }
 
     /// <summary>
-    /// The character pre-pass over one unit's text.
-    ///
-    /// <para>NULL MEANS FAILED, NOT "FOUND NOTHING", and the distinction is load-bearing since be-c01
-    /// (final-r01). A chapter-keyed scan records a ledger entry on ANY answer it gets, so that a chapter
-    /// which genuinely has no characters in it (a foreword, a title page) is not re-extracted on every
-    /// analysis for the rest of the book's life. If a FAILED call were indistinguishable from that, one
-    /// wedged Ollama run would mark every chapter analysed during the outage permanently covered, having
-    /// read none of them - invisible in the register (it looks like a chapter with no characters) and
-    /// invisible in the coverage report (it says covered), with no way back short of an author edit.</para>
-    ///
-    /// <para>So: an EMPTY register is returned when the model answered and named nobody; NULL is returned
-    /// only when there was no answer to read - no text to send, the router threw, the response was blank,
-    /// or it carried no parsable JSON array.</para>
+    /// The character pre-pass over one unit's text. Returns an EMPTY register when the model answered and
+    /// named nobody, and NULL only when there was no answer to read (no text to send, the router threw, the
+    /// response was blank, or it carried no parsable JSON array). Keep the two apart: a chapter-keyed scan
+    /// records a ledger entry on any answer, so a failure that read as "found nothing" would mark every
+    /// chapter analysed during an outage permanently covered, unscanned.
     /// </summary>
     private async Task<CharacterRegister?> ExtractCharacterRegisterAsync(
         string fullText,
@@ -1194,14 +1047,14 @@ public class AnalysisContextService : IAnalysisContextService
         {
             response = await _router.CompleteAsync(request, ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) // c19: a timeout is a failed call, not a cancel
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) // a timeout is a failed call, not a cancel
         {
             // Let cancellation propagate to the caller.
             throw;
         }
         catch (Exception ex)
         {
-            // LOG IT. This catch is the reason `null` exists, and since be-c01 `null` is what stops a
+            // LOG IT. This catch is the reason `null` exists, and `null` is what stops a
             // chapter being recorded as scanned - so a fault swallowed silently here is a coverage
             // decision nobody can see the cause of. The caller logs that the scan was skipped; this is
             // the only place that knows WHY. No prose is logged, only the exception.
@@ -1295,12 +1148,10 @@ public class AnalysisContextService : IAnalysisContextService
         if (string.IsNullOrWhiteSpace(content)) return null;
         var text = content.Trim();
 
-        // Handle fenced JSON blocks ```json ... ```
         var fenceMatch = Regex.Match(text, @"```(?:json)?\s*\n?([\s\S]*?)```", RegexOptions.IgnoreCase);
         if (fenceMatch.Success)
             text = fenceMatch.Groups[1].Value.Trim();
 
-        // Find first '[' which should start the array
         var start = text.IndexOf('[');
         if (start < 0) return null;
         var end = text.LastIndexOf(']');
@@ -1499,13 +1350,13 @@ public class AnalysisContextService : IAnalysisContextService
             throw new InvalidOperationException("Book has no chapters to analyze.");
 
         // Budget-aware whole-book context: the shared BookContextAssembler caps assembly at a token budget
-        // derived from the active model's NumCtx so a large book can no longer silently overflow the model
-        // context (the previous unguarded concat of every chapter's full text). It prefers the dense
+        // derived from the active model's NumCtx so a large book cannot silently overflow the model
+        // context. It prefers the dense
         // structured BookBrief + ChapterBriefs and degrades to a budget-guarded flat-summary/raw-text
         // concat when no briefs are built yet. Anything dropped is logged inside the assembler (no silent
         // truncation).
         var language = await ResolveLanguageAsync(bookId, ct);
-        // Budget the assembled context to the window of the task this analysis actually routes to (Bug 3):
+        // Budget the assembled context to the window of the task this analysis actually routes to:
         // a book-scope LinguisticAnalysis/GenericChat consumer can have a smaller num_ctx than Summarization,
         // and sizing against Summarization alone would let the context overflow that consumer's window.
         var consumingTask = AnalysisTaskMapping.ToAiTaskType(analysisType);
