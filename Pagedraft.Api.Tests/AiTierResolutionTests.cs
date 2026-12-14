@@ -19,26 +19,18 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE TIER PRECEDENCE, RUNG BY RUNG (model-tier-fast-thinking plan, p3-2), asserted through the ROUTER's
-/// own resolution path.
-///
+/// The tier precedence, rung by rung, through the router's own resolution path:
 /// <code>
 ///   1. {task}_{lang}   e.g. Proofread_en        - English Proofread/LineEdit only, UNTIERED
 ///   2. {task}_{tier}   e.g. Proofread_thinking  - allowlisted tasks only, Thinking only
 ///   3. {task}
 ///   4. DefaultProvider / DefaultModel
 /// </code>
-///
-/// THE ORDER IS THE ENFORCEMENT, not a style choice. p2-4 gave a GO for HEBREW Proofread and an explicit
-/// NO-GO for <c>Proofread_en</c> (never measured against cloud). <c>Proofread_en</c> is NOT an
-/// <see cref="AiTaskType"/> - it is a FeatureModels key SUFFIX - so "Hebrew only" cannot be expressed in the
-/// task allowlist and has to be expressed as precedence: rung 1 outranks rung 2, therefore an English book
-/// on the thinking tier resolves the local English model and can never reach the tier rung. p3-2's todo text
-/// proposed the INVERSE order (<c>{task}_{lang}_{tier}</c> first, then <c>{task}_{tier}</c>, then
-/// <c>{task}_{lang}</c>), under which an English book WOULD reach the tier rung and violate that NO-GO. The
-/// negative rungs are pinned here as hard as the positive ones for exactly that reason.
-///
-/// Class named *AiRouter* so the standing deterministic filter picks it up.
+/// The order is the enforcement. The cloud GO is for Hebrew Proofread; <c>Proofread_en</c> is a NO-GO and is
+/// a FeatureModels key suffix, not an <see cref="AiTaskType"/>, so "Hebrew only" can only be expressed as
+/// rung 1 outranking rung 2. An order with <c>{task}_{lang}_{tier}</c> or <c>{task}_{tier}</c> above
+/// <c>{task}_{lang}</c> lets an English book reach the tier rung, which is why the negative rungs are pinned
+/// as hard as the positive ones.
 /// </summary>
 public class AiRouterTierPrecedenceTests
 {
@@ -66,13 +58,10 @@ public class AiRouterTierPrecedenceTests
         return (selection.Provider, selection.Model);
     }
 
-    // ── Rung 1: {task}_{lang} ─────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE E3 ASSERTION, and the single most important test in this file. All three rungs are configured and
-    /// the book is on the THINKING tier - and English Proofread still resolves the LOCAL English model,
-    /// because the language rung outranks the tier rung. Under the inverted order in p3-2's todo text this
-    /// returns the cloud model and the p2-4 Proofread_en NO-GO is violated silently.
+    /// With all three rungs configured and the book on the thinking tier, English Proofread still resolves
+    /// the local English model, because the language rung outranks the tier rung. With the tier rung first,
+    /// this returns the cloud model and silently breaks the <c>Proofread_en</c> NO-GO.
     /// </summary>
     [Theory]
     [InlineData("en")]
@@ -86,7 +75,7 @@ public class AiRouterTierPrecedenceTests
             ("Proofread", Local, "local-he"));
 
         Assert.Equal((Local, "local-en"), Route(opt, AiTaskType.Proofread, language, AiTier.Thinking));
-        // and identically on Fast, i.e. the tier changed nothing at all for English.
+        // Identical on Fast: the tier changes nothing for English.
         Assert.Equal(
             Route(opt, AiTaskType.Proofread, language, AiTier.Fast),
             Route(opt, AiTaskType.Proofread, language, AiTier.Thinking));
@@ -104,8 +93,6 @@ public class AiRouterTierPrecedenceTests
         Assert.Equal((Local, "local"), Route(opt, AiTaskType.LinguisticAnalysis, "en", AiTier.Fast));
     }
 
-    // ── Rung 2: {task}_{tier} ─────────────────────────────────────────────────────────────────────────────
-
     [Theory]
     [InlineData(AiTaskType.Proofread, "he")]
     [InlineData(AiTaskType.Proofread, "iw")]
@@ -122,9 +109,9 @@ public class AiRouterTierPrecedenceTests
     }
 
     /// <summary>
-    /// THE E2 ASSERTION at runtime: for EVERY task outside <see cref="AiTierPolicy.TieredTasks"/> the tier is
-    /// ignored, asserted with a <c>{task}_thinking</c> entry deliberately PRESENT so the test proves the
-    /// allowlist is consulted, not merely that the key is absent from the shipped config.
+    /// For every task outside <see cref="AiTierPolicy.TieredTasks"/> the tier is ignored, with a
+    /// <c>{task}_thinking</c> entry present, so the test proves the allowlist is consulted, not that the key
+    /// is absent from the shipped config.
     /// </summary>
     [Fact]
     public void ANonAllowlistedTask_IgnoresTheTier_EvenWhenATierEntryExistsForIt()
@@ -148,10 +135,8 @@ public class AiRouterTierPrecedenceTests
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
     }
 
-    /// <summary>
-    /// THE NEGATIVE RUNG: <c>{task}_{lang}_{tier}</c> is NOT consulted and no such key may exist. Configured
-    /// here deliberately; the resolution must ignore it and fall to the bare task entry.
-    /// </summary>
+    /// <summary><c>{task}_{lang}_{tier}</c> is not a rung: configured here on purpose, it is ignored and the
+    /// resolution falls to the bare task entry.</summary>
     [Theory]
     [InlineData("Proofread_en_thinking")]
     [InlineData("Proofread_thinking_en")]
@@ -178,8 +163,6 @@ public class AiRouterTierPrecedenceTests
         Assert.Null(AiTierPolicy.TierKeyFor(AiTaskType.Proofread, AiTier.Fast));
     }
 
-    // ── Rungs 3 and 4, and the shared both-non-empty predicate ────────────────────────────────────────────
-
     [Fact]
     public void WithNoEntryAtAll_BothTiersFallToTheConfiguredDefaults()
     {
@@ -190,9 +173,8 @@ public class AiRouterTierPrecedenceTests
     }
 
     /// <summary>
-    /// THE SHARED BOTH-NON-EMPTY PREDICATE, applied to the NEW rung. A half-configured tier entry (only
-    /// Provider, or only Model) must fall THROUGH to the bare task entry rather than route with a blank half
-    /// - which for the thinking tier is also the safe direction, since falling through means staying local.
+    /// The both-non-empty predicate on the tier rung: a half-configured tier entry falls through to the bare
+    /// task entry rather than route with a blank half, which for the thinking tier also means staying local.
     /// </summary>
     [Theory]
     [InlineData(Cloud, "")]
@@ -208,10 +190,9 @@ public class AiRouterTierPrecedenceTests
     }
 
     /// <summary>
-    /// The same predicate on the LANGUAGE rung, and the consequence stated out loud because it is the one
-    /// way E3's protection can be lost: a half-configured <c>Proofread_en</c> falls through, and the next
-    /// rung is the TIER rung, so an English book on the thinking tier would reach the cloud. That is correct
-    /// fall-through behaviour, not a bug - but it is why
+    /// The same predicate on the language rung: a half-configured <c>Proofread_en</c> falls through to the
+    /// tier rung, so an English book on the thinking tier reaches the cloud. Correct fall-through, and the
+    /// reason
     /// <see cref="AiTierConfigParityTests.TheShippedProofreadEnEntry_IsFullyConfigured_SoEnglishCannotReachTheTierRung"/>
     /// pins the shipped entry as fully configured.
     /// </summary>
@@ -261,17 +242,8 @@ public class AiRouterTierPrecedenceTests
 }
 
 /// <summary>
-/// ROUTER-vs-RESOLVER AGREEMENT (p3-2). <see cref="LinguisticModelResolver"/> exists because a staleness
-/// gate resolving differently from the router is the failure mode the extraction was meant to make
-/// impossible - so the tier had to be added to BOTH, and these tests assert they agree for EVERY
-/// (task, language, tier) triple rather than for the handful anyone thought to check.
-///
-/// p3-2 went one step further than "two implementations that agree": the router now DELEGATES to the
-/// resolver, so there is one implementation and it cannot drift from itself. These tests are therefore
-/// wiring assertions as much as behaviour assertions - they go red if someone re-inlines the precedence into
-/// <c>AiRouter.ResolveSelection</c>, which is exactly how the divergence would come back.
-///
-/// Class named *LinguisticModelResolver* so the standing deterministic filter picks it up.
+/// The router and <see cref="LinguisticModelResolver"/> agree for every (task, language, tier) triple: a
+/// staleness gate that resolves differently from the router keys caches on a model nobody ran.
 /// </summary>
 public class LinguisticModelResolverTierAgreementTests
 {
@@ -279,9 +251,9 @@ public class LinguisticModelResolverTierAgreementTests
     private static readonly AiTier[] Tiers = { AiTier.Fast, AiTier.Thinking };
 
     /// <summary>
-    /// A config with EVERY rung populated for every task, so no triple silently falls to the defaults and
-    /// agrees vacuously: a bare key per task, an <c>_en</c> key for every task (including the ones that must
-    /// ignore it), and a <c>_thinking</c> key for every task (including the ones outside the allowlist).
+    /// Every rung populated for every task, so no triple falls to the defaults and agrees vacuously: a bare
+    /// key, an <c>_en</c> key (including tasks that must ignore it), a <c>_thinking</c> key (including tasks
+    /// outside the allowlist) and a composite <c>_en_thinking</c> key per task.
     /// </summary>
     private static AiOptions FullyPopulated()
     {
@@ -300,8 +272,8 @@ public class LinguisticModelResolverTierAgreementTests
     public void RouterAndResolver_ResolveIdentically_ForEveryTaskLanguageAndTier()
         => AssertAgreement(FullyPopulated(), "fully-populated");
 
-    /// <summary>The same sweep against the REAL shipped appsettings.json, so a config edit that splits the
-    /// two surfaces is caught on the config that actually ships.</summary>
+    /// <summary>The same sweep against the shipped appsettings.json, so a config edit that splits the two
+    /// surfaces is caught on the config that ships.</summary>
     [Fact]
     public void RouterAndResolver_ResolveIdentically_OnTheShippedConfig()
         => AssertAgreement(ProviderTuningConfigParityTests.LoadShippedAiOptions(), "shipped appsettings.json");
@@ -336,10 +308,9 @@ public class LinguisticModelResolverTierAgreementTests
     }
 
     /// <summary>
-    /// The 2-arg overload the four non-allowlisted consumers still call
-    /// (ChapterBriefService, BookSummaryService x2, BookReviewService) must equal the tier-aware form on
-    /// Fast, for EVERY task - that is what makes "those call sites compile untouched" also mean "those call
-    /// sites behave untouched".
+    /// The 2-arg overload the consumers with no tier in scope call (ChapterBriefService, BookSummaryService,
+    /// BookReviewService) equals the tier-aware form on Fast for every task, so those call sites resolve the
+    /// Fast route.
     /// </summary>
     [Fact]
     public void TheTwoArgOverload_EqualsTheTierAwareFormOnFast_ForEveryTask()
@@ -357,8 +328,8 @@ public class LinguisticModelResolverTierAgreementTests
     }
 
     /// <summary>
-    /// THE E2 ASSERTION on the resolver side (the router side is
-    /// <c>AiRouterTierPrecedenceTests.ANonAllowlistedTask_IgnoresTheTier_EvenWhenATierEntryExistsForIt</c>):
+    /// The resolver side of
+    /// <c>AiRouterTierPrecedenceTests.ANonAllowlistedTask_IgnoresTheTier_EvenWhenATierEntryExistsForIt</c>:
     /// a task outside the allowlist resolves identically on both tiers, with a tier entry present.
     /// </summary>
     [Fact]
@@ -379,8 +350,8 @@ public class LinguisticModelResolverTierAgreementTests
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
     }
 
-    /// <summary>Symmetric statement, so this file also records what the tier IS allowed to do: each
-    /// allowlisted task DOES move on Hebrew, or the feature is a silent no-op.</summary>
+    /// <summary>Each allowlisted task does move on Hebrew in the shipped config, or the tier is a silent
+    /// no-op for it.</summary>
     [Fact]
     public void EveryAllowlistedTask_ActuallyMovesOnTheThinkingTier_InTheShippedConfig()
     {
@@ -423,13 +394,9 @@ public class LinguisticModelResolverTierAgreementTests
 }
 
 /// <summary>
-/// (E4) THE CONFIG-PARITY GUARD, mirroring p1-3's <c>CloudTuningCoverageConfigParityTests</c> pattern:
-/// binds the REAL appsettings.json and fails on any config state that would widen the tier past what p2-4
-/// measured. It is the layer that survives a future config editor who has never read the plan - E1/E2/E3 are
-/// code, this one watches the file.
-///
-/// Class named *ConfigParity* so the standing <c>--filter "FullyQualifiedName~ConfigParity"</c> run picks it
-/// up with the other config guards.
+/// Binds the real appsettings.json and fails on any config state that would widen the tier past what was
+/// measured. The allowlist and precedence are code; this guard watches the file. Named *ConfigParity* so
+/// <c>--filter "FullyQualifiedName~ConfigParity"</c> runs it with the other config guards.
 /// </summary>
 public class AiTierConfigParityTests
 {
@@ -445,12 +412,9 @@ public class AiTierConfigParityTests
     /// <summary>Config keys that are documentation, not routing.</summary>
     private static bool IsComment(string key) => key.StartsWith("_comment", StringComparison.OrdinalIgnoreCase);
 
-    // ── The four checks the plan names for this guard ─────────────────────────────────────────────────────
-
     /// <summary>
-    /// (1) No <c>{task}_thinking</c> key for a task outside <see cref="AiTierPolicy.TieredTasks"/>. Enumerates
-    /// the ENUM rather than the config keys, so a NEWLY ADDED AiTaskType cannot inherit a tier silently -
-    /// the same enum-completeness discipline <c>ProviderTuningConfigParityTests</c> already uses.
+    /// No <c>{task}_thinking</c> key for a task outside <see cref="AiTierPolicy.TieredTasks"/>. Enumerates
+    /// the enum, not the config keys, so a newly added AiTaskType cannot inherit a tier silently.
     /// </summary>
     [Fact]
     public void NoTierEntryExists_ForATaskOutsideTheAllowlist()
@@ -473,9 +437,9 @@ public class AiTierConfigParityTests
     }
 
     /// <summary>
-    /// (2) No <c>Proofread_en_{tier}</c> in ANY spelling. The composite key is deliberately not a rung, so
-    /// writing one produces config that silently does nothing while reading as though English were tiered.
-    /// Checked as a SHAPE over every key rather than against two hand-written spellings.
+    /// No <c>Proofread_en_{tier}</c> in any spelling. The composite key is not a rung, so writing one is
+    /// config that does nothing while reading as though English were tiered. Checked as a shape over every
+    /// key, not against two hand-written spellings.
     /// </summary>
     [Fact]
     public void NoCompositeLanguageAndTierKey_ExistsInAnyForm()
@@ -495,10 +459,9 @@ public class AiTierConfigParityTests
     }
 
     /// <summary>
-    /// (3) TermRepair must not enter the allowlist. A SEPARATELY JUSTIFIED assertion rather than a special
-    /// case of the sweep above, because its exclusion rests on a different argument: it is routing-only "by
-    /// decision (cost/privacy), not because it fails a bar" (appsettings <c>_comment_TermRepair</c>), so it
-    /// would stay excluded even if a future measurement showed cloud winning on it.
+    /// TermRepair must not enter the allowlist, asserted on its own because its exclusion rests on a
+    /// different argument: it is routing-only by a cost and privacy decision, not because it fails a bar
+    /// (appsettings <c>_comment_TermRepair</c>), so it stays excluded even if cloud measured better on it.
     /// </summary>
     [Fact]
     public void TermRepair_IsNotInTheAllowlist()
@@ -510,11 +473,8 @@ public class AiTierConfigParityTests
             "measurement is not sufficient to reverse this; the cost/privacy decision has to be reversed first.");
     }
 
-    /// <summary>
-    /// (4) A task outside the allowlist must RESOLVE identically on both tiers, in the shipped config. The
-    /// key-shape checks above are static; this is the behavioural half, and it is what actually protects the
-    /// NO-GO tasks.
-    /// </summary>
+    /// <summary>A task outside the allowlist resolves identically on both tiers in the shipped config: the
+    /// behavioural half of the static key-shape checks above.</summary>
     [Fact]
     public void EveryNonAllowlistedTask_ResolvesIdenticallyOnBothTiers_InTheShippedConfig()
     {
@@ -533,10 +493,8 @@ public class AiTierConfigParityTests
         Assert.True(failures.Count == 0, string.Join(" | ", failures));
     }
 
-    // ── Additional guards this todo found were load-bearing ───────────────────────────────────────────────
-
     /// <summary>
-    /// The allowlist itself, pinned against p2-4's verdict table. Any edit to
+    /// The allowlist, pinned to the tasks the cloud bake-off gave a GO. Any edit to
     /// <see cref="AiTierPolicy.TieredTasks"/> turns this red and has to state which measurement justified it.
     /// </summary>
     [Fact]
@@ -546,7 +504,7 @@ public class AiTierConfigParityTests
             new[] { AiTaskType.LinguisticAnalysis, AiTaskType.Proofread }.OrderBy(t => t).ToArray(),
             AiTierPolicy.TieredTasks.OrderBy(t => t).ToArray());
 
-        // Named negatives, so the failure message says WHY rather than just showing a set difference.
+        // Named negatives, so the failure message says why rather than showing a set difference.
         Assert.False(AiTierPolicy.IsTiered(AiTaskType.BookReview),
             "BookReview is NO-GO because it is UNMEASURED: BookReviewQualityTests.CreateRouter hard-codes " +
             "provider=Ollama and never registers OpenRouter, so no cloud-routed BookReview has ever been run. " +
@@ -558,10 +516,9 @@ public class AiTierConfigParityTests
     }
 
     /// <summary>
-    /// THE E3 DEPENDENCY, made explicit. Rung 1 only protects English if it actually FIRES, and the shared
-    /// both-non-empty predicate means a half-configured <c>Proofread_en</c> falls THROUGH - to the tier rung.
-    /// So "English cannot reach the tier" rests on this entry staying fully configured while
-    /// <c>Proofread_thinking</c> exists. Pinned rather than assumed.
+    /// Rung 1 only protects English if it fires, and the both-non-empty predicate makes a half-configured
+    /// <c>Proofread_en</c> fall through to the tier rung. So "English cannot reach the tier" rests on this
+    /// entry staying fully configured while <c>Proofread_thinking</c> exists.
     /// </summary>
     [Fact]
     public void TheShippedProofreadEnEntry_IsFullyConfigured_SoEnglishCannotReachTheTierRung()
@@ -579,7 +536,7 @@ public class AiTierConfigParityTests
             "'). The shared both-non-empty predicate makes a half-configured entry fall through to the NEXT rung, " +
             "which is the tier rung, so an English book on the thinking tier would silently route to cloud.");
 
-        // And the end-to-end statement, not just the field check.
+        // End to end, not just the field check.
         var opt = ProviderTuningConfigParityTests.LoadShippedAiOptions();
         foreach (var language in new[] { "en", "en-US", "EN-GB" })
             Assert.Equal(
@@ -587,10 +544,8 @@ public class AiTierConfigParityTests
                 LinguisticModelResolver.ResolveForTask(opt, AiTaskType.Proofread, language, AiTier.Thinking));
     }
 
-    /// <summary>
-    /// A shipped tier entry must be fully configured, or the tier is a silent no-op that still shows as
-    /// "thinking" in the UI. (The FE-visible half of this - falling back VISIBLY - is p3-4's mandate.)
-    /// </summary>
+    /// <summary>A shipped tier entry must be fully configured, or the tier is a silent no-op that still shows
+    /// as "thinking" in the UI.</summary>
     [Fact]
     public void EveryShippedTierEntry_IsFullyConfigured()
     {
@@ -601,10 +556,9 @@ public class AiTierConfigParityTests
     }
 
     /// <summary>
-    /// THE p1 COUPLING. A tier entry names a PROVIDER, and the provider is what builds the
-    /// <c>{Provider}_{TaskType}</c> tuning key that sizes NumCtx and the output reservation (p1-1..p1-3). A
-    /// tier entry pointing at a provider with no per-task tuning re-opens exactly the silent-default hole
-    /// p1-3 closed: the flat entry binds the 4096 class default, which is &gt; 0 and therefore WINS.
+    /// A tier entry names a provider, and the provider builds the <c>{Provider}_{TaskType}</c> tuning key
+    /// that sizes NumCtx and the output reservation. A tier entry at a provider with no per-task tuning binds
+    /// the flat entry's 4096 class default, which is &gt; 0 and so wins the lookup silently.
     /// </summary>
     [Fact]
     public void EveryShippedTierEntry_HasPerTaskTuningForItsProvider()
@@ -654,8 +608,8 @@ public class AiTierConfigParityTests
     }
 
     /// <summary>
-    /// The tier does NOT flip any shipped default: every book is on fast until it opts in. p2-4's GO is a
-    /// quality finding, and the thinking tier sends an unpublished manuscript to a third party.
+    /// The tier flips no shipped default: every book is on fast until it opts in. The thinking tier's GO is
+    /// a quality finding, and the tier sends an unpublished manuscript to a third party.
     /// </summary>
     [Fact]
     public void TheShippedDefaultRoute_IsUnchangedByTheTier()
@@ -667,30 +621,22 @@ public class AiTierConfigParityTests
         Assert.Equal(("Ollama", "gemma4:12b"), LinguisticModelResolver.ResolveForTask(opt, AiTaskType.LinguisticAnalysis, "he", AiTier.Fast));
         Assert.Equal(("Ollama", "gemma4:12b"), LinguisticModelResolver.ResolveForTask(opt, AiTaskType.Proofread, "en", AiTier.Fast));
 
-        // And a brand-new Book entity is on the local tier by construction, not merely by config.
+        // A new Book entity is on the local tier by its own default, not by config.
         Assert.Equal(AiTier.Fast, AiTierPolicy.Parse(new Book().AiTier));
     }
 
     /// <summary>
-    /// THE CONSENT SENTENCE, PINNED BY CONSTRUCTION (be-f06). The client's tier-toggle consent copy
-    /// (<c>pagedraft-client/src/app/shared/tier-toggle/tier-toggle.component.ts</c>, the
-    /// <c>consentBody</c> label) tells the user in as many words that the thinking tier "processes the
-    /// chapter text at a third-party provider ... the text leaves this machine". be-c03 removed the
-    /// <c>processingLocation</c> wire field the client used to read, together with
-    /// <c>AiTierPolicy.ProcessingLocationFor</c> and its <c>LocalProviders</c> set - so nothing left in the
-    /// contract stops a future config edit from routing a <c>{task}_thinking</c> key back to a LOCAL
-    /// provider. Every other check in this class pins the key SHAPES and the task allowlist, never the
-    /// PROVIDER, so <c>"Proofread_thinking": { "Provider": "Ollama", ... }</c> would pass all of them while
-    /// making the consent sentence a lie at the exact moment it asks for informed consent. This test is the
-    /// only thing standing between that edit and a silent, false consent screen.
+    /// The client's consent copy (<c>pagedraft-client/src/app/shared/tier-toggle/tier-toggle.component.ts</c>,
+    /// the <c>consentBody</c> label) tells the user the thinking tier "processes the chapter text at a
+    /// third-party provider ... the text leaves this machine". The other checks in this class pin key shapes
+    /// and the allowlist, not the provider, so <c>"Proofread_thinking": { "Provider": "Ollama", ... }</c>
+    /// would pass them while making that sentence false at the moment it asks for informed consent.
     /// </summary>
     [Fact]
     public void EveryShippedThinkingTierEntry_RoutesToANonLocalProvider_SoTheConsentCopyStaysTrue()
     {
-        // The only locally-hosted provider today. Deliberately NOT AiTierPolicy.ProcessingLocationFor / a
-        // resurrected LocalProviders set - be-c03 removed both on purpose. This set exists only to name the
-        // providers the tier-toggle consentBody sentence above is making a factual claim about; it is not a
-        // general-purpose "is this provider local" helper.
+        // Names only the providers the consentBody sentence makes a claim about; not a general "is this
+        // provider local" helper.
         var localProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Ollama" };
 
         var features = ShippedFeatureModels();
@@ -711,11 +657,8 @@ public class AiTierConfigParityTests
 
         var offenders = thinkingKeys
             .Select(key => (key, provider: features[key].Provider))
-            // The null/blank guard is not defensive noise: a half-configured key (Model but no Provider) falls
-            // through the shared both-non-empty predicate, so the tier never moves for that task, readiness
-            // reads routeNotConfigured and the consent prompt this test protects is never rendered for it.
-            // Without the guard that config would make this test throw out of HashSet.Contains(null) instead
-            // of reporting either verdict (final-r04).
+            // A key with no Provider falls through the both-non-empty predicate, so the tier never moves and no
+            // consent prompt renders for it; such a key is not an offender.
             .Where(x => !string.IsNullOrWhiteSpace(x.provider) && localProviders.Contains(x.provider))
             .ToList();
 
@@ -730,17 +673,11 @@ public class AiTierConfigParityTests
 }
 
 /// <summary>
-/// THE CLIENT/SERVER CHUNK-THRESHOLD CONTRACT UNDER A TIER (p3-2, extending p1-4).
-///
-/// p1-4 pinned that <c>GET /api/config/analysis-chunk-thresholds</c> and <c>RunAsync</c> return the same
-/// number for the same LANGUAGE. Once a tier can change which provider Proofread/LineEdit route to, the pair
-/// becomes (language, TIER) - because the sizing's bound (B) reads that provider's NumCtx. p3-1 stated the
-/// numbers to protect: <c>OpenRouter_Proofread</c> declares NumCtx 4096, equal to the local effective 4096,
-/// and the crossover below which bound (B) starts binding is 3548 - so at the SHIPPED values the thresholds
-/// do NOT move. That is PINNED here rather than assumed, together with the mutation that proves the pin is
-/// not vacuous.
-///
-/// Class named *ChunkThreshold* so the standing deterministic filter picks it up.
+/// <c>GET /api/config/analysis-chunk-thresholds</c> and <c>RunAsync</c> return the same number per
+/// (language, tier): a tier can change which provider Proofread and LineEdit route to, and the sizing's bound
+/// (B) reads that provider's NumCtx. <c>OpenRouter_Proofread</c> declares NumCtx 4096, equal to the local
+/// effective 4096, and bound (B) starts binding below 3548, so at the shipped values the thresholds do not
+/// move. Pinned here with a mutation that proves the pin is not vacuous.
 /// </summary>
 public class ChunkThresholdTierParityTests
 {
@@ -753,8 +690,8 @@ public class ChunkThresholdTierParityTests
         return data;
     }
 
-    /// <summary>THE PARITY TEST, now over (language, tier): the endpoint returns exactly what RunAsync chunks
-    /// at, asserted both against the accessor RunAsync calls and against the independent recomputation.</summary>
+    /// <summary>The endpoint returns exactly what RunAsync chunks at, per (language, tier), asserted against
+    /// both the accessor RunAsync calls and the independent recomputation.</summary>
     [Theory]
     [MemberData(nameof(LanguagesAndTiers))]
     public void Endpoint_ReturnsExactlyWhatRunAsyncChunksAt_ForEveryLanguageAndTier(string? language, AiTier tier)
@@ -779,10 +716,9 @@ public class ChunkThresholdTierParityTests
     }
 
     /// <summary>
-    /// THE NUMBER p3-1 SAID TO PIN RATHER THAN ASSUME: at the shipped values the thinking tier does NOT move
-    /// the client-facing thresholds, because <c>OpenRouter_Proofread</c>'s declared NumCtx (4096) equals the
-    /// local effective 4096 and both sit above the 3548 crossover. Asserted on the WINDOW as well as on the
-    /// word counts, so the reason is pinned and not only the result.
+    /// At the shipped values the thinking tier does not move the client-facing thresholds, because
+    /// <c>OpenRouter_Proofread</c>'s declared NumCtx (4096) equals the local effective 4096 and both sit above
+    /// the 3548 crossover. Asserted on the window as well as the word counts, so the reason is pinned too.
     /// </summary>
     [Theory]
     [InlineData("he", 250)]
@@ -799,7 +735,7 @@ public class ChunkThresholdTierParityTests
         Assert.Equal(fast.ProofreadChunkTargetWords, thinking.ProofreadChunkTargetWords);
         Assert.Equal(fast.LineEditChunkTargetWords, thinking.LineEditChunkTargetWords);
 
-        // The REASON: the tier moves the provider but not the window.
+        // The reason: the tier moves the provider but not the window.
         Assert.Equal(
             BookContextAssembler.ResolveNumCtxForTask(opt, AiTaskType.Proofread, language, AiTier.Fast),
             BookContextAssembler.ResolveNumCtxForTask(opt, AiTaskType.Proofread, language, AiTier.Thinking));
@@ -809,11 +745,8 @@ public class ChunkThresholdTierParityTests
             LinguisticModelResolver.ResolveForTask(opt, AiTaskType.Proofread, "he", AiTier.Thinking));
     }
 
-    /// <summary>
-    /// AND THE PIN IS NOT VACUOUS. Drop the tier route's window below the 3548 crossover and the thresholds
-    /// DO move - on the thinking tier only, with the endpoint tracking the chunker. This is the failure the
-    /// parity test exists to catch, reproduced deliberately.
-    /// </summary>
+    /// <summary>The control for the pin above: drop the tier route's window below the 3548 crossover and the
+    /// thresholds move, on the thinking tier only, with the endpoint tracking the chunker.</summary>
     [Fact]
     public void ATierWhoseWindowIsBelowTheCrossover_MovesBothSurfacesTogether_AndOnlyOnThatTier()
     {
@@ -829,7 +762,7 @@ public class ChunkThresholdTierParityTests
             $"{thinking.ProofreadChunkTargetWords}); otherwise this test no longer proves the endpoint is " +
             "tier-sensitive at all.");
 
-        // The endpoint tracks the chunker on the moved tier - the property the contract is made of.
+        // The endpoint tracks the chunker on the moved tier.
         Assert.Equal(
             UnifiedAnalysisService.ProofreadChunkTargetWordsFor(opt, "he", AiTier.Thinking),
             thinking.ProofreadChunkTargetWords);
@@ -859,16 +792,11 @@ public class ChunkThresholdTierParityTests
 }
 
 /// <summary>
-/// THE STAMP (p3-2). <see cref="AiRequest.Tier"/> is a value the CALLER sets - the router never looks a book
-/// up - so "the tier works" is a claim about call sites, not about resolution. These tests drive the REAL
-/// <see cref="UnifiedAnalysisService"/> against an in-memory database with a book on the thinking tier and
-/// assert that every request it hands the router carries the tier.
-///
-/// THE ONE THAT MATTERS MOST is the CHUNKED Proofread path. A long chapter never reaches RunAsync's
-/// single-shot request, so a tier stamped only there would leave exactly the chapters long enough to matter
-/// running on the local model while the UI said "thinking".
-///
-/// Class named *AiRouter* so the standing deterministic filter picks it up.
+/// <see cref="AiRequest.Tier"/> is set by the caller (the router never looks a book up), so "the tier works"
+/// is a claim about call sites. These tests drive the real <see cref="UnifiedAnalysisService"/> against an
+/// in-memory book on the thinking tier and assert that every request it hands the router carries the tier.
+/// The chunked Proofread path matters most: a long chapter never reaches RunAsync's single-shot request, so a
+/// tier stamped only there would run the longest chapters locally while the UI said "thinking".
 /// </summary>
 public class AiRouterTierStampingTests
 {
@@ -942,7 +870,6 @@ public class AiRouterTierStampingTests
         return new Harness(service, captured, db, chapterId);
     }
 
-    /// <summary>Single-shot LinguisticAnalysis - the simplest allowlisted route.</summary>
     [Theory]
     [InlineData("thinking", AiTier.Thinking)]
     [InlineData("fast", AiTier.Fast)]
@@ -961,10 +888,8 @@ public class AiRouterTierStampingTests
         Assert.Equal(expected, request.Tier);
     }
 
-    /// <summary>
-    /// THE CHUNKED PROOFREAD PATH. Asserts (a) the run really did chunk - more than one request - and (b)
-    /// EVERY chunk request carries the tier. A stamp on only the first chunk would pass (a) and fail (b).
-    /// </summary>
+    /// <summary>The run really chunks (more than one request) and every chunk request carries the tier; a
+    /// stamp on only the first chunk would fail.</summary>
     [Fact]
     public async Task ChunkedProofread_StampsTheBooksTier_OnEveryChunk()
     {
@@ -982,11 +907,8 @@ public class AiRouterTierStampingTests
         Assert.All(h.Captured, r => Assert.Equal(AiTaskType.Proofread, r.TaskType));
     }
 
-    /// <summary>
-    /// The chunked LineEdit path. LineEdit is NOT allowlisted, so the stamped value is inert - but the STAMP
-    /// must still be there, or adding LineEdit to the allowlist later would silently miss exactly the long
-    /// chapters, which is the same defect one task over.
-    /// </summary>
+    /// <summary>LineEdit is not allowlisted, so the stamped value is inert, but the stamp must be there, or
+    /// adding LineEdit to the allowlist would silently miss the long chapters.</summary>
     [Fact]
     public async Task ChunkedLineEdit_StampsTheBooksTier_OnEveryChunk()
     {
@@ -1002,10 +924,8 @@ public class AiRouterTierStampingTests
         Assert.All(h.Captured, r => Assert.Equal(AiTier.Thinking, r.Tier));
     }
 
-    /// <summary>
-    /// FAIL-SAFE DIRECTION. A run whose book row does not exist resolves to the LOCAL tier, never to paid
-    /// cloud. "We could not tell" must not mean "send the manuscript to a third party".
-    /// </summary>
+    /// <summary>A run whose book row does not exist resolves to the local tier: "we could not tell" must not
+    /// mean "send the manuscript to a third party".</summary>
     [Fact]
     public async Task AMissingBook_ResolvesToTheLocalTier()
     {
@@ -1020,11 +940,8 @@ public class AiRouterTierStampingTests
         Assert.Equal(AiTier.Fast, Assert.Single(h.Captured).Tier);
     }
 
-    /// <summary>
-    /// End to end through the REAL router: a thinking-tier book's Hebrew proofread reaches the cloud
-    /// provider, and the same book's ENGLISH proofread does not. This is the p2-4 restriction asserted on the
-    /// composition of caller + stamp + resolution, rather than on the resolver alone.
-    /// </summary>
+    /// <summary>Through the real router: a thinking-tier book's Hebrew proofread reaches the cloud provider,
+    /// and its English proofread does not.</summary>
     [Theory]
     [InlineData("he", "OpenRouter")]
     [InlineData("en", "Ollama")]
@@ -1045,29 +962,16 @@ public class AiRouterTierStampingTests
 }
 
 /// <summary>
-/// ONE TIER READ PER RUN (pre-PR review finding P2-4, fix be-c03).
-///
-/// A chunked run used to resolve <c>Book.AiTier</c> TWICE and let the two reads decide DIFFERENT things:
-/// <c>RunAsync</c>'s read picked the chunk SIZE (the sizing's bound (B) reads the ROUTED provider's num_ctx,
-/// see <see cref="UnifiedAnalysisService.ProofreadChunkTargetWordsFor"/>), and a second read inside
-/// <c>RunProofreadChunkedAsync</c> / <c>RunLineEditChunkedAsync</c> picked the ROUTE that every chunk's
-/// <see cref="AiRequest.Tier"/> was stamped with. A flip between the two therefore sized chunks for one
-/// provider and sent them to another.
-///
-/// THIS WAS NEVER A LIVE BUG AND THESE TESTS DO NOT CLAIM IT WAS. At the shipped values both tiers resolve
-/// Proofread at num_ctx 4096 (<c>OpenRouter_Proofread</c> declares 4096 explicitly, precisely so switching
-/// tier does not move the client-facing chunk thresholds), so the two reads could only ever have produced the
-/// same chunk target; that no-movement result is pinned by
+/// A chunked run reads the book's tier once. The chunk size (bound (B) reads the routed provider's num_ctx,
+/// see <see cref="UnifiedAnalysisService.ProofreadChunkTargetWordsFor"/>) and the route stamped on every
+/// chunk's <see cref="AiRequest.Tier"/> both come from that read, so a flip mid-run cannot size chunks for
+/// one provider and send them to another, even where the tiers size differently. At the shipped values both
+/// tiers size Proofread at 4096, pinned by
 /// <see cref="ChunkThresholdTierParityTests.TheShippedThinkingTier_DoesNotMoveTheClientFacingThresholds"/>.
-/// What is pinned HERE is the structural property that replaced it: the run reads the tier ONCE, so the two
-/// decisions cannot disagree even under a config where the tiers really do size differently.
 ///
-/// HOW THE COUNT IS MEASURED. <see cref="BookTierReadCountingDbContext"/> overrides
-/// <see cref="Microsoft.EntityFrameworkCore.DbContext.Set{TEntity}"/> and counts every access to the
-/// <c>Book</c> set. <c>UnifiedAnalysisService</c> touches <c>Books</c> from exactly one place - the shared
-/// <c>BookAiTierResolver</c> behind <c>ResolveBookTierAsync</c> - so that count IS the number of tier reads.
-///
-/// Class named *AiTier* so the standing deterministic filter picks it up.
+/// <see cref="BookTierReadCountingDbContext"/> counts every access to the <c>Book</c> set.
+/// <c>UnifiedAnalysisService</c> reaches <c>Books</c> only through <c>BookAiTierResolver</c> behind
+/// <c>ResolveBookTierAsync</c>, so that count is the number of tier reads.
 /// </summary>
 public class AiTierSingleReadPerRunTests
 {
@@ -1079,10 +983,10 @@ public class AiTierSingleReadPerRunTests
         string.Join(" ", Enumerable.Range(0, 600).Select(i => $"מילה{i % 40}"));
 
     /// <summary>
-    /// Options in which the two tiers really do size chunks DIFFERENTLY - the thinking route declares a
-    /// window below the crossover, so bound (B) starts binding and the Hebrew target drops under the 250-word
-    /// language ceiling. The shipped config deliberately does NOT look like this (both tiers are at 4096);
-    /// this is the hostile config the structural guarantee has to hold in, not a claim about production.
+    /// Options in which the two tiers size chunks differently: the thinking route declares a window below
+    /// the crossover, so bound (B) binds and the Hebrew target drops under the 250-word language ceiling. The
+    /// shipped config is not like this (both tiers at 4096); this is the hostile config the single-read
+    /// guarantee has to hold in.
     /// </summary>
     private static AiOptions TierSensitiveOptions() => new()
     {
@@ -1136,13 +1040,10 @@ public class AiTierSingleReadPerRunTests
     }
 
     /// <summary>
-    /// THE ASSERTION THE FIX IS ABOUT: a chunked proofread run reads <c>Book.AiTier</c> exactly ONCE, and both
-    /// the chunk SIZE and every chunk's stamped tier come from that one value.
-    ///
-    /// A flip to the local tier is armed on the SECOND Books read. Against the two-read code that flip lands
-    /// between "size the chunks" and "stamp the requests", so the chunks stay sized for the cloud window while
-    /// every request is routed local - the exact disagreement the fix removes. Against the one-read code the
-    /// second read never happens, the flip never fires, and the run is internally consistent.
+    /// A chunked proofread run reads <c>Book.AiTier</c> exactly once, and both the chunk size and every
+    /// chunk's stamped tier come from that value. A flip to the local tier is armed on the second Books read:
+    /// with a second read, the flip lands between "size the chunks" and "stamp the requests", so chunks sized
+    /// for the cloud window are routed local. With one read the flip never fires.
     /// </summary>
     [Fact]
     public async Task AChunkedProofreadRun_ReadsTheBooksTierExactlyOnce_AndSizesAndStampsFromThatOneValue()
@@ -1150,8 +1051,8 @@ public class AiTierSingleReadPerRunTests
         var opts = TierSensitiveOptions();
         var text = LongHebrewText();
 
-        // GUARD THE GUARD (part 1): in this config the tier really does move the chunk target, so the chunk
-        // COUNT below identifies which tier sized the run rather than being true of both.
+        // In this config the tier moves the chunk target, so the chunk count below identifies which tier sized
+        // the run rather than being true of both.
         var thinkingTarget = UnifiedAnalysisService.ProofreadChunkTargetWordsFor(opts, "he", AiTier.Thinking);
         var fastTarget = UnifiedAnalysisService.ProofreadChunkTargetWordsFor(opts, "he", AiTier.Fast);
         Assert.True(thinkingTarget < fastTarget,
@@ -1171,8 +1072,8 @@ public class AiTierSingleReadPerRunTests
         var chapterId = Guid.NewGuid();
         var flips = 0;
 
-        // ARMED ON THE SECOND READ ONLY. A separate context (its own change tracker, exactly like the HTTP PUT
-        // that would do this in production) writes the new value before the second read's query runs.
+        // Armed on the second read only. A separate context (its own change tracker, like the HTTP PUT that
+        // would do this in production) writes the new value before the second read's query runs.
         await using var db = new BookTierReadCountingDbContext(dbOptions, beforeBooksRead: access =>
         {
             if (access != 2) return;
@@ -1229,22 +1130,22 @@ public class AiTierSingleReadPerRunTests
             AnalysisScope.Chapter, AnalysisType.Proofread, chapterId,
             customPrompt: null, language: "he", jobId: null, ct: CancellationToken.None);
 
-        // GUARD THE GUARD (part 2): the run really took the chunked path.
+        // The run really took the chunked path.
         Assert.True(captured.Count > 1,
             $"expected the chunked path (>1 request) but only {captured.Count} request(s) were made - this " +
             "test is no longer exercising RunProofreadChunkedAsync at all.");
 
-        // 1. THE LOAD-BEARING COUNT. One run, one Book.AiTier read.
+        // One run, one Book.AiTier read.
         Assert.True(db.BookSetAccesses == 1,
             $"the run read Book.AiTier {db.BookSetAccesses} time(s). RunAsync resolves the tier once and passes " +
             "it to the chunked runner; a second read is a second chance for the chunk SIZE and the chunk ROUTE " +
             "to be decided from different values.");
-        Assert.Equal(0, flips); // ... so the armed mid-run flip never had a read to land between.
+        Assert.Equal(0, flips); // so the armed mid-run flip never had a read to land between.
 
-        // 2. THE ROUTE came from that value.
+        // The route came from that value.
         Assert.All(captured, r => Assert.Equal(AiTier.Thinking, r.Tier));
 
-        // 3. ... and so did the SIZE. The chunk count is the one the THINKING window produces, not the local one.
+        // So did the size: the chunk count is the one the thinking window produces, not the local one.
         Assert.True(chunksAtThinking == captured.Count,
             $"the run produced {captured.Count} chunks; the tier it stamped (thinking, target {thinkingTarget}) " +
             $"produces {chunksAtThinking} and the local tier (target {fastTarget}) produces {chunksAtFast}. " +
@@ -1252,10 +1153,9 @@ public class AiTierSingleReadPerRunTests
     }
 
     /// <summary>
-    /// The same property on the chunked LINEEDIT path. LineEdit is not allowlisted, so its stamped tier is
-    /// inert today; the read count is not, and it is the half that would silently double every run's Books
-    /// queries. Asserted with the shipped-shaped (tier-invariant) sizing, so this one is purely about the
-    /// number of reads.
+    /// The same property on the chunked LineEdit path. LineEdit is not allowlisted, so its stamped tier is
+    /// inert; the read count is not, and a second read would silently double every run's Books queries.
+    /// Default options make the sizing tier-invariant, so this test is only about the number of reads.
     /// </summary>
     [Fact]
     public async Task AChunkedLineEditRun_AlsoReadsTheBooksTierExactlyOnce()

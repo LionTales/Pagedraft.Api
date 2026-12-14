@@ -16,18 +16,13 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Real-path coverage for the f5-wire analysis-output repair on the BOOK PROFILE path
-/// (<see cref="BookIntelligenceService.BuildBookProfileAsync"/>).
-///
-/// BuildBookProfileAsync is the ONLY producer of CharacterAnalysis / StoryAnalysis, and it generates them via
-/// <see cref="UnifiedAnalysisService.RunRawAsync"/> with <c>structuredJson: null</c>. For those types the shipped
-/// repair seam (<c>ApplyAnalysisRepairAsync</c> -> <see cref="GlossaryRepairPass.Apply"/>) is a STRICT no-op, so
-/// the deterministic glossary that Hebraises leaked English never reached the persisted <c>CharactersJson</c> /
-/// <c>StoryStructureJson</c> — the 92 unit-level repair tests passed only because they call the glossary directly
-/// with a synthetic non-null structuredJson. BuildBookProfileAsync now applies the SAME glossary as an ENGINE
-/// HOOK (mirroring BookReviewService.ApplyGlossaryToFindings) before persist. These tests drive the GENUINE build
-/// end to end (real UnifiedAnalysisService + BookContextAssembler + in-memory DB, fake IAiRouter) and assert on
-/// the STORED profile JSON.
+/// Real-path coverage of the analysis-output repair on the book-profile path
+/// (<see cref="BookIntelligenceService.BuildBookProfileAsync"/>). The profile's CharacterAnalysis and
+/// StoryAnalysis come from <see cref="UnifiedAnalysisService.RunRawAsync"/> with <c>structuredJson: null</c>,
+/// where the shared repair seam is a strict no-op for those types, so the build repairs their JSON in its own
+/// hook before persisting <c>CharactersJson</c> / <c>StoryStructureJson</c>. Unit tests that call the glossary
+/// with a synthetic structuredJson cannot see that seam; these drive the real build (real
+/// UnifiedAnalysisService + BookContextAssembler, in-memory DB, fake IAiRouter) and assert on the STORED JSON.
 /// </summary>
 public class BookIntelligenceProfileRepairTests
 {
@@ -75,19 +70,12 @@ public class BookIntelligenceProfileRepairTests
         """;
 
     /// <summary>
-    /// The Synopsis the router returns on the profile build. Deliberately SYNOPSIS-SHAPED (multi-paragraph,
-    /// third person, per PromptFactory.SynopsisHe) and deliberately REPAIRABLE: it carries "(Action)", a
-    /// closed-glossary term (LiteraryTermGlossary.Terms["action"] = "פעולה") that the glossary stage rewrites
-    /// deterministically with zero model calls, plus "Daniel" at a paragraph head — q1's false-positive shape,
-    /// a Title-Case Latin proper noun that is sentence-initial and therefore NOT spared by the classifier's
-    /// mid-sentence rule. Both are there so
-    /// <see cref="BuildBookProfileAsync_UnderTheShippedConfig_LeavesSynopsisByteIdentical"/> is a real
-    /// assertion: if a Synopsis dispatch arm ever existed, this value could not come back unchanged.
-    /// Chosen so UnifiedAnalysisService.SanitizeResponse is the IDENTITY on it, which is what makes
-    /// byte-identity against the model's own string mean "the repair layer did not touch it": single spaces,
-    /// no leading/trailing whitespace, and SINGLE newlines between paragraphs — SanitizeResponse ->
-    /// SyncfusionWatermarkStripper collapses every run of [\r\n]+ to one "\n", so a blank line here would be
-    /// eaten by sanitization and the assertion would fail for a reason that has nothing to do with repair.
+    /// The Synopsis the router returns on the profile build: synopsis-shaped (two paragraphs, third person)
+    /// and repairable. "(Action)" is a closed-glossary term
+    /// (LiteraryTermGlossary.Terms["action"] = "פעולה") the glossary stage rewrites with no model call; "Daniel"
+    /// opens a paragraph, a Title-Case Latin proper noun that is sentence-initial and so NOT spared by the
+    /// classifier's mid-sentence rule. Together they make
+    /// <see cref="BuildBookProfileAsync_UnderTheShippedConfig_RepairsSynopsis"/> a real assertion.
     /// </summary>
     private const string SynopsisText =
         "תקציר קצר של הספר בגוף שלישי, ובו (Action) מרכזית שמניעה את העלילה קדימה.\n" +
@@ -105,10 +93,9 @@ public class BookIntelligenceProfileRepairTests
         """;
 
     /// <summary>
-    /// Router keyed on the analysis prompt (the ONLY thing that distinguishes BookOverview / CharacterAnalysis /
-    /// StoryAnalysis here — they all map to the same AiTaskType). The Hebrew prompts carry distinctive JSON keys:
-    /// StoryAnalysis has "plotStructure", CharacterAnalysis has "characters", BookOverview has "genre"; anything
-    /// else is the plain-prose Synopsis prompt.
+    /// Router keyed on the analysis prompt, the only thing that tells BookOverview / CharacterAnalysis /
+    /// StoryAnalysis apart here (all three map to the same AiTaskType). Each prompt carries a distinctive JSON key:
+    /// "plotStructure", "characters", "genre", and QA's "confidence"; anything else is the Synopsis prompt.
     /// </summary>
     private static Mock<IAiRouter> BuildRouter()
     {
@@ -146,7 +133,6 @@ public class BookIntelligenceProfileRepairTests
         });
         services.Configure<Pagedraft.Api.Services.Analysis.Hebrew.HebrewStyleOptions>(_ => { });
 
-        // Shared infra + the full flat/structured analysis graph (mirrors Program.cs + ChapterSummaryEditTests).
         services.AddSingleton<SfdtConversionService>();
         services.AddSingleton<PromptFactory>();
         services.AddSingleton<AnalysisProgressTracker>();
@@ -165,7 +151,7 @@ public class BookIntelligenceProfileRepairTests
         }
         else
         {
-            services.AddSingleton(entityProvider); // be-c02: spy on WHICH bookId the raw seam asks for
+            services.AddSingleton(entityProvider); // spy on WHICH bookId the raw seam asks for
         }
         services.AddScoped<UnifiedAnalysisService>();
         services.AddScoped<BookIntelligenceService>();
@@ -208,10 +194,9 @@ public class BookIntelligenceProfileRepairTests
         var svc = provider.GetRequiredService<BookIntelligenceService>();
         var profile = await svc.BuildBookProfileAsync(bookId, "he", CancellationToken.None);
 
-        // ── CharacterAnalysis: leak Hebraised, fence stripped, prose repaired, structure preserved ──
-        // NOTE: the app's JsonOpts (no custom encoder, matching UnifiedAnalysisService's re-serialize) escapes
-        // non-ASCII as \uXXXX, so the Hebraisation is asserted on the DESERIALIZED field (which decodes the
-        // escapes) rather than as a literal substring of the raw JSON — JSON.parse on the FE decodes it identically.
+        // CharacterAnalysis: leak Hebraised, fence stripped, structure preserved. The stored JSON is serialized
+        // with no custom encoder, which escapes non-ASCII as \uXXXX, so the Hebrew is asserted on the
+        // DESERIALIZED field, not as a substring of the raw JSON (the FE's JSON.parse decodes it the same way).
         var charactersJson = profile.CharactersJson!;
         Assert.DoesNotContain("```", charactersJson);        // reserialized to CLEAN JSON (FE JSON.parse-safe)
         Assert.DoesNotContain("(Action)", charactersJson);   // the leak is gone
@@ -223,7 +208,7 @@ public class BookIntelligenceProfileRepairTests
         Assert.Contains("(פעולה)", hero.Description);        // the repaired prose field
         Assert.DoesNotContain("Action", hero.Description);
 
-        // ── StoryAnalysis: leak Hebraised in plotStructure prose, enums + structure preserved ──
+        // StoryAnalysis: leak Hebraised in plotStructure prose, enums and structure preserved.
         var storyJson = profile.StoryStructureJson!;
         Assert.DoesNotContain("```", storyJson);
         Assert.DoesNotContain("(Action)", storyJson);
@@ -236,9 +221,8 @@ public class BookIntelligenceProfileRepairTests
         Assert.Equal("ongoing", conflict.Status);            // enum untouched
     }
 
-    /// <summary>Guard: the hook is GATED. With the repair layer disabled the profile stores the raw model output
-    /// verbatim (fence + English leak intact) — proving the fix is additive and the gate is honoured (no
-    /// over-application), and that the failure-safe "store raw" fallback keeps the pre-fix behaviour.</summary>
+    /// <summary>The hook is gated: with the repair layer disabled the profile stores the raw model output
+    /// verbatim (fence and English leak intact).</summary>
     [Fact]
     public async Task BuildBookProfileAsync_RepairDisabled_StoresRawUnrepairedJson()
     {
@@ -258,11 +242,9 @@ public class BookIntelligenceProfileRepairTests
     }
 
     /// <summary>
-    /// Book-scoped QA (`/ask`) must persist with a NULL ChapterId, not Guid.Empty. The old
-    /// `ChapterId = chapterId ?? Guid.Empty` wrote Guid.Empty for a book-scoped result, and on SQL Server that
-    /// violated FK_AnalysisResults_Chapters_ChapterId (no chapter with that id) — a 500 on every ask. The
-    /// in-memory provider does not enforce FKs, so this asserts the CODE now writes NULL (revert-verify: restore
-    /// `?? Guid.Empty` and ChapterId becomes Guid.Empty, failing the Assert.Null below).
+    /// Book-scoped QA (`/ask`) must persist with a NULL ChapterId: on SQL Server a Guid.Empty ChapterId violates
+    /// FK_AnalysisResults_Chapters_ChapterId (no chapter has that id), a 500 on every ask. The in-memory provider
+    /// does not enforce FKs, so this asserts the value the code writes.
     /// </summary>
     [Fact]
     public async Task AskAsync_BookScopedQA_PersistsWithNullChapterId()
@@ -275,7 +257,7 @@ public class BookIntelligenceProfileRepairTests
         var svc = provider.GetRequiredService<BookIntelligenceService>();
         var result = await svc.AskAsync(bookId, "מיהי הדמות המרכזית בספר?", "he", CancellationToken.None);
 
-        Assert.Null(result.ChapterId);                 // book-scoped => no owning chapter (was Guid.Empty => FK 500)
+        Assert.Null(result.ChapterId);                 // book-scoped => no owning chapter
         Assert.Equal(AnalysisScope.Book, result.Scope);
         Assert.Equal(bookId, result.BookId);
         Assert.Equal(AnalysisType.QA, result.AnalysisType);
@@ -286,53 +268,25 @@ public class BookIntelligenceProfileRepairTests
         Assert.DoesNotContain("\"citations\"", result.ResultText);   // envelope not leaked into the display text
         Assert.Contains("\"confidence\"", result.StructuredResult!);  // ...but preserved in the structured result
 
-        // It actually persisted, with a null ChapterId (the row SQL Server previously rejected).
+        // It persisted, with a null ChapterId.
         var persisted = await db.AnalysisResults.FirstAsync(a => a.Id == result.Id);
         Assert.Null(persisted.ChapterId);
         Assert.Equal(AnalysisScope.Book, persisted.Scope);
     }
 
-    // ── f2: SYNOPSIS IS NOW REPAIRED, pinned at its REAL producer path ───────────────────────────────────
-    //
-    // e1's enable-set came out EMPTY (Custom excluded by d1, Synopsis HALTED by q1) and this test used to pin
-    // BookProfile.Synopsis as BYTE-IDENTICAL to the model's output. f2 (2026-07-28) enabled Synopsis after q2
-    // re-measured it at 100% (6/6) preservation / 0 FP / 0 over-rewrite on q1's own fixtures, so the pin is
-    // INVERTED rather than deleted: the same seam is asserted to REPAIR now, and it additionally pins the
-    // property that made the enable safe (a paragraph-head proper noun is left alone, deterministically).
-    //
-    // The seam that changed is the real one: BuildBookProfileAsync runs
-    // RunRawAsync(concatenated, AnalysisType.Synopsis, ...) and assigns the result to profile.Synopsis, and
-    // RunRawAsync's second half (CompleteDeferredRepairAsync) calls ApplyAnalysisRepairAsync with
-    // structuredJson: null - which is exactly the shape the new PLAIN-TEXT dispatch arm handles (Synopsis has
-    // no structured payload, so the whole prose value is the repairable surface, mirroring Summarization).
-    // That is why enabling Synopsis covers the PROFILE path as well as the direct POST /analyze path, unlike
-    // BookOverview, whose only repairable field is structured AND is discarded before persistence (f1).
-    // See AnalysisRepairExclusionRegressionTests for the allowlist-level and dispatch-level halves.
-
     /// <summary>
-    /// Under the SHIPPED <c>Ai:AnalysisRepair</c> block (loaded from appsettings.json, not hand-authored) the
-    /// string persisted to <c>BookProfile.Synopsis</c> now has its English leak Hebraised — Synopsis is a
-    /// repaired type as of f2.
-    ///
-    /// TWO assertions, and the second is the load-bearing one:
-    /// (a) the closed-glossary leak <c>(Action)</c> IS rewritten to <c>(פעולה)</c>, proving the plain-text
-    ///     dispatch arm is reached on the PROFILE path (not just at the RunAsync seam);
-    /// (b) <c>Daniel</c>, a Title-Case Latin proper noun at a PARAGRAPH HEAD, survives BYTE-IDENTICAL. That is
-    ///     q1's measured false-positive shape, and ForeignRunClassifier rule (7b) (c3) is what spares it
-    ///     deterministically — 0 model calls. q2 measured that property at 100% (6/6) preservation with 0 of 6
-    ///     values reaching the model, which is what cleared q1's HALT. READ IT AS A GATE PROPERTY: the model is
-    ///     not better at proper nouns, it is simply no longer asked.
-    ///
-    /// Non-vacuity: the CONTROL in the same build (persisted CharactersJson, also Hebraised) proves the layer
-    /// was live, and assertion (a) proves Synopsis specifically was not skipped — so (b) cannot pass because
-    /// "the layer was off".
+    /// Under the shipped <c>Ai:AnalysisRepair</c> block (loaded from appsettings.json), the persisted
+    /// <c>BookProfile.Synopsis</c> is repaired: RunRawAsync's second half repairs it with
+    /// <c>structuredJson: null</c>, the shape the plain-text dispatch arm handles. (a) <c>(Action)</c> becomes
+    /// <c>(פעולה)</c>, so the arm is reached on the profile path; (b) <c>Daniel</c>, a Title-Case Latin name at a
+    /// paragraph head, survives, spared by ForeignRunClassifier rule (7b) with no model call. The CharactersJson
+    /// control and (a) prove the layer was live, so (b) cannot pass because it was off.
     /// </summary>
     [Fact]
     public async Task BuildBookProfileAsync_UnderTheShippedConfig_RepairsSynopsis()
     {
-        // Shipped config = Mode:GlossaryThenDynamic, so the dynamic stage is live; the stub entity provider
-        // keeps it deterministic (empty LEAVE set = the harshest case, nothing spared by the entity lever, so
-        // the paragraph-head assertion below can ONLY be satisfied by the classifier rule).
+        // The shipped Mode runs the dynamic stage; the stub entity provider's empty LEAVE set spares nothing, so
+        // only the classifier rule can satisfy the paragraph-head assertion below.
         var router = BuildRouter();
         using var provider = BuildProvider(
             router, ShippedAnalysisRepairConfig.Load(), new StubBookEntityProvider());
@@ -342,7 +296,7 @@ public class BookIntelligenceProfileRepairTests
         var profile = await provider.GetRequiredService<BookIntelligenceService>()
             .BuildBookProfileAsync(bookId, "he", CancellationToken.None);
 
-        // CONTROL first: the repair layer really was live in THIS build (a repaired type on the same path).
+        // CONTROL: the repair layer was live in this build (a repaired type on the same path).
         Assert.DoesNotContain("(Action)", profile.CharactersJson);
         Assert.Contains("(פעולה)", JsonSerializer
             .Deserialize<CharacterAnalysisResult>(profile.CharactersJson!, JsonOpts)!.Characters[0].Description);
@@ -359,19 +313,13 @@ public class BookIntelligenceProfileRepairTests
             "plus AnalysisRepairConfigParityTests.DecisionFor. See `## q2 quality-gate results` / `## f2 outcome`.");
         Assert.DoesNotContain("(Action)", profile.Synopsis!);
 
-        // (b) ...and the PARAGRAPH-HEAD proper noun is spared deterministically - the property that made (a)
-        //     safe to ship. With an empty entity set the ONLY thing that can spare it is classifier rule (7b).
+        // (b) The paragraph-head proper noun is spared; with an empty entity set only classifier rule (7b) can.
         Assert.Contains("Daniel", profile.Synopsis!);
         Assert.DoesNotContain("דניאל", profile.Synopsis!);
 
-        // ...and it never even reached the model. NOTHING in this build makes a TermRepair call: every planted
-        // leak is in-glossary, so the deterministic stage clears them all and the only foreign run the dynamic
-        // stage could have been handed is `Daniel`, which rule (7b) LEAVES. A single TermRepair call here means
-        // the paragraph-head run was sent to the repair model - q1's exact false-positive path.
-        // (The NON-VACUITY control for rule (7b) - a value-INITIAL Latin name on the same dispatch arm that DOES
-        // reach the model - lives in AnalysisRepairExclusionRegressionTests
-        // .ShippedSynopsis_ParagraphHeadProperNoun_NeverReachesTheRepairModel, and the pure-classifier verdicts
-        // are pinned in ForeignRunClassifierTests.)
+        // No TermRepair call at all: every planted leak is in the glossary, so the only foreign run the dynamic
+        // stage could receive is `Daniel`, which rule (7b) leaves. The control that DOES reach the model is in
+        // AnalysisRepairExclusionRegressionTests.ShippedSynopsis_ParagraphHeadProperNoun_NeverReachesTheRepairModel.
         router.Verify(
             r => r.CompleteAsync(It.Is<AiRequest>(q => q.TaskType == AiTaskType.TermRepair), It.IsAny<CancellationToken>()),
             Times.Never,
@@ -380,12 +328,9 @@ public class BookIntelligenceProfileRepairTests
             "sparing it - which is exactly the false positive q1 measured (Chekhov -> צ'כוב) and c3/q2 closed.");
     }
 
-    // ── be-c02: the RunRawAsync bookId seam, asserted at the CALL SITES ──────────────────────────────────
-    // BookIntelligenceService is the only caller of UnifiedAnalysisService.RunRawAsync, and it HAS the bookId in
-    // scope at every one of those calls. RunRawAsync used to hard-code Guid.Empty into the repair layer, so the
-    // per-book proper-noun LEAVE set was always empty on this seam. These tests pin that both call sites now pass
-    // the REAL id: the spy provider records every bookId the repair layer asks it for, and Guid.Empty (the
-    // signature of a dropped id) must never appear.
+    // The raw seam's bookId, asserted at the call sites. In production code outside UnifiedAnalysisService, only
+    // BookIntelligenceService calls RunRawAsync / RunRawDeferredRepairAsync, with the bookId at each call; a dropped id
+    // reaches the repair layer as Guid.Empty, an empty proper-noun LEAVE set. The spy records every bookId asked for.
 
     /// <summary>The dynamic stage is what consults IBookEntityProvider, so the seam is only observable under a
     /// Mode that runs it (the shipped default). Mode=Glossary/Off never asks the provider at all.</summary>
@@ -411,7 +356,7 @@ public class BookIntelligenceProfileRepairTests
         return bookId;
     }
 
-    /// <summary>SummarizeChaptersAsync — the seam whose output is PERSISTED to ChunkSummary.SummaryText — passes
+    /// <summary>SummarizeChaptersAsync, the seam whose output is PERSISTED to ChunkSummary.SummaryText, passes
     /// the real bookId, so the summary's character names are matched against THIS book's entity set.</summary>
     [Fact]
     public async Task SummarizeChaptersAsync_PassesRealBookId_ToBookEntityProvider()
@@ -447,15 +392,12 @@ public class BookIntelligenceProfileRepairTests
         Assert.DoesNotContain(Guid.Empty, entities.RequestedBookIds);
     }
 
-    // ── be-c03: the profile build is a PRODUCER of a harvest source, so it must refresh the entity cache ──
-
     /// <summary>
-    /// BuildBookProfileAsync persists BookProfile.CharactersJson — a serialized CharacterAnalysisResult, and one
-    /// of the two sources BookEntityProvider harvests its per-book proper-noun LEAVE set from. The provider caches
-    /// that set per book, so without an invalidation here the ordinary sequence (analyse a chapter on a fresh book
-    /// -> the set is built with no character names in it -> the profile build produces them -> nothing refreshes)
-    /// means this book's character names NEVER reach the classifier, and the repair model rewrites them.
-    /// Asserted at the CALL SITE with the spy: the real bookId is invalidated after the profile is persisted.
+    /// BuildBookProfileAsync persists BookProfile.CharactersJson, one of the sources BookEntityProvider harvests
+    /// its per-book proper-noun LEAVE set from. The provider caches that set per book, so without an invalidation
+    /// the ordinary sequence (analyse a chapter on a fresh book, the set is built with no character names, the
+    /// profile build produces them, nothing refreshes) keeps this book's character names from the classifier and
+    /// the repair model rewrites them. Asserted at the call site with the spy.
     /// </summary>
     [Fact]
     public async Task BuildBookProfileAsync_InvalidatesTheBookEntityCache()

@@ -21,23 +21,20 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The dual-write that gives a Show conversation a durable existence (Show C1, c1).
+/// The dual-write that gives a Show conversation a durable existence.
 ///
-/// <para>THE THREE PROPERTIES THESE DEFEND. (1) One write path: the controller wraps the single existing
+/// <para>THE MAIN PROPERTIES THESE DEFEND. (1) One write path: the controller wraps the single
 /// <c>AnswerAsync</c> call and keys off the returned DTO, so a fail-safe is persisted AS FAILED rather
-/// than lost - which is exactly the population C2's feedback wants. (2) The grounding snapshot is written
-/// in the SAME write as the answer it describes, because a second path built later would drift. (3) A
-/// persistence failure never costs the author an answer, and never fails silently - a nested catch that
-/// swallows to stay non-throwing blinds every layer above it, a recorded failure shape in this
-/// codebase.</para>
+/// than lost, the turns feedback most wants. (2) The grounding snapshot is written in the SAME write as
+/// the answer it describes, because a second path would drift. (3) A persistence failure never costs the
+/// author an answer, and never fails silently: a nested catch that swallows to stay non-throwing blinds
+/// every layer above it.</para>
 ///
 /// <para>No model, no GPU, no network: the database is in-memory and the DTOs are synthetic where the
 /// service is not the thing under test.</para>
 /// </summary>
 public class ChatConversationStoreTests
 {
-    // ─── The dual-write ─────────────────────────────────────────────────────────────────────────────
-
     [Fact]
     public async Task Exchange_PersistsBothTurns_WithAskContextAndThreadingIds()
     {
@@ -93,9 +90,8 @@ public class ChatConversationStoreTests
 
     /// <summary>
     /// THE POINT OF PERSISTING AT THE CONTROLLER RATHER THAN INSIDE THE SERVICE. Every fail-safe is a
-    /// plain 200 with <c>isGrounded=false</c>, so one keyed expression covers all five of the service's
-    /// fail-safe returns; C2 wants feedback on exactly these, so they are stored flagged rather than
-    /// dropped.
+    /// plain 200 with <c>isGrounded=false</c>, so one keyed expression covers the service's fail-safe
+    /// returns; feedback wants exactly these turns, so they are stored flagged rather than dropped.
     /// </summary>
     [Theory]
     [InlineData("guides-unavailable")]
@@ -119,8 +115,7 @@ public class ChatConversationStoreTests
             CancellationToken.None);
 
         Assert.Null(completed.Fault);
-        // THE IDS ARE STILL RETURNED. A failed answer that cannot be pointed at is a failed answer C2
-        // cannot collect feedback on, which is the opposite of what C1 exists to enable.
+        // THE IDS ARE STILL RETURNED: a failed answer that cannot be pointed at cannot collect feedback.
         Assert.NotNull(completed.Response.AssistantMessageId);
 
         var messages = await db.ConversationMessages.OrderBy(m => m.Sequence).ToListAsync();
@@ -171,7 +166,7 @@ public class ChatConversationStoreTests
         Assert.Null(snapshot.BookFaultReason);
         Assert.False(snapshot.NeedsChapterClarification);
 
-        // Both halves reached the one stored line, so C3's re-check can see what was retrieved AND what
+        // Both halves reached the one stored line, so a later re-check can see what was retrieved AND what
         // was cited without joining the log.
         Assert.NotNull(snapshot.SelectionSummary);
         Assert.Contains("retrieval:", snapshot.SelectionSummary!);
@@ -217,18 +212,12 @@ public class ChatConversationStoreTests
     }
 
     /// <summary>
-    /// THE CONTAINER FILLS THE OPTIONAL CAPTURE PARAMETER, AND FILLS IT WITH THE SCOPE'S OWN INSTANCE.
-    ///
-    /// <para>This is the one thing about C1's wiring that is not a compile error when it is wrong. The
-    /// capture is an OPTIONAL constructor parameter (so the composed-prompt pin tests construct the service
-    /// unchanged), which means a missing registration would not fail startup - the container would quietly
-    /// pass the default null and every stored snapshot would carry a null <c>selectionSummary</c> forever.
-    /// So the resolution is exercised through a real container, and the instance the SERVICE was given is
-    /// proved to be the instance the CONTROLLER would read by pulling it out of the same scope after the
-    /// answer.</para>
-    ///
-    /// <para>The registration lines themselves are checked below, because this test mirrors Program.cs
-    /// rather than executing it.</para>
+    /// THE CONTAINER FILLS THE OPTIONAL CAPTURE PARAMETER, AND FILLS IT WITH THE SCOPE'S OWN INSTANCE. The
+    /// capture is an OPTIONAL constructor parameter, so a missing registration fails neither the compile nor
+    /// startup: the container passes the default null and every stored snapshot carries a null
+    /// <c>selectionSummary</c>. So resolution runs through a real container, and the instance the SERVICE was
+    /// given is read back out of the same scope. This test mirrors Program.cs
+    /// rather than executing it, so the registration lines are checked below.
     /// </summary>
     [Fact]
     public async Task TheContainer_FillsTheOptionalCapture_WithTheScopesOwnInstance()
@@ -271,8 +260,7 @@ public class ChatConversationStoreTests
 
     /// <summary>
     /// Program.cs really does register both, so the mechanism proved above is the mechanism production
-    /// uses. A text check is a weak instrument on its own; paired with the resolution test above it covers
-    /// the only two ways this wiring can be wrong.
+    /// uses. A text check is a weak instrument on its own; the resolution test above is its other half.
     /// </summary>
     [Fact]
     public void ProgramCs_RegistersTheCaptureAndTheStore()
@@ -283,8 +271,6 @@ public class ChatConversationStoreTests
         Assert.Contains("AddScoped<ProductChatGroundingCapture>()", program);
         Assert.Contains("AddScoped<ChatConversationStore>()", program);
     }
-
-    // ─── Lifecycle ──────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task NoConversationId_CreatesOne_WithADeterministicTitle()
@@ -344,13 +330,10 @@ public class ChatConversationStoreTests
             e.Level == LogLevel.Warning && e.Message.Contains("does not exist"));
     }
 
-    // ─── The failure posture ────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// A BROKEN WRITE MUST NOT COST THE AUTHOR AN ANSWER, AND MUST NOT BE SILENT. Both halves are
-    /// asserted: the call returns rather than throwing, AND the fault is surfaced on the returned record
-    /// AND the log line carries the exception. Surfacing only one of the three is the recorded failure
-    /// shape where a fail-safe swallow blinds the outer error path.
+    /// A BROKEN WRITE MUST NOT COST THE AUTHOR AN ANSWER, AND MUST NOT BE SILENT: the call returns rather
+    /// than throwing, the fault is surfaced on the returned record, AND the log line carries the exception.
+    /// Surfacing only one of these is the shape where a fail-safe swallow blinds the outer error path.
     /// </summary>
     [Fact]
     public async Task BrokenUserTurnWrite_IsNonFatal_ButSurfacedAndLoggedWithItsException()
@@ -389,10 +372,9 @@ public class ChatConversationStoreTests
         Assert.Equal("An answer.", completed.Response.Answer);
         Assert.Equal(ChatPersistenceFaults.AssistantTurnWriteFailed, completed.Fault);
         Assert.Null(completed.Response.AssistantMessageId);
-        // THE IDS THAT EXIST STILL GO BACK: the conversation and the user turn were committed by
-        // BeginExchangeAsync and this failure did not un-commit them. A null conversationId here would
-        // have the client start a DUPLICATE conversation with its next question, stranding this one.
-        // Only the assistant id - the row that truthfully does not exist - is null.
+        // THE IDS THAT EXIST STILL GO BACK: BeginExchangeAsync committed the conversation and the user turn.
+        // A null conversationId would have the client start a DUPLICATE conversation with its next question,
+        // stranding this one. Only the assistant id, the row that does not exist, is null.
         Assert.Equal(pending.ConversationId, completed.Response.ConversationId);
         Assert.Equal(pending.UserMessageId, completed.Response.UserMessageId);
         Assert.Contains(logs.Entries, e =>
@@ -400,8 +382,6 @@ public class ChatConversationStoreTests
             e.Exception != null &&
             e.Message.Contains("could not persist the ASSISTANT turn"));
     }
-
-    // ─── Abandonment: the window BETWEEN the two writes ─────────────────────────────────────────────
 
     /// <summary>
     /// The author cancels (or the service dies) AFTER the user turn committed and BEFORE any answer
@@ -463,15 +443,12 @@ public class ChatConversationStoreTests
         Assert.DoesNotContain(logs.Entries, e => e.Level == LogLevel.Error);
     }
 
-    // ─── Cancellation: absorbed by exactly one of the two writes ────────────────────────────────────
-
     /// <summary>
-    /// THE ORDINARY CASE THAT HAD NO TEST AT ALL: the author closes the tab while a local-GPU answer is
-    /// still generating, which takes tens of seconds. Everything after <c>AnswerAsync</c> returns is
-    /// bookkeeping over an answer that ALREADY EXISTS and whose user turn is ALREADY COMMITTED, so
-    /// honouring the request token there would not save work, it would destroy it - leaving the stored
-    /// conversation permanently ending on an unanswered question, which is the exact state
-    /// <c>CompleteExchangeAsync</c>'s own Error log warns about, and leaving C2 no row to hang feedback on.
+    /// The ordinary case: the author closes the tab while a local-GPU answer is still generating, which
+    /// takes tens of seconds. Everything after <c>AnswerAsync</c> returns is bookkeeping over an answer that
+    /// ALREADY EXISTS and whose user turn is ALREADY COMMITTED, so honouring the request token there would
+    /// destroy work rather than save it: the stored conversation would end on an unanswered question (the
+    /// state <c>CompleteExchangeAsync</c>'s own Error log warns about) with no row to hang feedback on.
     /// </summary>
     [Fact]
     public async Task CancelledRequest_StillPersistsTheAssistantTurn_BecauseTheAnswerAlreadyExists()
@@ -520,7 +497,7 @@ public class ChatConversationStoreTests
         Assert.Equal(2, (await db.Conversations.SingleAsync()).MessageCount);
 
         // And the caller is handed a completed exchange rather than an exception, carrying the threading
-        // ids - the response a client that reconnects needs, and the ids C2 keys feedback on.
+        // ids: the response a client that reconnects needs, and the ids feedback keys on.
         Assert.Null(escaped);
         Assert.NotNull(completed);
         Assert.Null(completed!.Fault);
@@ -531,8 +508,8 @@ public class ChatConversationStoreTests
 
     /// <summary>
     /// The failed-exchange arm re-READS the user turn to flag it, and that read is part of the same write
-    /// unit - a read cancelled halfway would leave the save with a half-built exchange. This is the cell
-    /// that catches it being left on the request token when the save was moved off it.
+    /// unit: a read cancelled halfway would leave the save with a half-built exchange, so the read must not
+    /// run on the request token either.
     /// </summary>
     [Fact]
     public async Task CancelledRequest_StillFlagsBOTHTurnsOfAFailedExchange()
@@ -619,8 +596,6 @@ public class ChatConversationStoreTests
         Assert.Empty(await db.ConversationMessages.ToListAsync());
     }
 
-    // ─── The (ConversationId, Sequence) unique index ────────────────────────────────────────────────
-
     /// <summary>
     /// THE INDEX IS A DELIBERATE DESIGN AND THIS IS THE MODEL-LEVEL HALF OF PINNING IT.
     /// <c>AppDbContext</c> declares <c>(ConversationId, Sequence)</c> unique because "two turns claiming
@@ -659,25 +634,10 @@ public class ChatConversationStoreTests
     /// <summary>
     /// TWO TURNS COLLIDING ON THE SAME SLOT MUST BEHAVE LIKE EVERY OTHER PERSISTENCE FAILURE HERE: caught,
     /// surfaced on <see cref="CompletedChatExchange"/>, logged at Error WITH the exception, and the answer
-    /// still handed back. The author asked a question and got one; a bookkeeping clash is not theirs to pay
-    /// for.
-    ///
-    /// <para><b>WHAT THIS DOES NOT COVER, STATED PLAINLY.</b> The EF Core IN-MEMORY provider does NOT
-    /// enforce unique indexes. That was MEASURED here rather than assumed: run against a plain
-    /// <see cref="NewDb"/>, the staged duplicate below saves cleanly and <c>Fault</c> comes back null, so
-    /// the provider accepted two turns in slot 1 without complaint. A collision test written that way
-    /// would therefore be measuring nothing about the index - it would behave identically with the index
-    /// deleted from the model. So the enforcement is supplied by
-    /// <see cref="UniqueSequenceEnforcingDbContext"/>, which raises the same <see cref="DbUpdateException"/>
-    /// SQL Server would raise, at the same moment (inside <c>SaveChangesAsync</c>), for exactly the
-    /// duplicate <c>(ConversationId, Sequence)</c> pair the real index would reject. What is therefore
-    /// pinned is the STORE'S HANDLING of the collision and the collision-shaped stimulus that provokes it;
-    /// what is NOT pinned is that the database itself rejects the row. Covering that would need this test
-    /// to run against a real SQL Server / LocalDB instance (an <c>EnsureCreated</c> against the migration,
-    /// not an in-memory context), which no test in this suite does today. The declaration half is pinned
-    /// by <see cref="TheModel_DeclaresConversationIdAndSequence_UNIQUE"/> above; together they cover the
-    /// index being declared and the fault being handled, and leave only "the provider honours what is
-    /// declared" to the database.</para>
+    /// still handed back. The in-memory provider does NOT enforce unique indexes (against a plain
+    /// <see cref="NewDb"/> the staged duplicate saves cleanly), so <see cref="UniqueSequenceEnforcingDbContext"/>
+    /// supplies the rejection. This pins the STORE'S HANDLING of the collision, not that the database rejects
+    /// the row, which needs a real SQL Server / LocalDB instance.
     /// </summary>
     [Fact]
     public async Task SequenceCollision_IsCaught_SurfacedAsAFault_AndStillReturnsTheAnswer()
@@ -740,8 +700,6 @@ public class ChatConversationStoreTests
         Assert.Equal("An answer that got to the slot first", after[1].Text);
     }
 
-    // ─── Title derivation (pure) ────────────────────────────────────────────────────────────────────
-
     [Fact]
     public void Title_ShortMessage_IsUsedWhole()
         => Assert.Equal("How do I export?", ConversationTitle.FromFirstMessage("  How do I export?  "));
@@ -775,8 +733,6 @@ public class ChatConversationStoreTests
     public void Title_BlankMessage_FallsBackRatherThanStoringAnEmptyTitle()
         => Assert.Equal(ConversationTitle.Untitled, ConversationTitle.FromFirstMessage("   "));
 
-    // ─── Helpers ────────────────────────────────────────────────────────────────────────────────────
-
     private static ProductChatResponseDto Grounded(string answer) => new(
         answer, new[] { "export" }, "en", IsGrounded: true, FaultReason: null,
         ArtifactRefs: Array.Empty<string>());
@@ -792,18 +748,12 @@ public class ChatConversationStoreTests
             .Options);
 
     /// <summary>
-    /// THE ONE INDEX THE IN-MEMORY PROVIDER WILL NOT KEEP FOR US, kept here instead.
-    ///
-    /// <para>EF Core's in-memory provider holds no indexes and enforces no uniqueness, so a duplicate
-    /// <c>(ConversationId, Sequence)</c> inserted against a plain <see cref="NewDb"/> saves cleanly. A
-    /// collision test written that way would pass with the index deleted from the model, which is the
-    /// worst kind of green. This context raises the same <see cref="DbUpdateException"/> SQL Server would
-    /// raise, at the same point (inside the save), for exactly the pairs the declared unique index would
-    /// reject - both duplicates WITHIN one batch and duplicates against already-stored rows.</para>
-    ///
-    /// <para>It is a stand-in for the database, not a proof of it. See
-    /// <c>SequenceCollision_IsCaught_SurfacedAsAFault_AndStillReturnsTheAnswer</c> for what that does and
-    /// does not cover.</para>
+    /// A UNIQUE INDEX THE IN-MEMORY PROVIDER WILL NOT KEEP FOR US, kept here instead. EF Core's in-memory
+    /// provider enforces no uniqueness, so a collision test against a plain <see cref="NewDb"/> would pass
+    /// with the index deleted from the model. This context raises the <see cref="DbUpdateException"/> SQL
+    /// Server would, inside the save, for exactly the <c>(ConversationId, Sequence)</c> pairs the declared
+    /// unique index would reject: duplicates WITHIN one batch and against already-stored rows. A stand-in
+    /// for the database, not a proof of it.
     /// </summary>
     private sealed class UniqueSequenceEnforcingDbContext : AppDbContext
     {

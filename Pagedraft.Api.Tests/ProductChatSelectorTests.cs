@@ -7,16 +7,11 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The retrieval ranking (chatbot phase A, c1; d1 item 1).
+/// The retrieval ranking. A ranking change never fails; it produces a subtly worse answer, so it is
+/// pinned here, where <see cref="GuideSelector"/> is pure (no model, clock or filesystem).
 ///
-/// <para>This is the component most likely to regress silently: a ranking change never fails, it just
-/// produces a subtly worse answer. It is also the only part of the feature that can be pinned
-/// cheaply, because <see cref="GuideSelector"/> is pure - no model, no clock, no filesystem.</para>
-///
-/// <para>Two populations again. SYNTHETIC documents drive the rules themselves (weights, the
-/// cross-language penalty, the tie-break), because a rule is only really pinned when the fixture is
-/// built to isolate it. The REAL corpus then proves the rules produce the right document on the
-/// questions an author actually asks, which a synthetic fixture cannot show.</para>
+/// <para>Synthetic documents isolate each rule (weights, the cross-language penalty, the tie-break); the
+/// real corpus proves the rules pick the right document for the questions an author asks.</para>
 /// </summary>
 public class ProductChatSelectorTests
 {
@@ -27,10 +22,8 @@ public class ProductChatSelectorTests
             NumericPrefix: prefix, Headings: headings, Body: $"body of {id} ({lang})");
 
     /// <summary>
-    /// Five en/he PAIRS. Deliberately at least N of each language, mirroring the shipped corpus (7
-    /// Hebrew guides against N=4): the "never the twin" property is about RANKING, and a fixture with
-    /// fewer than N same-language documents would test the filler edge instead (which has its own
-    /// test below).
+    /// Five en/he pairs: at least N of each language, as in the shipped corpus, so the twin tests exercise
+    /// ranking. Fewer than N same-language documents would test the filler edge, which has its own test.
     /// </summary>
     private static GuideDocument[] PairedCorpus() => new[]
     {
@@ -46,9 +39,7 @@ public class ProductChatSelectorTests
         Doc("faq", "he", 90, "שאלות שהעבודה מעלה")
     };
 
-    // ─── The rules, on synthetic documents ──────────────────────────────────────────────────────
-
-    /// <summary>Headings outrank frontmatter (d1 item 1 step 1): a document whose HEADING matches beats
+    /// <summary>Headings outrank frontmatter: a document whose HEADING matches beats
     /// one whose id/stage matches, which is why the weights are separate constants.</summary>
     [Fact]
     public void AHeadingMatch_OutranksAFrontmatterMatch()
@@ -67,11 +58,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// A HEBREW QUESTION NEVER SELECTS THE ENGLISH TWIN - the property the todo names. Asserted over
-    /// the WHOLE selection, not just the winner, and the selection is asserted non-empty first: the
-    /// cross-language penalty only decides the top of the ranking, so a filler slot taken by an
-    /// English twin would break the property just as badly and is exactly what the language tie-break
-    /// exists to prevent.
+    /// A Hebrew question selects the Hebrew guide and no English one, asserted over the whole selection:
+    /// the cross-language penalty decides only the top of the ranking, and the language tie-break is what
+    /// keeps an English twin out of a filler slot.
     /// </summary>
     [Fact]
     public void AHebrewQuestion_SelectsTheHebrewGuide_AndNeverItsEnglishTwin()
@@ -85,18 +74,11 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// The mirror image, and it is DELIBERATELY WEAKER, which is worth knowing rather than papering
-    /// over. The two directions are not symmetric because the frontmatter <c>id</c>/<c>stage</c> slugs
-    /// are ENGLISH on both halves of a pair (<c>50-export.he.md</c> is also <c>id: export</c>): an
-    /// English question can therefore reach the Hebrew twin lexically, at the 0.5 penalty, while a
-    /// Hebrew question can reach an English twin only through English headings it has no tokens for.
-    /// So a Hebrew question never selects the English twin, and an English question can pull the
-    /// Hebrew twin into a filler slot ahead of a zero-scoring English guide.
-    ///
-    /// <para>That is d1's language PREFERENCE working exactly as specified (item 1 step 2: a penalty,
-    /// not an exclusion, so a weak cross-language match still outranks a zero same-language match),
-    /// not a defect to fix here. What must hold is the part that decides the answer: the English guide
-    /// is FIRST and outranks its own twin.</para>
+    /// The mirror image is deliberately weaker. The frontmatter <c>id</c>/<c>stage</c> slugs are English on
+    /// both halves of a pair (<c>50-export.he.md</c> is also <c>id: export</c>), so an English question can
+    /// reach the Hebrew twin lexically at the 0.5 penalty and pull it into a filler slot ahead of a
+    /// zero-scoring English guide. The penalty is a preference, not an exclusion, so that is not a defect;
+    /// what must hold is that the English guide is first and outranks its own twin.
     /// </summary>
     [Fact]
     public void AnEnglishQuestion_RanksTheEnglishGuideFirst_AboveItsHebrewTwin()
@@ -115,11 +97,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE HONEST EDGE OF THAT PROPERTY. "Never the twin" holds while there is enough same-language
-    /// material to fill N, which the shipped corpus guarantees (7 Hebrew guides against N=4). When it
-    /// runs out, d1 item 1 step 5 wins: the selector returns its top N rather than fewer, so the last
-    /// slot goes to a cross-language document. Stated as a test rather than left as a surprise,
-    /// because it is the behaviour a future corpus (a partially translated guide set) would hit first.
+    /// The edge of the twin property: it holds while same-language material fills N. When it runs out, the
+    /// selector still returns its top N, so the last slots go to cross-language documents, which a partially
+    /// translated guide set hits first.
     /// </summary>
     [Fact]
     public void WhenSameLanguageMaterialRunsOut_ACrossLanguageGuideFillsTheSlot_RatherThanReturningFewer()
@@ -139,10 +119,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE PENALTY IS A PREFERENCE, NOT AN EXCLUSION (d1 item 1 step 2 and item 3). An English-only
-    /// document - <c>README.md</c> is exactly that, it has no Hebrew sibling at all - must still be
-    /// able to win a Hebrew question when it is the only relevant source. Without this, d1's "answer
-    /// in Hebrew from the English source" would need a second code path.
+    /// The cross-language penalty is a preference, not an exclusion: an English-only document (such as
+    /// <c>README.md</c>, which has no Hebrew sibling) still wins a Hebrew question when it is the only
+    /// relevant source, so answering in Hebrew from an English source needs no second code path.
     /// </summary>
     [Fact]
     public void ACrossLanguageGuide_StillWins_WhenItIsClearlyTheBestMatch()
@@ -176,10 +155,10 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// TIE-BREAK, deterministic and total. d1 says "numeric prefix", which does not order an en/he
-    /// TWIN (both halves of <c>50-export</c> are prefix 50), so the order is: same language first,
-    /// then numeric prefix, then filename. Without the language step the twin ordering would fall
-    /// through to the filename and a zero-scoring English twin could take a filler slot.
+    /// The tie-break is deterministic and total: same language first, then numeric prefix, then filename.
+    /// The prefix does not order an en/he twin (both halves of <c>50-export</c> are prefix 50), so without
+    /// the language step the pair falls through to the filename and interleaves by prefix: a zero-scoring
+    /// other-language twin could take a filler slot ahead of a same-language guide with a higher prefix.
     /// </summary>
     [Fact]
     public void EquallyScoredGuides_AreOrderedByLanguageThenNumericPrefixThenFileName()
@@ -202,9 +181,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE SELECTOR NEVER DECIDES "NO COVERAGE" (d1 item 1 step 5). On a question that matches nothing
-    /// it still returns its top N: judging coverage is the model's job under the grounding rule, and a
-    /// selector that refused early would turn a coverage question into a retrieval failure.
+    /// The selector never decides "no coverage": on a question that matches nothing it still returns its
+    /// top N. Judging coverage is the model's job under the grounding rule, and a selector that refused
+    /// early would turn a coverage question into a retrieval failure.
     /// </summary>
     [Fact]
     public void AQuestionThatMatchesNothing_StillReturnsN_RatherThanRefusing()
@@ -243,8 +222,6 @@ public class ProductChatSelectorTests
     public void TokenizationIsCaseFolded_AndSplitsOnPunctuation()
         => Assert.Equal(new[] { "book", "export" }, GuideSelector.Tokenize("Export, BOOK.").OrderBy(t => t, StringComparer.Ordinal).ToArray());
 
-    // ─── The real corpus ────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// The ranking against the guides an author will actually be answered from. Each row states the
     /// question and the guide that must come FIRST; the population is pinned by
@@ -267,20 +244,11 @@ public class ProductChatSelectorTests
         Assert.Equal(language, selected[0].Lang);
     }
 
-    // ─── Hebrew inflection tolerance (be-c02) ───────────────────────────────────────────────────
-
     /// <summary>
-    /// THE OWNER'S OWN QUESTION. g2 measured <c>chapter-editing-passes</c> ABSENT from the selection
-    /// on all three runs of this exact string, so the guide w3 wrote to answer it was never in the
-    /// prompt and the assistant drifted to <c>עריכת שורה</c> - the behaviour the owner originally
-    /// reported. None of its three topic tokens reached the guide under exact matching:
-    /// <c>ספרותית</c> against the heading <c>## ספרותי</c>, <c>מריץ</c> against <c>## איך מריצים
-    /// מעבר</c>, and <c>עריכה</c> against the H1 <c># מעברי העריכה על פרק</c>.
-    ///
-    /// <para>The POPULATION IS PINNED FIRST, here as well as inside <c>LoadRealCorpus</c>:
-    /// <see cref="GuidesCorpusReader"/> returns an empty corpus with a fault when its directory is
-    /// missing, and <c>Select</c> over an empty corpus returns an empty list, which would green every
-    /// ranking assertion below while proving nothing.</para>
+    /// The owner's literary-pass question reaches <c>chapter-editing-passes</c> only through the
+    /// inflection tolerance: under exact matching none of its three topic tokens hits the guide
+    /// (<c>ספרותית</c> against the heading <c>## ספרותי</c>, <c>מריץ</c> against <c>## איך מריצים
+    /// מעבר</c>, and <c>עריכה</c> against the H1 <c># מעברי העריכה על פרק</c>).
     /// </summary>
     [Fact]
     public void TheOwnersLiteraryPassQuestion_SelectsTheGuideThatAnswersIt_AndRanksItFirst()
@@ -294,8 +262,8 @@ public class ProductChatSelectorTests
         var tokens = GuideSelector.Tokenize(ownersQuestion);
         var answering = Assert.Single(corpus.Documents, d => d.Id == "chapter-editing-passes" && d.Lang == "he");
 
-        // The score is what actually moved: it was 0 before this tolerance existed, which is why the
-        // filename tie-break pushed the guide out of a 4-slot selection entirely.
+        // Without the inflection tolerance this score is 0, and the tie-break pushes the guide out of the
+        // 4-slot selection.
         Assert.True(GuideSelector.Score(tokens, answering, "he") > 0,
             "the guide that answers the owner's question must score for it, not reach the prompt by tie-break.");
 
@@ -307,28 +275,22 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE REGRESSION BASELINE. Every question g1, g2 and c01 already measured as ranking its
-    /// answering guide FIRST must still do so. Loosening a matcher is the silent-regression class this
-    /// selector's own docstring warns about, so the proof that it did not regress is a pinned list of
-    /// the rankings that were already right, not an argument that they are still plausible.
-    ///
-    /// <para>Rows: c01's six example chips (measured and recorded in the fix plan's
-    /// <c>## Investigation findings</c>), g2's <c>e2</c> English twin and <c>e7</c> Hebrew
-    /// own-words rephrasing - the two controls that proved the corpus was fine and retrieval was the
-    /// miss - and g1's bucket (a) Hebrew covered questions.</para>
+    /// Questions that ranked their answering guide first under exact matching must still do so. Loosening a
+    /// matcher is the silent-regression class <see cref="GuideSelector"/>'s docstring warns about, so the
+    /// proof is a pinned list of rankings that were right, not an argument that they are still plausible.
     /// </summary>
     [Theory]
-    // c01's six example chips, as they ship in chat-strings.ts
+    // The client's six example chips, as they ship in its chat-strings.ts
     [InlineData("איך מייבאים כתב יד?", "he", "import")]
     [InlineData("מה נדרש כדי להריץ עריכה התפתחותית על הספר?", "he", "whole-book-review")]
     [InlineData("מהם מעברי העריכה על פרק?", "he", "chapter-editing-passes")]
     [InlineData("How do I import a manuscript?", "en", "import")]
     [InlineData("What does the developmental review need first?", "en", "whole-book-review")]
     [InlineData("Which editing passes does a chapter have?", "en", "chapter-editing-passes")]
-    // g2's two controls on the owner's question
+    // An English twin and a Hebrew rephrasing of the owner's literary-pass question
     [InlineData("How do I run the Literary pass on a chapter?", "en", "chapter-editing-passes")]
     [InlineData("איך מריצים מעבר על פרק?", "he", "chapter-editing-passes")]
-    // g1 bucket (a), the Hebrew half (the English half is covered by the bound test below)
+    // Hebrew questions the guides cover
     [InlineData("מה צריך להיות מוכן לפני שאפשר להריץ עריכה התפתחותית?", "he", "whole-book-review")]
     [InlineData("אילו סוגי קבצים אפשר לייבא ל-PageDraft?", "he", "import")]
     public void TheAlreadyCorrectRankings_AreUnchangedByTheInflectionTolerance(
@@ -345,11 +307,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// BOUND 1, THE ONE THAT PROTECTS EVERY ENGLISH MEASUREMENT: a token that is not all Hebrew
-    /// letters has no inflection keys at all, so it can only ever be matched exactly. Every English
-    /// question therefore scores exactly as it did before be-c02, against documents in both
-    /// languages, and F3 (the wrong-language twin taking one of four slots, measured at an unchanged
-    /// 25% of English selections across g1 and g2) cannot move.
+    /// A token that is not all Hebrew letters has no inflection keys, so it only ever matches exactly: the
+    /// inflection tolerance cannot change how an English question scores, against documents in either
+    /// language.
     /// </summary>
     [Theory]
     [InlineData("export")]        // Latin
@@ -360,11 +320,10 @@ public class ProductChatSelectorTests
         => Assert.Empty(GuideSelector.InflectionKeys(token));
 
     /// <summary>
-    /// The same bound stated where it actually matters, on the shipped corpus: the two English
-    /// selections g2 recorded are pinned WHOLE - every id, its language and its order - so a future
-    /// loosening that reached Latin tokens would fail here rather than show up as a subtly worse
-    /// English answer. <c>import[he]</c> in the first row IS F3, pinned deliberately: this test
-    /// asserts F3 is UNCHANGED, not that it is fixed.
+    /// The same bound on the shipped corpus: two English selections are pinned whole (every id, language
+    /// and order), so a loosening that reached Latin tokens fails here instead of showing up as a subtly
+    /// worse English answer. <c>import[he]</c> in the first row is the wrong-language twin taking a
+    /// slot, pinned as it is.
     /// </summary>
     [Fact]
     public void AnEnglishSelection_IsUnchanged_IncludingTheWrongLanguageTwinF3StillTakesASlot()
@@ -384,10 +343,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// BOUND 1's second half: the tolerance is applied to HEADINGS ONLY, never to the frontmatter
-    /// <c>id</c>/<c>stage</c>. Those are English slugs on BOTH halves of an en/he pair and are the
-    /// only mechanism by which a question reaches a wrong-language twin, so keeping the tolerance out
-    /// of them is an independent guarantee that the cross-language behaviour cannot move.
+    /// The inflection tolerance applies to headings only, never to the frontmatter <c>id</c>/<c>stage</c>.
+    /// Those slugs are shared by both halves of an en/he pair, so the tolerance reaching them would open a
+    /// new path to a wrong-language twin.
     /// </summary>
     [Fact]
     public void TheInflectionTolerance_NeverReachesTheFrontmatter_OnlyTheHeadings()
@@ -408,13 +366,13 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// BOUND 2: at least <see cref="GuideSelector.MinInflectionStemLength"/> letters shared, at most
-    /// <see cref="GuideSelector.MaxInflectionLettersRemoved"/> removed. The MATCHES are the four
-    /// shapes the measurements actually hit; the NON-matches are the collisions a naive short-stem
-    /// rule would produce, and they are the reason the floor exists.
+    /// At least <see cref="GuideSelector.MinInflectionStemLength"/> letters shared, at most
+    /// <see cref="GuideSelector.MaxInflectionLettersRemoved"/> removed. The matches are shapes real
+    /// questions hit; the non-matches are the collisions a naive short-stem rule would produce, which the
+    /// floor exists to prevent.
     /// </summary>
     [Theory]
-    // The measured cases: the owner's question, and c01's two chip failures.
+    // Shapes real questions hit, including the owner's literary-pass question.
     [InlineData("ספרותית", "ספרותי", true)]      // the owner's word against the guide's pass name
     [InlineData("מריץ", "מריצים", true)]          // final-form fold plus a plural suffix
     [InlineData("עריכה", "העריכה", true)]         // the definite article
@@ -452,10 +410,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// BOUND 3: the tolerance is strictly ADDITIVE and strictly WEAKER. A guide whose heading carries
-    /// the author's actual word must still outrank one that carries only a related form, so the
-    /// tolerance can add a document to a selection but can never re-order two documents that both
-    /// match exactly.
+    /// The inflection tolerance is additive and weaker than an exact match: a guide whose heading carries
+    /// the author's actual word outranks one carrying only a related form, and a heading carrying both
+    /// counts once.
     /// </summary>
     [Fact]
     public void AnExactHeadingMatch_OutranksAnInflectedOne_AndTheyAreNeverBothCounted()
@@ -477,18 +434,10 @@ public class ProductChatSelectorTests
         Assert.Equal(GuideSelector.HeadingWeight, GuideSelector.Score(tokens, both, "he"), precision: 9);
     }
 
-    // ─── Query-side synonym tolerance (A.2, c2) ─────────────────────────────────────────────────
-
     /// <summary>
-    /// THE TABLE IS GROUNDED IN THE SHIPPED HEADINGS. Every expansion TARGET must occur verbatim as a
-    /// heading token somewhere in the real corpus, because a target the headings do not carry can never
-    /// fire and is therefore a claim about the corpus that nothing keeps true. This is also the test
-    /// that catches the corpus moving underneath the table: a copy-edit that renames
-    /// <c>## Proofread</c> takes <c>typos -> proofread</c> down with it, silently, and only this fails.
-    ///
-    /// <para>The heading population is proved non-empty and recognisable FIRST, in both scripts:
-    /// <see cref="GuidesCorpusReader"/> returns an empty corpus with a fault when its directory is
-    /// missing, and an empty heading set would green the sweep below while proving nothing.</para>
+    /// Every synonym-table target occurs verbatim as a heading token in the real corpus: a target the
+    /// headings do not carry can never fire. This also catches the corpus moving under the table: renaming
+    /// <c>## Proofread</c> would silently disable <c>typos -> proofread</c>.
     /// </summary>
     [Fact]
     public void EveryExpansionTarget_OccursVerbatimInAShippedGuideHeading()
@@ -502,7 +451,7 @@ public class ProductChatSelectorTests
         foreach (var token in GuideSelector.Tokenize(heading))
             headingTokens.Add(token);
 
-        // Non-vacuity, in both scripts, before the "none is bad" sweep.
+        // Proves the corpus loaded, in both scripts, before the sweep names any target as ungrounded.
         Assert.True(headingTokens.Count > 50, $"only {headingTokens.Count} heading tokens: the corpus did not load.");
         Assert.Contains("proofread", headingTokens);
         Assert.Contains("ייבוא", headingTokens);
@@ -517,11 +466,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE STRUCTURAL BOUNDS, asserted as properties of the table rather than re-listed by hand. Every
-    /// key must survive tokenization (a key that is a stop word or a single character could never be
-    /// produced by <see cref="GuideSelector.Tokenize"/> and so could never fire), and no entry may
-    /// cross scripts - which is what keeps an English question from reaching a Hebrew heading through
-    /// this path and leaves the cross-language behaviour g1-g4 measured exactly where it was.
+    /// Structural bounds, asserted over the table: every key survives tokenization (a stop word or a single
+    /// character is never produced by <see cref="GuideSelector.Tokenize"/>, so it could never fire), and no
+    /// entry crosses scripts, which keeps an English question from reaching a Hebrew heading this way.
     /// </summary>
     [Fact]
     public void EveryExpansionEntry_KeepsItsKeyTokenizable_AndNeverCrossesScripts()
@@ -584,13 +531,9 @@ public class ProductChatSelectorTests
         => Assert.Empty(GuideQueryExpansion.Expand(token));
 
     /// <summary>
-    /// THE PAYLOAD: a paraphrase of the question now reaches the guide that answers it. Every row here
-    /// is a wording that ranked the WRONG guide first under exact and inflected matching alone, which
-    /// was verified by disabling the tolerance and watching all six go red rather than by reasoning
-    /// about the arithmetic. Two earlier candidates ("Where do I upload my manuscript?", "Which pass
-    /// catches typos and spelling?") were dropped for failing exactly that check: each carried a second
-    /// token that already won the ranking on its own, so they would have greened whether the tolerance
-    /// existed or not.
+    /// A paraphrase reaches the guide that answers it through the synonym table. Each row must rank the
+    /// wrong guide first under exact and inflected matching alone; a row carrying another token that wins
+    /// the ranking on its own passes with or without the table, so it proves nothing here.
     /// </summary>
     [Theory]
     [InlineData("Where do I upload the finished draft?", "en", "import")]
@@ -618,33 +561,27 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// THE REGRESSION FLOOR FOR THIS CHANGE, and the reason it is stated as WHOLE selections: the two
-    /// English selections g2 pinned and two Hebrew ones are asserted id-by-id and in order, so a
-    /// synonym that displaced a guide would fail here rather than surface as a subtly worse answer.
-    /// The Hebrew rows deliberately include a question whose tokens DO hit the table
-    /// (<c>לייבא -> ייבוא</c>), so what is pinned is the post-change selection of an already-correct
-    /// question, not merely the selections the table cannot touch.
+    /// Whole selections, id by id and in order, so a synonym that displaced a guide fails here rather than
+    /// surfacing as a subtly worse answer. A Hebrew row's tokens hit the table (<c>לייבא -> ייבוא</c>), so
+    /// an already-correct selection the table can touch is pinned too, not only ones it cannot.
     ///
-    /// <para>The English rows are the same two <see cref="AnEnglishSelection_IsUnchanged_IncludingTheWrongLanguageTwinF3StillTakesASlot"/>
-    /// pins, restated here on purpose: that test's docstring is about the INFLECTION bound, and a
-    /// reader deleting this tolerance should not have to infer that it also guarded this one.</para>
+    /// <para>The English rows repeat <see cref="AnEnglishSelection_IsUnchanged_IncludingTheWrongLanguageTwinF3StillTakesASlot"/>'s
+    /// pins on purpose: that test guards the inflection bound, this one the synonym table.</para>
     /// </summary>
     [Theory]
     [InlineData("How do I import a manuscript?", "en",
         "import[en]|faq[en]|import[he]|workflow-overview[en]")]
     [InlineData("How do I run the Literary pass on a chapter?", "en",
         "chapter-editing-passes[en]|faq[en]|book-setup-and-intelligence[en]|chapter-editing-passes[he]")]
-    // The Latin token "pagedraft" matches book-setup-and-intelligence[en]'s H1 exactly and takes the
-    // last slot at the cross-language penalty. That is F3 in Hebrew, it predates this tolerance (which
-    // cannot touch it: the table has no Latin key for it), and it is pinned rather than hidden.
+    // The Latin token "pagedraft" matches book-setup-and-intelligence[en]'s H1 exactly and takes the last
+    // slot at the cross-language penalty for the Hebrew question below, pinned rather than hidden. The table
+    // has no key for that token, so the synonym tolerance cannot touch it.
     [InlineData("אילו סוגי קבצים אפשר לייבא ל-PageDraft?", "he",
         "import[he]|book-setup-and-intelligence[he]|faq[he]|book-setup-and-intelligence[en]")]
     [InlineData("איך מריצים מעבר על פרק?", "he",
         "chapter-editing-passes[he]|faq[he]|book-setup-and-intelligence[he]|workflow-overview[he]")]
-    // g3/g4's adjacent-bucket `d4`. It is here because it is the ONE question in the measured gate set
-    // whose tokens reach this table at all: "לקובץ" strips its clitic to the key "קובץ". A change to
-    // what the model is shown on an ADJACENT question is the change most able to move the gate, so it
-    // is pinned rather than left for g5 to discover.
+    // A question whose tokens reach the table ("לקובץ" strips its clitic to the key "קובץ"). Pinned so a
+    // synonym change cannot silently change which guides the model is shown for it.
     [InlineData("איך אני מייצא את הספר שלי לקובץ EPUB?", "he",
         "export[he]|book-setup-and-intelligence[he]|whole-book-review[he]|faq[he]")]
     public void TheseWholeSelections_AreUnchangedByTheSynonymTolerance(
@@ -660,10 +597,10 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// BOUND 3 (strictly weakest, never double-counted), the synonym twin of
-    /// <see cref="AnExactHeadingMatch_OutranksAnInflectedOne_AndTheyAreNeverBothCounted"/>. A guide
-    /// whose heading carries the author's own word must outrank one reachable only by synonym, even
-    /// when the tie-break would have favoured the other.
+    /// The synonym counterpart of
+    /// <see cref="AnExactHeadingMatch_OutranksAnInflectedOne_AndTheyAreNeverBothCounted"/>: a guide whose
+    /// heading carries the author's own word outranks one reachable only by synonym, even when the
+    /// tie-break favours the other.
     /// </summary>
     [Fact]
     public void AnExactHeadingMatch_OutranksASynonymOne_AndTheyAreNeverBothCounted()
@@ -685,10 +622,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// The expansion reaches HEADINGS ONLY, never the frontmatter <c>id</c>/<c>stage</c>. Those slugs
-    /// are English on BOTH halves of an en/he pair and are the only mechanism by which a question
-    /// reaches a wrong-language twin, so keeping the table out of them is an independent guarantee that
-    /// the cross-language behaviour cannot move - the same guarantee be-c02's tolerance carries.
+    /// The synonym expansion reaches headings only, never the frontmatter <c>id</c>/<c>stage</c>. Those
+    /// slugs are English on both halves of an en/he pair, so an expansion reaching them would give an
+    /// English question a new path to a Hebrew twin.
     /// </summary>
     [Fact]
     public void TheSynonymTolerance_NeverReachesTheFrontmatter_OnlyTheHeadings()
@@ -703,10 +639,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// AND THE TWIN NEVER SNEAKS IN on the real corpus either, at any position - the same property as
-    /// the synthetic test, verified where the filler slots are real. The Hebrew half of the corpus is
-    /// exactly 7 documents and N is 4, so there is always enough same-language material to fill the
-    /// selection; if that stopped being true this test is where it would show.
+    /// On the real corpus, no English guide enters the Hebrew selection for any of these four questions. A
+    /// Hebrew question can still draw an English guide when one scores higher than every remaining Hebrew
+    /// guide: the "PageDraft" row of the synonym theory above pins one.
     /// </summary>
     [Fact]
     public void TheRealCorpus_NeverPutsAnEnglishGuideInAHebrewSelection()

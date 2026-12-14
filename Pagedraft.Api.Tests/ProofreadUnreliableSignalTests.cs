@@ -18,9 +18,10 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Tests for the additive <see cref="AnalysisResult.ProofreadResultUnreliable"/> signal: it must be
-/// true ONLY for genuine failures (empty/blank output or unrelated/discarded content), and false for
-/// genuinely-clean text — without disturbing <see cref="AnalysisResult.ProofreadNoChangesHint"/>.
+/// On a single-call run <see cref="AnalysisResult.ProofreadResultUnreliable"/> is true only for a real
+/// failure (blank output after sanitization, unrelated content, a dropped span; a chunked run also flags a
+/// fallback chunk) and false for clean text, independently of
+/// <see cref="AnalysisResult.ProofreadNoChangesHint"/>.
 /// </summary>
 public class ProofreadUnreliableSignalTests
 {
@@ -69,8 +70,7 @@ public class ProofreadUnreliableSignalTests
             new AnalysisProgressTracker(),
             contextMock.Object,
             new SuggestionDiffService(),
-            // Ktiv-male enforcement OFF so the deterministic spelling sub-check never appends extra
-            // suggestions and these tests exercise ONLY the proofread-unreliable signal in isolation.
+            // Ktiv-male enforcement OFF so the spelling sub-check appends no suggestions of its own.
             new KtivMaleChecker(new HebrewStyleOptions { EnforceKtivMale = false }),
             new AnalysisRepairService(new Mock<IAiRouter>().Object, NullLogger<AnalysisRepairService>.Instance),
             new DynamicTermRepairService(new Mock<IAiRouter>().Object, NullLogger<DynamicTermRepairService>.Instance),
@@ -102,7 +102,7 @@ public class ProofreadUnreliableSignalTests
             ct: CancellationToken.None);
 
         Assert.False(result.ProofreadResultUnreliable); // clean text is trustworthy
-        Assert.True(result.ProofreadNoChangesHint);      // existing semantics preserved
+        Assert.True(result.ProofreadNoChangesHint);      // the hint is independent of the flag
     }
 
     [Fact]
@@ -172,10 +172,9 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // Input: several sentences. The model output OMITS a contiguous middle span (a full sentence
-        // plus a mid-text dialogue block), keeping the opening and closing intact. Word-similarity on the
-        // prefix stays high (so IsProofreadResultUnrelated returns false) and the output is non-empty, so
-        // the existing empty/unrelated checks miss it — only the dropped-content signal should catch it.
+        // The output OMITS a contiguous middle span (a sentence plus a dialogue block) and keeps the
+        // opening and closing, so the prefix similarity stays high and the output is non-empty: only the
+        // dropped-content signal can catch it.
         var opening =
             "השמש שקעה מאחורי ההרים והאוויר התקרר במהירות. " +
             "דנה עמדה ליד החלון והביטה אל הרחוב הריק שמתחת. ";
@@ -215,15 +214,13 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // Clean input; the model makes a single small in-place spelling fix and keeps the rest identical
-        // (same length/content otherwise). A normal proofread with a real fix must NOT be flagged.
+        // A normal proofread with one real in-place fix and the rest identical must NOT be flagged.
         var inputText =
             "השמש שקעה מאחורי ההרים והאוויר התקרר במהירות. " +
             "דנה עמדה ליד החלון והביטה אל הרחוב הריק שמתחת. " +
             "היא נזכרה בכל מה שקרה באותו יום ארוך ומתיש שבו הכול השתבש. " +
             "עכשיו, כשהלילה ירד, נותר רק להמתין ולקוות שהבוקר יביא בשורה טובה.";
-        // One-word in-place correction (replace "במהירות" with "במהירות רבה"-like single fix): swap a
-        // single word for a corrected spelling, same surrounding text, near-identical length.
+        // One word changed in place (a niqqud mark added to התקרר), near-identical length.
         var llmOutput = inputText.Replace("התקרר", "התקרֵר");
 
         var bookId = Guid.NewGuid();
@@ -243,11 +240,8 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// FIX B (contiguity branch): a dropped span whose output is NOT much shorter than the input - so the
-    /// length backstop (signal a, output &lt; 90% of input) does NOT trip - must still be flagged via the
-    /// contiguity check. The model output keeps the long opening and closing intact and omits a single
-    /// contiguous mid-text clause, leaving overall length &gt; 90% of input but producing a long run of
-    /// offset-adjacent pure-deletion suggestions.
+    /// A dropped span whose output stays above 90% of the input, so the length backstop (signal a) does
+    /// not trip, must still be flagged by the contiguity check (signal b).
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_ContiguousDeletionRun_ShortDrop_IsUnreliable()
@@ -257,11 +251,9 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // Long surrounding text (keeps the length ratio high so signal (a) does NOT trip) with ONE
-        // contiguous clause dropped from the middle. The dropped clause is a run of consecutive words, so
-        // the per-word deletion suggestions are offset-adjacent => long contiguous run. The before/after
-        // sections are deliberately long (the dropped clause is < 10% of the total) so the output stays
-        // > 90% of the input length and ONLY the contiguity branch can flag it.
+        // ONE contiguous clause dropped from the middle of long surrounding text. The clause is under 10%
+        // of the total, so the output stays above 90% of the input and only the contiguity branch can
+        // flag it.
         var before =
             "השמש שקעה מאחורי ההרים והאוויר התקרר במהירות בעוד הרוח נשבה בין העצים הגבוהים שלאורך הדרך. " +
             "דנה עמדה ליד החלון הגדול והביטה אל הרחוב הריק שמתחת אליה בזמן שהמחשבות רצו לה בראש ללא הפסקה. " +
@@ -269,7 +261,7 @@ public class ProofreadUnreliableSignalTests
             "מחוץ לחלון, אורות הרחוב נדלקו אחד אחרי השני והאירו את המדרכות הרטובות מן הגשם שירד מוקדם יותר. " +
             "חתול שחור חצה את הכביש לאט, עצר לרגע באמצע, הביט סביבו בחשדנות ואז נעלם אל תוך הצללים שמעבר. " +
             "מישהו פתח חלון בבניין ממול, נשמעה מנגינה רחוקה של פסנתר, ואז הכול שב לשקט שאפף את כל השכונה. ";
-        // This whole clause is OMITTED by the model => a contiguous block of pure deletions.
+        // The model omits this whole clause.
         var droppedClause =
             "הוא הביט בה בשתיקה ארוכה ומביכה ולא הצליח למצוא את המילים. ";
         var after =
@@ -282,8 +274,7 @@ public class ProofreadUnreliableSignalTests
         var inputText = before + droppedClause + after;
         var llmOutput = before + after; // only the contiguous middle clause vanished
 
-        // Sanity: the output is NOT much shorter than the input (length backstop must NOT trip), so the
-        // contiguity branch is what catches it. (Asserted indirectly; the ratio is comfortably > 0.9.)
+        // Precondition: the output stays above 90% of the input, so the length backstop cannot trip.
         Assert.True(llmOutput.Length > inputText.Length * 0.9,
             $"output/input length ratio = {(double)llmOutput.Length / inputText.Length:F3} (expected > 0.9 so signal (a) does not trip)");
 
@@ -304,10 +295,8 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// FIX B control: SCATTERED legit deletions must NOT be flagged. The model removes several NON-adjacent
-    /// single words (doubled words spread far apart). These are pure deletions but they are not
-    /// offset-adjacent, so no long contiguous run forms and the result stays reliable. This is the
-    /// false-positive the old count/ratio signal produced and the contiguity check fixes.
+    /// Control for the contiguity check: SCATTERED legitimate deletions (doubled words spread far apart)
+    /// are not offset-adjacent, so no contiguous run forms and the result stays reliable.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_ScatteredDeletions_NotUnreliable()
@@ -317,8 +306,7 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // A clean draft sprinkled with DOUBLED words far apart. Each doubled word "מאוד מאוד", "ממש ממש"
-        // etc. is a single legit deletion; they sit far apart in the text => scattered, not contiguous.
+        // Each doubled word ("מאוד מאוד", "ממש ממש", ...) is one legitimate deletion, far from the next.
         var inputText =
             "הבית היה גדול מאוד מאוד ועמד בקצה הרחוב השקט. " +
             "ילדים שיחקו בחצר ממש ממש בשמחה רבה לאורך כל היום. " +
@@ -359,23 +347,19 @@ public class ProofreadUnreliableSignalTests
         // 10 scattered single-word deletions, none contiguous => not a dropped span => reliable.
         Assert.False(result.ProofreadResultUnreliable);
 
-        // Fixture guard: this really is a deletion flood. Counted as net-shrinking suggestions rather than
-        // strictly blank-suggestion ones - a removal surfaces either as a pure deletion ("מאוד " -> "") or,
-        // when the diff span also covers the preceding word, as an equivalent shrinking replacement
-        // ("בקול רם" -> "בקול"). Both remove exactly one doubled word; only the granularity differs.
+        // Fixture guard: this is a real deletion flood. Removals are counted as net-shrinking suggestions:
+        // one surfaces either as a pure deletion ("מאוד " -> "") or, when the diff span also covers the
+        // preceding word, as a shrinking replacement ("בקול רם" -> "בקול").
         var netRemovals = result.Suggestions.Count(s => (s.SuggestedText?.Length ?? 0) < (s.OriginalText?.Length ?? 0));
         Assert.True(netRemovals >= 8,
             $"expected ~10 scattered removals, observed {netRemovals} (control still exercises a real deletion flood)");
     }
 
     /// <summary>
-    /// BUG 2 (signal a): scattered single-word deletions whose cumulative shrink EXCEEDS 10% must still be
-    /// reliable. The old length backstop (output &lt; 90% of input) fired on this purely because the
-    /// deletions summed past the ratio - the exact false positive signal (b) was designed to avoid - even
-    /// though every removed word is a reviewable suggestion and no span was dropped. The fixed backstop fires
-    /// only when the shrink is UNACCOUNTED for by suggestions, so this heavy-but-legitimate cleanup is not
-    /// flagged. Short sentences make the doubled words a large fraction of the text, so the &gt;10% precondition
-    /// (asserted below) genuinely exercises signal (a)'s gate - unlike the control above, which stays &lt;10%.
+    /// Scattered single-word deletions whose cumulative shrink EXCEEDS 10% stay reliable: the length
+    /// backstop (signal a) fires only when the suggestions account for less than half of the missing
+    /// characters. Short sentences push the shrink past 10% (asserted below), so (a)'s gate is reached, unlike the
+    /// control above.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_ManyScatteredDeletions_OverTenPercentShrink_NotUnreliable()
@@ -385,9 +369,8 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // SHORT distinct sentences, each with exactly one doubled word in/near the middle. Because the
-        // surrounding text is short, removing one copy per sentence shrinks the whole text by well over 10%,
-        // while the deletions sit far apart (one per sentence) so no contiguous run forms.
+        // SHORT sentences, one doubled word each: removing one copy per sentence shrinks the text by over
+        // 10%, while one deletion per sentence keeps them apart so no contiguous run forms.
         var inputText = string.Join(" ",
             "הבית גדול מאוד מאוד.",
             "הילד רץ ממש ממש.",
@@ -411,8 +394,8 @@ public class ProofreadUnreliableSignalTests
             .Replace("מתוק מתוק", "מתוק")
             .Replace("טוב טוב", "טוב");
 
-        // Precondition: the cumulative scattered deletions push the output BELOW 90% of the input, so the old
-        // length backstop WOULD have tripped. This is what makes the test a genuine regression guard.
+        // Precondition: the output is BELOW 90% of the input, so only the accounted-shrink test of (a)
+        // keeps this reliable.
         Assert.True(llmOutput.Length < inputText.Length * 0.9,
             $"output/input length ratio = {(double)llmOutput.Length / inputText.Length:F3} (expected < 0.9 so this exercises signal (a)'s gate)");
 
@@ -441,13 +424,11 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// BUG 1: a NON-blank model payload that SanitizeResponse strips to nothing (here CJK-only noise) means no
-    /// real proofread output was produced, yet the old flag keyed off the RAW response being whitespace - which
-    /// it is not - so the failure slipped through as "reliable". The fix keys off the SANITIZED content being
-    /// blank. RunWithInputAsync has no echo-fallback, so the result is a genuinely empty ResultText that also
-    /// escapes the unrelated check (empty/short results are never judged unrelated) and the dropped-content
-    /// check (empty output is skipped) - so ONLY the sanitized-blank signal can catch it. The old code returned
-    /// false here; the fix returns true.
+    /// A NON-blank payload that SanitizeResponse strips to nothing (CJK-only noise) is no proofread at all,
+    /// so the flag keys off the SANITIZED content, not the raw response. RunWithInputAsync has no
+    /// echo-fallback, so ResultText is empty, which escapes the unrelated check (short results are never
+    /// judged unrelated) and the dropped-content check (empty output is skipped): only the sanitized-blank
+    /// signal can catch it.
     /// </summary>
     [Fact]
     public async Task RunWithInputAsync_Proofread_NonBlankPayloadThatSanitizesToBlank_IsUnreliable()
@@ -458,8 +439,7 @@ public class ProofreadUnreliableSignalTests
         await using var db = new AppDbContext(options);
 
         var inputText = "שלום עולם. זהו טקסט לבדיקה שמכיל כמה מילים בעברית פשוטה.";
-        // Non-blank raw payload (so the OLD raw-whitespace check is false) that sanitizes to nothing: the CJK
-        // stripper removes all of it, leaving no usable proofread text.
+        // Non-blank raw payload that the CJK stripper removes entirely.
         var llmOutput = "你好世界你好世界你好世界你好世界";
 
         var bookId = Guid.NewGuid();
@@ -482,11 +462,9 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// A thinking-model Proofread that wraps its real correction AFTER a &lt;think&gt; block must be reliable.
-    /// StripThinkBlock keeps the post-&lt;/think&gt; answer, so the first sanitize already yields real text and
-    /// the result has valid suggestions. This is the realistic shape of the scenario the
-    /// snapshot-before-fallback bug warned about ("unreliable on a successful proofread with valid
-    /// suggestions"): it must NOT be flagged.
+    /// A thinking-model Proofread that puts its real correction AFTER a &lt;think&gt; block is reliable:
+    /// StripThinkBlock keeps the post-&lt;/think&gt; answer, so the first sanitize already yields real text
+    /// with valid suggestions, and a successful proofread must not be flagged.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_ThinkBlockThenRealCorrection_NotUnreliable_HasSuggestions()
@@ -522,10 +500,9 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// Guard for the re-evaluated blank signal: when the recovery fallback runs but only salvages JUNK the
-    /// sanitizer still rejects (a &lt;think&gt; block whose inner text is CJK noise, nothing after), the run must
-    /// stay unreliable. The fix re-checks the recovered content by re-sanitizing it, so junk recovery is NOT
-    /// mistaken for a real proofread (the failure mode a naive "any non-blank recovery is fine" fix would add).
+    /// When the recovery fallback salvages only JUNK the sanitizer still rejects (a &lt;think&gt; block of
+    /// CJK noise, nothing after), the run stays unreliable: the recovered content is re-sanitized, so a
+    /// non-blank recovery is not taken for a real proofread.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_FallbackRecoversOnlyJunk_IsUnreliable()
@@ -557,12 +534,10 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// FIX A (chunked path): a genuinely-CLEAN long chapter that exceeds the chunk threshold
-    /// (ProofreadChunkTargetWords) must NOT be flagged unreliable just because its merged output is nearly
-    /// identical to the input. The chunked path is reachable from RunAsync by lowering
-    /// AiOptions.ProofreadChunkTargetWords so a modest input is chunked. The mocked model echoes each
-    /// chunk's text verbatim (clean), so the merged output equals the input => ProofreadNoChangesHint is
-    /// true while ProofreadResultUnreliable must be false (the bug: it used to follow noChangesHint).
+    /// A CLEAN chapter on the chunked path is not unreliable just because its merged output matches the
+    /// input: ProofreadNoChangesHint is true while ProofreadResultUnreliable stays false. Lowering
+    /// AiOptions.ProofreadChunkTargetWords sends a modest input down the chunked path, and the mocked
+    /// model echoes each chunk verbatim.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_Chunked_CleanLongText_NotUnreliable_AndNoChangesHintTrue()
@@ -572,8 +547,7 @@ public class ProofreadUnreliableSignalTests
             .Options;
         await using var db = new AppDbContext(options);
 
-        // A clean multi-sentence Hebrew chapter. We force chunking by lowering the chunk-target word count
-        // below this input's word count (rather than authoring 500+ words), so RunProofreadChunkedAsync runs.
+        // Chunking is forced by lowering the chunk target below this input's word count, not by a longer text.
         var inputText =
             "השמש שקעה מאחורי ההרים והאוויר התקרר במהירות. " +
             "דנה עמדה ליד החלון והביטה אל הרחוב הריק שמתחת. " +
@@ -587,9 +561,8 @@ public class ProofreadUnreliableSignalTests
         var bookId = Guid.NewGuid();
         var chapterId = Guid.NewGuid();
 
-        // The mock must echo EACH chunk's input verbatim so every chunk merges back to clean text. The chunked
-        // path wraps each chunk in [TEXT_TO_CORRECT]...[/TEXT_TO_CORRECT]; StripTextToCorrectMarkers strips the
-        // markers on the way out, so echoing the wrapped input back yields the original chunk text after merge.
+        // Echo EACH chunk's wrapped input: StripTextToCorrectMarkers removes the [TEXT_TO_CORRECT] markers on
+        // the way out, so every chunk merges back to its original text.
         var routerMock = new Mock<IAiRouter>();
         routerMock
             .Setup(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()))
@@ -649,14 +622,13 @@ public class ProofreadUnreliableSignalTests
 
         Assert.Equal("chunked", result.ModelName);          // confirms the chunked path actually ran
         Assert.True(result.ProofreadNoChangesHint);          // merged output nearly identical => no-changes hint
-        Assert.False(result.ProofreadResultUnreliable);      // FIX A: clean long chapter is NOT unreliable
+        Assert.False(result.ProofreadResultUnreliable);      // clean chunked chapter is NOT unreliable
     }
 
     /// <summary>
-    /// Persistence round-trip: an unreliable Proofread run must store <c>ProofreadResultUnreliable = true</c>
-    /// so that History (which reloads the entity from the DB) is consistent with the live run. We RELOAD
-    /// the saved entity by id (AsNoTracking, so the value comes from the store, not the in-memory instance)
-    /// and assert the flag survived — proving the column is mapped/persisted, not merely set in memory.
+    /// An unreliable run stores <c>ProofreadResultUnreliable = true</c>, so History, which reloads the
+    /// entity from the DB, matches the live run. The reload is AsNoTracking, so the value comes from the
+    /// store and proves the column is persisted, not merely set in memory.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_EmptyOutput_UnreliableFlag_PersistsAcrossReload()
@@ -692,8 +664,7 @@ public class ProofreadUnreliableSignalTests
     }
 
     /// <summary>
-    /// Negative round-trip: a reliable (genuinely-clean) Proofread run must reload as
-    /// <c>ProofreadResultUnreliable = false</c> — the persisted default, no false positives.
+    /// A reliable (clean) Proofread run reloads as <c>ProofreadResultUnreliable = false</c>.
     /// </summary>
     [Fact]
     public async Task RunAsync_Proofread_CleanText_ReliableFlag_PersistsAsFalseAcrossReload()
@@ -728,19 +699,16 @@ public class ProofreadUnreliableSignalTests
         Assert.False(reloaded.ProofreadResultUnreliable); // persisted default holds
     }
 
-    // ─── ProofreadDroppedContent: contiguity branch deleted-char gate ────────────────────────
-    // Direct unit tests for the merged-level dropped-content guard. Input and output are equal-length so the
-    // length backstop (signal a) never fires and ONLY the contiguity branch (b) is exercised.
-
+    // Unit tests of ProofreadDroppedContent. Where input and output are the same string, the length
+    // backstop (signal a) cannot fire and only the contiguity branch (b) is exercised.
     private static AnalysisSuggestion Deletion(int start, int end) =>
         new() { StartOffset = start, EndOffset = end, SuggestedText = string.Empty, OriginalText = new string('x', end - start) };
 
     [Fact]
     public void ProofreadDroppedContent_ManyTinyContiguousDeletions_NotFlagged()
     {
-        // The live false positive: 8 offset-adjacent pure deletions that TOGETHER remove only ~17 chars
-        // (ktiv-male + punctuation micro-edits bunched up). A run of >= 6 forms, but almost no text is
-        // actually deleted, so it must NOT be treated as a dropped passage.
+        // 8 offset-adjacent pure deletions (bunched ktiv-male and punctuation micro-edits) form one run but
+        // remove only 17 chars, under the deleted-char floor, across a 24-char span: not a dropped passage.
         var text = new string('א', 500);
         var deletions = new[]
         {
@@ -754,8 +722,7 @@ public class ProofreadUnreliableSignalTests
     [Fact]
     public void ProofreadDroppedContent_ContiguousRunDeletingSubstantialText_Flagged()
     {
-        // A genuinely dropped clause: 8 offset-adjacent word-deletions that together remove ~48 chars.
-        // High count AND substantial deleted-char total => a dropped passage => flagged.
+        // A dropped clause: 8 offset-adjacent word deletions removing 48 chars, past the deleted-char floor.
         var text = new string('א', 500);
         var deletions = new[]
         {
@@ -789,10 +756,9 @@ public class ProofreadUnreliableSignalTests
     [Fact]
     public void ProofreadDroppedContent_DuplicatedSentenceRemoved_NotFlagged()
     {
-        // Observed on a live run: the model removed an accidentally duplicated sentence - a legitimate
-        // correction the proofread prompt is meant to make. By size it is indistinguishable from a dropped
-        // passage (one wide contiguous deletion), so the whole result was reported unreliable. The surviving
-        // twin in the OUTPUT is what separates de-duplication from content loss.
+        // Removing an accidentally duplicated sentence is a legitimate correction that by size looks like a
+        // dropped passage (one wide contiguous deletion). The surviving twin in the OUTPUT is what separates
+        // de-duplication from content loss.
         const string sentence = "נעמי הביטה החוצה, אל הרחוב הרטוב, וחשבה על כל מה שלא נאמר. ";
         var input = "הם ישבו בבית-הקפה שליד מגדל השעון. " + sentence + sentence + "בחוץ ירד גשם קל.";
         var output = "הם ישבו בבית-הקפה שליד מגדל השעון. " + sentence + "בחוץ ירד גשם קל.";
@@ -815,12 +781,9 @@ public class ProofreadUnreliableSignalTests
     [Fact]
     public void ProofreadDroppedContent_DuplicatedSpanWithLineBreak_NotFlagged()
     {
-        // The likelier real-world shape of an accidental duplicate is a MULTI-PARAGRAPH span, so the
-        // duplicated text contains a hard line break. A suggestion's OriginalText comes off the diff and is
-        // therefore already NORMALIZED (each \n collapsed to a space), while the model's raw output still
-        // carries the break - so comparing them directly could never match and the de-duplication exemption
-        // silently did not apply, flagging the run unreliable. Both sides must be normalized before the
-        // containment test.
+        // A MULTI-PARAGRAPH duplicate carries a hard line break. OriginalText comes off the diff already
+        // NORMALIZED (\n collapsed to a space) while the raw output keeps the break, so both sides must be
+        // normalized before the containment test or the de-duplication exemption never applies.
         const string rawSpan = "נעמי הביטה החוצה, אל הרחוב הרטוב.\nהיא חשבה על כל מה שלא נאמר בחדר ההוא. ";
         var normalizedSpan = rawSpan.Replace("\n", " ");
         var input = "הם ישבו בבית-הקפה שליד מגדל השעון. " + rawSpan + rawSpan + "בחוץ ירד גשם קל.";

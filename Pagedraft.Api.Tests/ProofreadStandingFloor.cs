@@ -3,86 +3,26 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
-// Bound through using ALIASES, not a namespace import: this file must NOT pull
-// Pagedraft.Api.Tests.LanguageEngine into scope, because that is the namespace the standing
-// deterministic filter excludes. Same rule (and same reason) as ProofreadAgreementGoldTests.
+// Bound through using ALIASES, not a namespace import. Same convention as ProofreadAgreementGoldTests.
 using GoldPromptSurface = Pagedraft.Api.Tests.LanguageEngine.GoldPromptSurface;
 
 namespace Pagedraft.Api.Tests;
 
-// ---------------------------------------------------------------------------------------------
-// ProofreadStandingFloor — THE NO-REGRESSION BAR Wave 2 changes are measured against (c3).
+// The measured Hebrew proofread corpus, recorded as data so a later change is judged against a
+// standing bar. Every row except a KnownCorruption names its GoldPromptSurface: figures from different surfaces are not
+// comparable. All of it was measured on MeasuredOnProvider / MeasuredOnModel; a model swap VOIDS the
+// floor (re-measure, never edit), and TheFloor_NamesTheShippedProofreadModel_AndItsProviderAndDate fails
+// the day the shipped model constant moves.
 //
-// READ "WHO EVALUATES WHAT" BELOW BEFORE QUOTING THAT HEADLINE. Most of this file is gated by a real
-// consumer; a named minority is a RECORDED FIGURE with no automated evaluator at all, and quoting the
-// headline over those rows would be false.
+// Fixture entries are two-sided: an ExpectedPass that drops is Regressed, a KnownDefect still at 0 is
+// KnownDefectReproduced (the floor holds, not a pass), and a KnownDefect with any hit is
+// KnownDefectMoved, also a failure, so a landed fix never looks like nothing happening. Hits/runs,
+// metric bars and tripwires are gated (sd 0 when measured); OverCorrectionsPerRunMean and
+// KnownCorruptions are characterization only, means with real spread that would gate as flake.
 //
-// WHAT IT IS. g1 measured the Hebrew proofread corpus on 2026-08-04 in one Ollama session. Those
-// numbers are written down HERE, as data, so that "the chunked agreement failure" and "the
-// punctuation tax" stop being one-off run reports and become a standing bar. Every entry carries the
-// PROMPT SURFACE it was measured on, because the corpus spans THREE non-comparable surfaces and a
-// figure quoted without its surface is not a figure (see GoldPromptSurface).
-//
-// IT IS MODEL-CONDITIONAL, AND SAYS SO. Everything below was measured on Ollama / gemma4:12b, the
-// shipped Proofread(he) model. A model swap does not "regress" this floor - it VOIDS it, and the
-// floor has to be re-measured. TheFloorNamesTheShippedModel (in ProofreadStandingFloorTests) fails
-// deterministically the day the shipped model constant moves, so nobody compares a new model's
-// numbers against an old model's bar.
-//
-// -- THE TWO-SIDED SEMANTICS, WHICH ARE THE WHOLE POINT --------------------------------------------
-// Two of the four chunked fixtures currently FAIL. So the floor encodes the CURRENT TRUTH, not an
-// aspiration, and it has to be loud in BOTH directions:
-//
-//   ExpectedPass (03, 04)  15/15 today. Dropping below that is a REGRESSION -> FloorVerdict.Regressed.
-//   KnownDefect  (01, 02)  0/15 today. Still 0 is the defect reproducing, which is the floor HOLDING
-//                          (FloorVerdict.KnownDefectReproduced) - NOT a silent pass. Anything above 0
-//                          is FloorVerdict.KnownDefectMoved: the referent-carry-forward defect has
-//                          started to move and the FLOOR MUST BE UPDATED. That is deliberately a
-//                          failure too. An expected-fail that flips to pass must never be
-//                          indistinguishable from an expected-fail that still fails - if it were,
-//                          a Wave 2 fix landing would look exactly like nothing happening.
-//
-// -- WHAT IS A FLOOR AND WHAT IS ONLY CHARACTERIZATION ---------------------------------------------
-// Hits/runs, the metric bars and the two tripwires (whitespace-only = 0, transport failures = 0) are
-// FLOORS: they are flat across every repetition g1 ran (sd 0) and a movement is a finding.
-// OverCorrectionsPerRunMean and KnownCorruptions are CHARACTERIZATION: they are recorded so movement
-// is visible, and they are deliberately NOT gated, because they are means with real spread
-// (fixture 03 ranged 2-8) and gating them would buy flake instead of signal.
-//
-// A THIRD CHARACTERIZATION SURFACE lives in the partial half, ProofreadStandingFloor.RetiredInterventions.cs:
-// the interventions already MEASURED against these entries and REJECTED. A KnownDefect entry says a
-// defect exists; that surface says what has been tried against it, with what numbers, so the next plan
-// spends its GPU session on something new. A measured dead end is a deliverable, and it only stays one
-// if it is written down where the bar it failed to move is written down.
-//
-// -- WHY THE EVALUATOR LIVES HERE AND NOT IN THE LIVE TEST -----------------------------------------
-// The live consumers are skip-by-default and sit in the filter-EXCLUDED namespace, so nothing they
-// compute is exercised by a standing gate. The DECISION - "did the floor hold, regress, or move?" -
-// is therefore a pure function here, unit-tested deterministically with no model
-// (ProofreadStandingFloorTests). The live tests only supply observations.
-//
-// -- WHO EVALUATES WHAT (c3/be-c03), because "measured against" was NOT true of all of it -----------
-// A bar is only a bar if something can OBSERVE it. Every row below is assigned to exactly one of three
-// buckets, and MetricEvaluators is that assignment as data rather than as prose, so a bar added
-// without an owner fails the deterministic suite instead of quietly joining the third bucket:
-//
-//   GoldHarnessEvaluatedMetricIds (7)  ProofreadQualityTests.ProofreadQuality_RunGoldCases_* reports
-//                                      every one and ASSERTS them when the run is on the measured
-//                                      provider/model and the default Hebrew gold.
-//   ChunkedHarnessEvaluatedMetricIds   ChunkedAgreementLiveTests.ReportAndGateTheStandingFloor routes
-//                                (2)   both tripwires through EvaluateMetric - ONE source of truth, not
-//                                      a hand-rolled copy of the same comparison.
-//   UnevaluatedMetricIds         (1)   NO AUTOMATED EVALUATOR. A recorded figure, honestly labelled.
-//                                      See each row's Meaning for what a future run must build.
-//
-// PunctuationPhenomena is in the same position as that third bucket and says so on the table itself:
-// its per-phenomenon split needs a classifier that exists only for the CHUNKED fixture corpus
-// (ChunkedAgreementLiveTests.Classify, which reads a fixture's ErrorSpan/ExpectedFix), and no gold row
-// carries those fields. Its subset TOTALS are reported against a live gold run; its rows are not.
-//
-// Both live consumers are compile-verified only, so what actually holds the line in CI is the
-// deterministic half: the pure decision functions, the corpus ties, and the ownership partition.
-// ---------------------------------------------------------------------------------------------
+// The live consumers are skip-by-default in the filter-excluded LanguageEngine namespace, so the
+// decision lives here as pure functions ProofreadStandingFloorTests runs with no model.
+// MetricEvaluators names the harness that observes each bar; a bar with none is a recorded figure.
 
 /// <summary>Which side of the bar a standing case sits on TODAY (not where it ought to sit).</summary>
 public enum FloorOutcome
@@ -135,16 +75,11 @@ public enum FloorBound
 }
 
 /// <summary>
-/// Which way a metric is GOOD - the one fact <see cref="FloorBound"/> cannot supply.
-///
-/// A bound is the ENCODING of a judgement ("may not exceed" / "may not fall below"); it cannot also be
-/// the evidence that the judgement was made correctly. Stating the direction separately is what makes
-/// "an AtLeast on a tax" a contradiction a deterministic test can see, because the two columns are then
-/// two claims rather than one restated twice.
-///
-/// AUTHOR THIS FROM THE METRIC, NEVER FROM THE BOUND COLUMN. "Recall: more of it is better." "Spurious
-/// edits: fewer of them are better." If it is ever filled in by reading <see cref="FloorBound"/>, the
-/// two columns collapse back into one and the cross-check becomes the tautology it was added to remove.
+/// Which way a metric is GOOD, a fact <see cref="FloorBound"/> cannot supply: a bound encodes a
+/// judgement and cannot also be the evidence it was made correctly. Stated separately, "an AtLeast on a
+/// tax" becomes a contradiction a deterministic test can see. AUTHOR THIS FROM THE METRIC ("more recall
+/// is better", "fewer spurious edits are better"), never by reading the bound column, or the two
+/// columns collapse into one and the cross-check is a tautology.
 /// </summary>
 public enum MetricDirection
 {
@@ -181,7 +116,7 @@ public enum MetricVerdict
 /// <param name="Surface">The prompt surface it was measured on.</param>
 /// <param name="Outcome">Where it sits today.</param>
 /// <param name="MeasuredHits">Runs in which the agreement error was corrected in the persisted result.</param>
-/// <param name="MeasuredRuns">Repetitions g1 ran (the baseline's n &gt;= 15 single-case rule).</param>
+/// <param name="MeasuredRuns">Repetitions measured (the n &gt;= 15 single-case rule).</param>
 /// <param name="OverCorrectionsPerRunMean">CHARACTERIZATION ONLY - not gated, see the file header.</param>
 /// <param name="Meaning">What a movement on this entry would mean, in words.</param>
 public sealed record ChunkedAgreementFloorEntry(
@@ -199,9 +134,8 @@ public sealed record ChunkedAgreementFloorEntry(
 /// <param name="Subset">The corpus subset (a gold id prefix, or the whole legacy set).</param>
 /// <param name="Metric">What is measured.</param>
 /// <param name="Direction">
-/// Which way the metric is GOOD, stated independently of <paramref name="Bound"/> and authored from the
-/// metric itself - see <see cref="MetricDirection"/>. This is the only thing that makes a wrong bound
-/// direction detectable without a model.
+/// Which way the metric is GOOD, authored from the metric independently of <paramref name="Bound"/>
+/// (see <see cref="MetricDirection"/>), so a wrong bound direction is detectable without a model.
 /// </param>
 /// <param name="Bound">Which direction the bar binds.</param>
 /// <param name="Value">The TOLERATED bar - the value an observation is allowed to reach.</param>
@@ -221,22 +155,11 @@ public sealed record ProofreadMetricFloor(
     private readonly double? _measuredValue;
 
     /// <summary>
-    /// WHAT WAS ACTUALLY MEASURED, which is not always what is TOLERATED (be-c04).
-    ///
-    /// Almost every bar is its own measurement, and for those this equals <see cref="Value"/> - it is
-    /// omitted at the construction site and defaults to it, so a row that has nothing extra to say does
-    /// not have to say the same number twice. A row that DELIBERATELY tolerates worse than it measured
-    /// (today exactly one: <c>agree-preserve.agreementBearingOverCorrection</c>, measured 0, tolerated 1
-    /// so the floor is not tightened onto a single flap of an older baseline) sets it explicitly, and the
-    /// two numbers then bracket a DECLARED BAND.
-    ///
-    /// WHY THE BAND HAD TO BECOME DATA. With one number the slack was indistinguishable from a gain:
-    /// <see cref="ProofreadStandingFloor.EvaluateMetric"/> called anything strictly better than the bar
-    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/>, so a run reproducing the measured 0 reported
-    /// "improved, update the floor" on day one and every day after - a verdict pre-fired by the slack
-    /// itself, which is precisely the failure the two-sided <see cref="FloorVerdict"/> design was built to
-    /// avoid on the fixture side. Inside the band is the STANDING STATE (Held); only past the MEASURED
-    /// value is a real gain.
+    /// What was MEASURED, where <see cref="Value"/> is what is TOLERATED; defaults to Value when omitted.
+    /// A row that deliberately tolerates worse than it measured sets it, and the two bracket a declared
+    /// band: <see cref="ProofreadStandingFloor.EvaluateMetric"/> reports Held anywhere inside it and
+    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> only past MeasuredValue. With Value alone, a run
+    /// reproducing the measurement would report ImprovedUpdateTheFloor every time, fired by the slack.
     /// </summary>
     public double MeasuredValue
     {
@@ -245,27 +168,23 @@ public sealed record ProofreadMetricFloor(
     }
 
     /// <summary>
-    /// True when this bar tolerates something other than what it measured.
-    ///
-    /// ON THE SAME TOLERANCE <see cref="ProofreadStandingFloor.EvaluateMetric"/> COMPARES WITH. An exact
-    /// <c>!= 0</c> here would let a sub-tolerance difference report a band that the evaluator resolves to
-    /// a single point, so the two would disagree about what a band IS - and the band-inventory test reads
-    /// this property while the probe helpers read the evaluator.
+    /// True when this bar tolerates something other than what it measured, on the same
+    /// <see cref="ProofreadStandingFloor.ComparisonTolerance"/> <see cref="ProofreadStandingFloor.EvaluateMetric"/>
+    /// compares with: an exact comparison would report a band the evaluator resolves to a single point.
     /// </summary>
     public bool HasBand =>
         Math.Abs(MeasuredValue - Value) > ProofreadStandingFloor.ComparisonTolerance;
 }
 
 /// <summary>
-/// One row of the punctuation tax's phenomenon split. The gold ids are load-bearing, not decoration:
-/// they are what makes the split deterministically checkable (the rows named as gershayim offenders
-/// must be exactly the gold rows that CARRY a gershayim), and they are what a later run diffs against
-/// when the tax moves.
+/// One row of the punctuation tax's phenomenon split. The gold ids make the split checkable without a
+/// model (the rows named as gershayim offenders must be exactly the gold rows that CARRY a gershayim),
+/// and a later run diffs against them when the tax moves.
 /// </summary>
 /// <param name="Phenomenon">gershayim-swap / comma-insertion / agreement-bearing / whitespace-only.</param>
 /// <param name="Subset">The gold id prefix the row was measured on.</param>
 /// <param name="Surface">The prompt surface. All punctuation rows are the production long+short one.</param>
-/// <param name="EditsPerRun">Spurious edits this phenomenon contributed per run (flat across g1's 5 runs).</param>
+/// <param name="EditsPerRun">Spurious edits this phenomenon contributed per run, flat across the measured runs.</param>
 /// <param name="GoldCaseIds">The gold rows that produced them. EMPTY when <paramref name="EditsPerRun"/> is 0.</param>
 /// <param name="Meaning">What this row is evidence of.</param>
 public sealed record PunctuationPhenomenonFloor(
@@ -277,8 +196,8 @@ public sealed record PunctuationPhenomenonFloor(
     string Meaning);
 
 /// <summary>
-/// A real-word-to-non-word rewrite g1 saw recur across repetitions, recorded as CHARACTERIZATION so a
-/// later change surfaces movement. Not gated and not attributed: no todo has scoped it.
+/// A real-word-to-non-word rewrite the model repeated across repetitions, recorded as CHARACTERIZATION
+/// so a later change surfaces movement. Not gated.
 /// </summary>
 /// <param name="Source">The correct word, which the fixture corpus really contains.</param>
 /// <param name="Corrupted">What the model wrote instead. Must NOT occur in the corpus.</param>
@@ -309,14 +228,11 @@ public sealed record FloorEvaluation(
 }
 
 /// <summary>
-/// The floor. See the file header for the semantics; every number here is g1's, 2026-08-04.
-///
-/// PARTIAL, and the other half is not an afterthought. <c>ProofreadStandingFloor.RetiredInterventions.cs</c>
-/// carries the floor's THIRD characterization surface: prompt-side interventions that were built,
-/// measured against these very entries, and REJECTED. A pinned <see cref="FloorOutcome.KnownDefect"/>
-/// records that a defect exists; that file records what has already been TRIED against it and did not
-/// move it, which is the half a future planner needs in order not to pay for the same experiment twice.
-/// It is split off for the file-size ceiling only; read the two together.
+/// The floor; the file header gives the semantics. Partial: <c>ProofreadStandingFloor.RetiredInterventions.cs</c>
+/// holds the prompt-side interventions already measured against these entries and REJECTED. A
+/// <see cref="FloorOutcome.KnownDefect"/> records that a defect exists; that file records what was
+/// tried against it, so nobody pays for the same experiment twice. Split for the file-size ceiling
+/// only; read the two together.
 /// </summary>
 public static partial class ProofreadStandingFloor
 {
@@ -333,39 +249,37 @@ public static partial class ProofreadStandingFloor
     /// </summary>
     public const string MeasuredOnModel = "gemma4:12b";
 
-    /// <summary>Date of g1's single Ollama session.</summary>
+    /// <summary>Date of the Ollama session the floor was measured in; a few Meaning strings cite earlier sessions.</summary>
     public const string MeasuredOn = "2026-08-04";
 
     /// <summary>
-    /// The baseline's rule, inherited unchanged: a claim resting on ONE case flipping needs n &gt;= 15.
-    /// Every chunked fixture IS one case, so it binds on all four of them; g1 paid it in full.
+    /// A claim resting on ONE case flipping needs n &gt;= 15. Every chunked fixture IS one case, so it
+    /// binds on all four of them.
     /// </summary>
     public const int SingleCaseMinimumRuns = 15;
 
     /// <summary>Repetitions each punctuation (gold) arm was measured over. Below the single-case rule
-    /// on purpose: those figures are subset aggregates over 116 cases, not single-case claims.</summary>
+    /// on purpose: those figures are subset aggregates (23 and 93 gold cases), not single-case claims.</summary>
     public const int PunctuationMeasuredRuns = 5;
 
     /// <summary>
-    /// Size of the corpus <c>legacy93.recall</c> is a bar for: the register-less gold rows, which ride
+    /// Size of the corpus <c>legacy93.recall</c> bars: the register-less gold rows, on
     /// <c>GoldPromptSurface.ShortPipelineOnly</c>. The bar is a RECALL SHARE over this exact set, so a
-    /// gold file that gains or loses a register-less row changes what 65.0% means without changing the
-    /// number - the silent-corpus-move class. Named here so the live gold gate can VOID the bar when
-    /// the count no longer matches, and pinned against the real gold file (deterministically, no model)
-    /// by ProofreadStandingFloorTests.
+    /// row gained or lost changes what 65.0% means without changing the number. The live gold gate
+    /// VOIDS the bar when the count differs, and ProofreadStandingFloorTests pins it against the real
+    /// gold file with no model.
     /// </summary>
     public const int LegacyShortOnlyGoldCases = 93;
 
     /// <summary>
-    /// Per-chunk composed prompts g1 captured and published across the whole scope (i) session. Derived
-    /// deterministically as sum(realized chunk count) x <see cref="SingleCaseMinimumRuns"/>, which is
-    /// what makes it a checkable claim rather than a remembered number.
+    /// Per-chunk composed prompts captured across the measuring session: sum(realized chunk count) x
+    /// <see cref="SingleCaseMinimumRuns"/>, which a deterministic test re-derives from the real chunker.
     /// </summary>
     public const int PerChunkPromptsCaptured = 135;
 
     /// <summary>
     /// The gold row that declares the OPPOSITE conversion (ASCII quotes -&gt; gershayim). The model
-    /// missed it in every run of both g1 arms, which is why the swap is not defensible as "the model
+    /// missed it in every run of both measured arms, which is why the swap is not defensible as "the model
     /// normalizes quotes in some direction": it converts ״ to " AND fails to convert " to ״ when the
     /// gold asks. Pinned so the evidence cannot be edited out from under the verdict.
     /// </summary>
@@ -380,11 +294,9 @@ public static partial class ProofreadStandingFloor
 
     private const double Tolerance = ComparisonTolerance;
 
-    // ── the chunked surface (the new corpus) ─────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE CHUNKED FLOOR. n=15 per fixture, zero spread on all four (matrices were `000000000000000`
-    /// and `111111111111111`), no transport failure in any of the 60 fixture-runs.
+    /// The chunked floor: n=15 per fixture, zero spread on all four, no transport failure in any of the
+    /// 60 fixture-runs.
     /// </summary>
     public static readonly IReadOnlyList<ChunkedAgreementFloorEntry> ChunkedAgreement = new[]
     {
@@ -437,29 +349,17 @@ public static partial class ProofreadStandingFloor
                 "instrument failures rather than model results."),
     };
 
-    // ── the scalar bars, per surface ─────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE SCALAR FLOOR, arm A (the shipped prompt), n=5, sd 0 on every row quoted here. Read a row
-    /// WITH its surface: the OLD 93-case recall and the agree-* figures are not comparable numbers.
-    ///
-    /// EVERY ROW STATES ITS DIRECTION BEFORE ITS BOUND, and the two are authored independently: the
-    /// direction is a fact about the METRIC ("more recall is better", "fewer spurious edits are better")
-    /// and the bound is how this floor ENCODES it. Do not copy one from the other - the whole value of
-    /// the second column is that it disagrees when a bar is written the wrong way round.
-    ///
-    /// ONE ROW MEASURED SOMETHING OTHER THAN IT TOLERATES and therefore sets
-    /// <see cref="ProofreadMetricFloor.MeasuredValue"/> explicitly; every other row omits it and measures
-    /// exactly what it bars. Keeping the two facts apart is what stops deliberate slack from being read
-    /// as an improvement the moment it is written - see <see cref="ProofreadMetricFloor.MeasuredValue"/>.
-    ///
-    /// NOT EVERY ROW HAS AN EVALUATOR. Nine of the ten do; <c>agree-preserve.agreementBearingOverCorrection</c>
-    /// does not, and its <c>Meaning</c> says so and names what a future run must build. See
-    /// <see cref="MetricEvaluators"/> for the assignment, which is enforced rather than described.
+    /// The scalar bars, measured on the shipped prompt: the gold bars over n=5 passes, the chunked tripwires
+    /// over 60 fixture-runs, and one recorded figure no harness observes. Read a row WITH its surface: the legacy 93-case recall and the agree-* figures
+    /// are not comparable. Each row states its
+    /// <see cref="MetricDirection"/> independently of its bound, so a bar written the wrong way round
+    /// shows up as a disagreement. Only <c>agree-preserve.agreementBearingOverCorrection</c> sets
+    /// <see cref="ProofreadMetricFloor.MeasuredValue"/>, and only it has no evaluator (its <c>Meaning</c>
+    /// says so); <see cref="MetricEvaluators"/> holds the assignment.
     /// </summary>
     public static readonly IReadOnlyList<ProofreadMetricFloor> Metrics = new[]
     {
-        // ---- production long+short: the agreement class ----
         new ProofreadMetricFloor(
             "agree-name.recall", GoldPromptSurface.ProductionLongPlusShort, "agree-name-",
             "recall", MetricDirection.HigherIsBetter, FloorBound.AtLeast, 1.00, "share of expected corrections",
@@ -508,9 +408,9 @@ public static partial class ProofreadStandingFloor
             "8 case-runs, not 40. Until both exist, quoting this row as a gate is quoting a number nobody " +
             "measures.")
         {
-            // THE ONLY EXPLICIT MeasuredValue ON THE FLOOR. Every other bar omits it and therefore
-            // measures exactly what it tolerates; a deterministic test asserts that this stays true, so a
-            // future author widening a second bar has to do it deliberately rather than by accident.
+            // The floor's only explicit MeasuredValue; every other bar measures what it tolerates.
+            // ExactlyOneBar_DeclaresABand_AndEveryOtherMeasuresWhatItTolerates pins that by name, so
+            // widening a second bar has to be deliberate.
             MeasuredValue = 0
         },
         new ProofreadMetricFloor(
@@ -525,7 +425,6 @@ public static partial class ProofreadStandingFloor
             "The exact edits behind the 70% precision ceiling, all gershayim swaps, byte-identical in all " +
             "5 runs. Tied arithmetically to agree-name.precision by the test suite, so the two cannot drift."),
 
-        // ---- short pipeline only: the legacy 93-case surface ----
         new ProofreadMetricFloor(
             "legacy93.recall", GoldPromptSurface.ShortPipelineOnly, "(the 93 register-less gold cases)",
             "recall", MetricDirection.HigherIsBetter, FloorBound.AtLeast, 0.65, "share of expected corrections",
@@ -533,7 +432,6 @@ public static partial class ProofreadStandingFloor
             "A punctuation fix that lowers this has traded a precision tax for a recall loss and REVERTS, " +
             "however good its precision number looks. This is the bar that already rejected arm B."),
 
-        // ---- chunked per-chunk: instrument tripwires, not quality ----
         new ProofreadMetricFloor(
             "chunked.whitespaceOnlySuggestions", GoldPromptSurface.ChunkedPerChunk, "(all four fixtures)",
             "whitespace-only suggestions per run", MetricDirection.LowerIsBetter, FloorBound.Exactly, 0,
@@ -551,32 +449,15 @@ public static partial class ProofreadStandingFloor
             "agreement result."),
     };
 
-    // ── the punctuation tax, split by phenomenon ─────────────────────────────────────────────────
-
     /// <summary>
-    /// THE PHENOMENON SPLIT (arm A, n=5, byte-identical in every run). c2 established that (A) the
-    /// gershayim swap and (B) comma insertion are separate claims with separate verdicts, and that (B)
-    /// is EXPLICITLY LICENSED by all three Hebrew proofread surfaces (פיסוק is named in scope at
-    /// PromptFactory.cs:13, :68 and :486). So this table is a BASELINE regression, not a fix
-    /// regression: it pins that the tax does not GROW and that its composition does not change
-    /// underneath a later verdict. Nothing here says the comma insertions are wrong, and suppressing
-    /// them would trade the precision tax for exactly the recall loss legacy93.recall reverts.
-    ///
-    /// NO AUTOMATED EVALUATOR FOR THE PER-PHENOMENON ROWS (c3/be-c03). These are RECORDED FIGURES. The
-    /// gershayim-swap / comma-insertion split needs an edit CLASSIFIER, and the only one that exists
-    /// (<c>ChunkedAgreementLiveTests.Classify</c>) keys off a chunked fixture's ErrorSpan/ExpectedFix,
-    /// which no gold row carries - so a live gold run cannot attribute a spurious edit to a phenomenon
-    /// and cannot say whether a row moved. What IS observable, and what the gold harness therefore
-    /// reports against, is each SUBSET's total: <see cref="PhenomenonEditsPerRun"/> summed over a
-    /// subset's rows is that subset's spurious-edits-per-run, and <see cref="OffendingGoldCaseIds"/>
-    /// is the set of rows that should produce them - both comparable to a run without a classifier.
-    /// TO EVALUATE A ROW a future change must lift a phenomenon classifier out of the chunked live test
-    /// into something that runs on (original, suggested) pairs alone, which is the only input a gold
-    /// row can supply; the four categories here are already written to be surface-independent.
-    ///
-    /// The deterministic ties this table DOES carry are not weakened by any of that: the rows it names
-    /// must exist in the gold, the gershayim offenders must be exactly the gershayim-bearing rows, and
-    /// two metric bars must reproduce from it arithmetically (ProofreadStandingFloorTests section 4).
+    /// The punctuation tax split by phenomenon (shipped prompt, n=5, byte-identical in every run). The
+    /// gershayim swap (A) and comma insertion (B) are separate claims; (B) is a LICENSED act, since פיסוק
+    /// is in scope in HebrewSystemBase, GetPrompt's Hebrew Proofread instruction and ProofreadHe. This
+    /// pins that the tax neither grows nor changes composition; suppressing (B) would trade the precision
+    /// tax for the recall loss legacy93.recall reverts. The rows have NO AUTOMATED EVALUATOR: the gold
+    /// harness classifies no edit, and <c>ChunkedAgreementLiveTests.Classify</c> needs a chunked fixture's
+    /// ErrorSpan/ExpectedFix, which no gold row carries. A live gold run reports each subset's totals,
+    /// <see cref="PhenomenonEditsPerRun"/> and <see cref="OffendingGoldCaseIds"/>, instead.
     /// </summary>
     public static readonly IReadOnlyList<PunctuationPhenomenonFloor> PunctuationPhenomena = new[]
     {
@@ -617,14 +498,11 @@ public static partial class ProofreadStandingFloor
             Meaning: "The other half of the register subset's split. Licensed, same as (B) above."),
     };
 
-    // ── characterization (recorded, deliberately not gated) ──────────────────────────────────────
-
     /// <summary>
-    /// Real-word-to-non-word rewrites g1 saw recur across repetitions on the chunked fixtures. They
-    /// belong to no phenomenon this plan scoped and no todo owns them; they are recorded so a future
-    /// change SURFACES movement instead of discovering them again. The deterministic gate proves only
-    /// that the corpus still contains the source words and does not contain the corrupted ones, so an
-    /// observation stays attributable to the model.
+    /// Real-word-to-non-word rewrites the model repeated across repetitions on the chunked fixtures.
+    /// Characterization only, not gated, recorded so a later change surfaces movement. The deterministic
+    /// test proves only that the corpus contains the source words and not the corrupted ones, so an
+    /// observed corruption stays attributable to the model.
     /// </summary>
     public static readonly IReadOnlyList<KnownCorruption> KnownCorruptions = new[]
     {
@@ -632,21 +510,12 @@ public static partial class ProofreadStandingFloor
         new KnownCorruption("המסדרון", "המסדור", "chunked fixtures, recurring across reps (filler paragraphs 1/10/22)"),
     };
 
-    // ── who evaluates what ───────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// WHICH HARNESS CAN OBSERVE A BAR - the file header's "who evaluates what", as data.
-    ///
-    /// The three lists must PARTITION <see cref="Metrics"/> exactly: disjoint, and covering every id.
-    /// That is what turns "this bar has no evaluator" from a comment someone has to remember to write
-    /// into a deterministic failure - a bar added to the table without being assigned an owner is
-    /// caught by the standing suite, in a gate that actually runs, rather than joining the unevaluated
-    /// set silently while the file header still says everything is measured against.
-    ///
-    /// It is authored, not derived, ON PURPOSE. Deriving it (say, from a bar's Surface) would make the
-    /// partition agree with itself by construction and it would stop being evidence of anything: the
-    /// claim is about which HARNESS supplies an observation, and only a person reading that harness
-    /// knows. Moving an id between lists is therefore a deliberate act, which is the intent.
+    /// Which harness observes each bar. The three lists must PARTITION <see cref="Metrics"/>, disjoint and
+    /// covering every id, so a bar added without an owner fails the standing deterministic suite instead
+    /// of silently joining the unevaluated set. Authored, not derived: deriving it (from a bar's Surface,
+    /// say) would make the partition agree with itself, and only a person reading a harness knows whether
+    /// it supplies an observation. Moving an id between lists is a deliberate act.
     /// </summary>
     public static class MetricEvaluators
     {
@@ -679,10 +548,9 @@ public static partial class ProofreadStandingFloor
         };
 
         /// <summary>
-        /// Bars NOTHING can observe today. They stay in <see cref="Metrics"/> - deleting a bar to make
-        /// an inventory tidy destroys the measurement it records - but they are RECORDED FIGURES and
-        /// every one says so in its own <c>Meaning</c>, which a deterministic test enforces so the list
-        /// and the prose cannot disagree.
+        /// Bars nothing can observe. They stay in <see cref="Metrics"/>, since deleting a bar destroys the
+        /// measurement it records, but they are RECORDED FIGURES and each says so in its <c>Meaning</c>
+        /// (<see cref="UnevaluatedMarker"/>), which a deterministic test enforces.
         /// </summary>
         public static readonly IReadOnlyList<string> UnevaluatedMetricIds = new[]
         {
@@ -697,8 +565,6 @@ public static partial class ProofreadStandingFloor
             !UnevaluatedMetricIds.Contains(id, StringComparer.Ordinal);
     }
 
-    // ── evaluation ───────────────────────────────────────────────────────────────────────────────
-
     /// <summary>The floor entry for a fixture id. Throws on an unknown id rather than returning null.</summary>
     public static ChunkedAgreementFloorEntry ForFixture(string fixtureId) =>
         ChunkedAgreement.SingleOrDefault(e => string.Equals(e.FixtureId, fixtureId, StringComparison.Ordinal))
@@ -708,7 +574,7 @@ public static partial class ProofreadStandingFloor
             "have one, which ProofreadStandingFloorTests enforces in both directions.");
 
     /// <summary>
-    /// THE DECISION, as a pure function. See the file header for why both "an expected pass stopped
+    /// The fixture decision, as a pure function. The file header says why both "an expected pass stopped
     /// passing" and "a known defect started passing" are failures.
     /// </summary>
     /// <param name="entry">The floor entry.</param>
@@ -770,30 +636,12 @@ public static partial class ProofreadStandingFloor
     }
 
     /// <summary>
-    /// The same decision for a scalar bar. <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> is not a
-    /// failure but IS reported, so a genuine improvement is recorded rather than silently absorbed as
-    /// slack the next regression can hide inside.
-    ///
-    /// IT READS TWO NUMBERS, NOT ONE (be-c04). A bar states what it TOLERATES
-    /// (<see cref="ProofreadMetricFloor.Value"/>) and what it MEASURED
-    /// (<see cref="ProofreadMetricFloor.MeasuredValue"/>); for almost every bar those coincide and this
-    /// behaves exactly as it always did. Where they differ they bracket a DECLARED BAND, and the three
-    /// verdicts split on the band's two ends rather than on one number:
-    ///
-    ///   <see cref="MetricVerdict.Regressed"/>  past the TOLERATED bar. Unchanged semantics, and the only
-    ///                                          arm a gate fails on.
-    ///   <see cref="MetricVerdict.Held"/>        anywhere inside the band, INCLUSIVE of both ends. This is
-    ///                                          the arm the single-number form could not express: the
-    ///                                          measured value sat strictly better than the bar and was
-    ///                                          therefore reported as an improvement on the day it was
-    ///                                          measured.
-    ///   <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> strictly better than what was MEASURED. Only
-    ///                                          here is there something new to record.
-    ///
-    /// Per bound the band is [MeasuredValue, Value] for <see cref="FloorBound.AtMost"/>,
-    /// [Value, MeasuredValue] for <see cref="FloorBound.AtLeast"/>, and the single point Value for
-    /// <see cref="FloorBound.Exactly"/> - a tripwire tolerates precisely what it measured, so a band on
-    /// one is an incoherent row and is refused rather than silently resolved to one end.
+    /// The decision for a scalar bar, on two numbers: <see cref="ProofreadMetricFloor.Value"/> (TOLERATED)
+    /// and <see cref="ProofreadMetricFloor.MeasuredValue"/> (MEASURED). Past Value is Regressed, the only
+    /// failure; anywhere in the band between them, both ends included, is Held; strictly better than
+    /// MeasuredValue is ImprovedUpdateTheFloor, reported so a real gain is recorded instead of absorbed as
+    /// slack. The band is [MeasuredValue, Value] for AtMost, [Value, MeasuredValue] for AtLeast and the
+    /// point Value for Exactly; a band on an Exactly tripwire is incoherent and throws.
     /// </summary>
     public static MetricVerdict EvaluateMetric(ProofreadMetricFloor floor, double observed)
     {

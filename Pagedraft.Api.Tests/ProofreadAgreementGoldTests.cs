@@ -8,10 +8,7 @@ using Pagedraft.Api.Services.Ai;
 using Pagedraft.Api.Services.Ai.Contracts;
 using Xunit;
 
-// Bound through using ALIASES, not a namespace import: this file must NOT pull
-// Pagedraft.Api.Tests.LanguageEngine into scope, because that is the namespace the standing
-// deterministic filter excludes and the whole point of this file's location is to be outside it.
-// Same rule (and same reason) as ProofreadEnglishGoldTests.
+// Bound through using ALIASES, not a namespace import. Same convention as ProofreadEnglishGoldTests.
 using ProofreadQualityTests = Pagedraft.Api.Tests.LanguageEngine.ProofreadQualityTests;
 using HebrewRegressionCase = Pagedraft.Api.Tests.LanguageEngine.HebrewRegressionCase;
 using ProofreadCorrection = Pagedraft.Api.Tests.LanguageEngine.ProofreadCorrection;
@@ -23,49 +20,19 @@ using ModelScore = Pagedraft.Api.Tests.LanguageEngine.ProofreadQualityTests.Mode
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// DETERMINISTIC, NO-MODEL guard for the character-AGREEMENT gold class (`agree-*` in
-/// proofread-gold.json) and for the per-case character-register injection it introduced.
-/// The consumer of this data is a live-GPU benchmark that is skip-by-default, so nothing else in a
-/// standing gate would notice a malformed agreement entry, a register that stops rendering, or —
-/// the expensive one — the register path silently changing the prompt surface of the PRE-EXISTING
-/// gold cases, which would invalidate every historical number in that file. (No count here on purpose:
-/// the exact split is asserted, once, by PromptSurfaceSplit_OfTheHebrewGold_*.)
+/// No-model guard for the character-agreement gold class (<c>agree-*</c> in proofread-gold.json) and its
+/// per-case character-register injection. The data's live consumer is a skip-by-default live-GPU
+/// benchmark, so this is the standing gate for a malformed agreement entry, a register that stops
+/// rendering, and the register path moving the prompt surface of the register-less cases, which would
+/// invalidate every number recorded for them. Composed prompts are asserted by driving the real AiRouter
+/// through a capturing provider, the same seam AiRouterTests uses, so what is checked is the string a
+/// provider would receive.
 ///
-/// WHAT IT PINS
-///  1. The class exists and is a population, not an anecdote: the three id-prefix buckets are present
-///     with the axes the plan requires (name-evident recall / register-only recall / preservation).
-///  2. Register entries compose the PRODUCTION prompt: the [CHARACTER_REGISTER] block is byte-identical
-///     to what PromptFactory emits, it is followed by the ProofreadHe body that explains what the block
-///     is FOR, and the router's short pipeline instruction is appended after both.
-///  3. Register-less entries are byte-for-byte unchanged (short pipeline instruction ALONE), and no
-///     pre-existing case has acquired a register.
-///  4. The near-miss forbidden entries can never fire on the CORRECT fix. Agreement fixes are
-///     single-letter, and both ForbiddenMatch and CorrectionsMatch use substring-tolerant span
-///     matching, so a badly chosen forbidden `suggested` (e.g. the bare masculine form, which is a
-///     substring of the feminine one) would silently convert every correct fix into an overreach and
-///     zero out that entry's recall. This asserts through the SHIPPED matcher, not a reimplementation.
-///  5. The SPAN + CONTENT invariants ForbiddenMatch's substring tolerance rests on (section 4b), over
-///     EVERY forbidden entry of the file rather than the agree-* buckets alone, because the matcher is
-///     shared: a forbidden span must occur in its own input, be a whole word at every occurrence, and
-///     (when its `suggested` is empty) not contain a word the input uses elsewhere; a near-miss
-///     `suggested` must additionally not be a no-op, not be the correct fix, and be in the case's script.
-///  6. The PROMPT-SURFACE partition the two live reports are scoped by (section 5): that it splits the
-///     file the way it does today, that it agrees case-for-case with the real BuildGoldRequest (proved
-///     against a synthetic probe that holds the id axis and the register axis apart), and that its
-///     degenerate paths (empty run, single-surface run, English gold) aggregate finitely.
+/// The ~700-line ceiling is WAIVED: every test guards one artifact through one set of shared span
+/// helpers, and a split would duplicate or export them. If a second gold file needs these guards, move
+/// the helpers, not the tests.
 ///
-/// The composed-prompt assertions drive the REAL AiRouter with a capturing provider — the same seam
-/// AiRouterTests uses — so what is asserted is the string a provider would actually receive.
-///
-/// FILE SIZE: this class is past the workspace's ~700-line soft ceiling, WAIVED ON PURPOSE rather than
-/// split. Everything here guards ONE artifact (proofread-gold.json) through ONE set of shared span
-/// helpers, and four of these tests were rewired in a single pass; splitting the class would duplicate
-/// those helpers or export them, which is a larger correctness risk than the length. Revisit if a
-/// second gold file needs the same guards, at which point the helpers, not the tests, are what move.
-///
-/// See TestData/README.md ("How to add a character-agreement case") for the schema, the
-/// attribute-driven authoring rule, the near-miss forbiddenCorrections trap, and the prompt-surface
-/// split before adding a new agree-* entry.
+/// Read TestData/README.md ("How to add a character-agreement case") before adding an agree-* entry.
 /// </summary>
 public class ProofreadAgreementGoldTests
 {
@@ -82,8 +49,6 @@ public class ProofreadAgreementGoldTests
     private static HebrewRegressionCase Case(string id) =>
         LoadGold().Single(c => string.Equals(c.Id, id, StringComparison.Ordinal));
 
-    // ── 1. the class is loadable and is a population ──────────────────────────────────────────────
-
     [Fact]
     public void AgreementClass_LoadsFromTheGold_WithAllThreeBuckets()
     {
@@ -98,7 +63,7 @@ public class ProofreadAgreementGoldTests
         Assert.NotEmpty(Bucket(RegisterPrefix));
         Assert.NotEmpty(Bucket(PreservePrefix));
 
-        // A population, not a handful of anecdotes: the plan's target is roughly 15-25 entries.
+        // A population, not a handful of anecdotes: 15-25 entries.
         var agreement = Bucket(AgreementPrefix);
         Assert.InRange(agreement.Length, 15, 25);
         Assert.All(agreement, c => Assert.StartsWith("he", c.Language, StringComparison.OrdinalIgnoreCase));
@@ -140,37 +105,21 @@ public class ProofreadAgreementGoldTests
             // as recall by the span-only matcher.
             AssertEveryExpectedFixCarriesANearMissGuard(c);
 
-            // ...and every forbidden span it declares is really a WORD of its own input. Preservation
-            // entries asserted a weaker version of this from the start; recall entries asserted nothing,
-            // so a forbidden naming a span that is absent (inert) or an infix of another word (aligned on
-            // a fragment) would have gone unnoticed on exactly the entries whose recall it guards.
+            // ...and every forbidden span it declares is a WORD of its own input: an absent span is inert,
+            // and an infix of another word aligns on a fragment.
             var strayForbiddens = NonWordAlignedForbiddens(c);
             Assert.True(strayForbiddens.Count == 0, string.Join("\n  ", strayForbiddens));
         });
     }
 
     /// <summary>
-    /// THE NEAR-MISS COVERAGE RULE, enforced per EXPECTED CORRECTION rather than per case.
-    ///
-    /// TestData/README.md ("The near-miss trap") states the rule per expected fix: every recall entry
-    /// must pair ITS EXPECTED FIX with a non-empty <c>forbiddenCorrections</c> entry naming the plausible
-    /// wrong form AT THE SAME SPAN. The reason is in the scorer: <c>CorrectionsMatch</c> credits a recall
-    /// hit on span alignment ALONE (right erroneous span, ANY replacement), and Hebrew agreement repairs
-    /// are single-letter, so an unguarded expected span silently scores a wrong-gender "fix" as a HIT.
-    /// A per-CASE check ("this entry lists SOME wrong form") does not cover a multi-span entry: it passed
-    /// for agree-register-03, which declares three expected fixes and used to guard only one of them,
-    /// leaving 2 of the 10 expected corrections in the register-only recall bucket unguarded.
-    ///
-    /// SELF-SUFFICIENT ON PURPOSE. Both the non-emptiness floor and the per-element requirement live
-    /// HERE, not in the caller. Expressed in the caller as an <c>Assert.All</c> over the expected
-    /// corrections, the rule would evaporate the moment a caller's input stopped producing elements
-    /// (an empty or absent <c>expectedCorrections</c> array asserts nothing at all).
-    ///
-    /// "Same span" is measured positionally in the input via <see cref="SpansOverlapInInput"/>, the SAME
-    /// notion <see cref="ForbiddenNearMissEntries_DoTripOnAWrongFormEditAtTheRightSpan"/> pairs on, so
-    /// the guard this demands to EXIST is exactly the guard that test then proves FIRES. Deriving it from
-    /// ForbiddenMatch's own containment test instead would accept a forbidden the matcher aligns by
-    /// accident, which is the tautology that test was rewritten to escape.
+    /// Every EXPECTED CORRECTION, not just every case, needs a non-empty <c>forbiddenCorrections</c> entry
+    /// naming a plausible wrong form at the SAME span (TestData/README.md, "The near-miss trap"):
+    /// <c>CorrectionsMatch</c> credits a hit on span alignment alone and agreement repairs are
+    /// single-letter, so an unguarded span scores a wrong-gender "fix" as a HIT. The non-empty floor lives
+    /// here, not in the caller, so an empty <c>expectedCorrections</c> cannot make the rule vacuous. "Same
+    /// span" is <see cref="SpansOverlapInInput"/>, the pairing the trip test uses, so the guard demanded
+    /// here is the guard that test proves fires.
     /// </summary>
     private static void AssertEveryExpectedFixCarriesANearMissGuard(HebrewRegressionCase c)
     {
@@ -179,10 +128,9 @@ public class ProofreadAgreementGoldTests
             $"{c.Id}: a recall entry with no expectedCorrections cannot be guarded, and would make the " +
             "per-expected-correction near-miss rule below vacuous for this case.");
 
-        // Only the near-miss shape counts as a guard. A forbidden with an EMPTY suggested means "must
-        // not touch this span at all"; on a span that also carries a correct expected fix it would
-        // swallow the correct fix itself (README: "Do NOT leave Suggested empty on a forbidden that
-        // targets the RECALL span"), so it can never be the guard for an expected fix's own span.
+        // Only the near-miss shape counts: an EMPTY suggested ("do not touch this span") on an expected
+        // fix's span would swallow the correct fix itself (README: "Do NOT leave `Suggested` empty on a
+        // forbidden that targets the RECALL span").
         var nearMiss = (c.ForbiddenCorrections ?? Array.Empty<ProofreadCorrection>())
             .Where(f => !string.IsNullOrWhiteSpace(f.Suggested))
             .ToArray();
@@ -210,15 +158,14 @@ public class ProofreadAgreementGoldTests
             Assert.Equal(true, c.ShouldHaveNoChanges);
             Assert.Null(c.ExpectedCorrections);
             Assert.True((c.ForbiddenCorrections?.Length ?? 0) > 0, $"{c.Id}: preservation entry names no overreach");
-            // Upgraded from a plain Assert.Contains: containment also passes for a span that is an
-            // arbitrary INFIX of some other word, which is not what "the forbidden span is in the input"
-            // is ever meant to claim. Same word-level check the recall entries now carry.
+            // Word level, not plain containment, which also passes for an INFIX of another word. Same
+            // check as the recall entries.
             var strayForbiddens = NonWordAlignedForbiddens(c);
             Assert.True(strayForbiddens.Count == 0, string.Join("\n  ", strayForbiddens));
         });
 
-        // The three preservation shapes the plan requires, keyed on the notes-free structural facts:
-        // (a) correct agreement adjacent to a register name — an entry whose forbidden edit would
+        // The three preservation shapes, keyed on structural facts rather than notes:
+        // (a) correct agreement adjacent to a register name: an entry whose forbidden edit would
         //     de-gender an already-correct verb (empty suggested = must not touch that span at all);
         Assert.Contains(preserve, c => c.ForbiddenCorrections!.Any(f => string.IsNullOrEmpty(f.Suggested)));
         // (b) the analytic-object -> synthetic-suffixed register shift, generalized over 3 verbs:
@@ -242,7 +189,7 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// The axes the plan requires the class to span, asserted on structure rather than on prose notes.
+    /// The axes the class must span, asserted on structure rather than on prose notes.
     /// Symmetry matters more than volume here: a class with only "female subject, masculine verb"
     /// entries cannot distinguish a model that reads the register from a model that always feminizes.
     /// </summary>
@@ -251,15 +198,13 @@ public class ProofreadAgreementGoldTests
     {
         var recall = Bucket(NamePrefix).Concat(Bucket(RegisterPrefix)).ToArray();
 
-        // Attribute source: both subsets are populated, and g1 can slice them by prefix alone.
+        // Attribute source: both subsets are populated, and a report slices them by prefix alone.
         Assert.True(Bucket(NamePrefix).Length >= 5);
         Assert.True(Bucket(RegisterPrefix).Length >= 5);
 
-        // The symmetric error: a female subject taking a masculine form AND a male subject taking a
-        // feminine one. Derived from the MORPHOLOGY of the expected fix, not from the notes: Hebrew
-        // marks the feminine by a final ה/ת, so masculine -> feminine and feminine -> masculine repairs
-        // are distinguishable structurally (pairs where both sides are feminine-marked, e.g. ענה->ענתה,
-        // are simply not counted by either side).
+        // Both error directions, derived from the MORPHOLOGY of the expected fix, not the notes: Hebrew
+        // marks the feminine by a final ה/ת. Pairs feminine-marked on both sides (ענה->ענתה) count for
+        // neither direction.
         var toFeminine = recall.Where(c => c.ExpectedCorrections!.Any(e => !FeminineMarked(e.Original) && FeminineMarked(e.Suggested))).ToArray();
         var toMasculine = recall.Where(c => c.ExpectedCorrections!.Any(e => FeminineMarked(e.Original) && !FeminineMarked(e.Suggested))).ToArray();
         Assert.True(toFeminine.Length >= 3, $"female-subject (masculine form -> feminine) entries: {toFeminine.Length}");
@@ -289,8 +234,6 @@ public class ProofreadAgreementGoldTests
         var last = span.Trim().Split(' ').LastOrDefault() ?? string.Empty;
         return last.EndsWith("ה", StringComparison.Ordinal) || last.EndsWith("ת", StringComparison.Ordinal);
     }
-
-    // ── 2/3. the composed prompt ──────────────────────────────────────────────────────────────────
 
     private sealed class CapturingProvider : IAiAnalysisProvider
     {
@@ -322,11 +265,9 @@ public class ProofreadAgreementGoldTests
         var c = Case("agree-name-01");
         var resolved = await ComposeAsync(c);
 
-        // The EXACT byte format PromptFactory.AppendSection + FormatCharacters emit: the marker lines
-        // use "\n", while the line break BETWEEN character rows comes from StringBuilder.AppendLine,
-        // i.e. Environment.NewLine. Pinned literally (not rebuilt from the same helpers) so a change to
-        // the production format shows up here as a decision to make, rather than silently moving the
-        // surface every agreement number was measured on.
+        // PromptFactory.AppendSection's marker lines use "\n"; the break between character rows is
+        // FormatCharacters' StringBuilder.AppendLine, i.e. Environment.NewLine. Pinned literally, not
+        // rebuilt from the same helpers, so a format change is a decision, not a silent surface move.
         var expectedBlock =
             "[CHARACTER_REGISTER]\n" +
             "- סבסטיאן [male]" + Environment.NewLine +
@@ -335,14 +276,13 @@ public class ProofreadAgreementGoldTests
         Assert.Contains(expectedBlock, resolved.Instruction);
         Assert.StartsWith(expectedBlock, resolved.Instruction);
 
-        // The block must be followed by the body that TELLS the model what the block is for (ProofreadHe).
-        // Without it the register is uninterpretable and a register-only miss would say nothing about
-        // the model — the legacy short instruction never mentions CHARACTER_REGISTER at all.
+        // The ProofreadHe body must follow and TELL the model what the block is for: the short
+        // instruction never mentions CHARACTER_REGISTER.
         const string registerUsageSentence = "אם מופיע [CHARACTER_REGISTER] — השתמש בו לאימות התאמת מין";
         Assert.Contains(registerUsageSentence, resolved.Instruction);
 
-        // ...and the router appends the SHORT pipeline instruction after both, which is the same
-        // long+short concatenation every production Proofread call produces.
+        // ...and the router appends the SHORT pipeline instruction after both: the long+short
+        // concatenation of a production Proofread call.
         var shortPipeline = new PromptFactory().GetPrompt(AiTaskType.Proofread, c.Language).Instruction;
         Assert.Contains(shortPipeline, resolved.Instruction);
 
@@ -368,10 +308,9 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// THE REGRESSION THIS FILE EXISTS FOR. Every gold case authored before the agreement class keeps
-    /// the historical prompt EXACTLY: caller Instruction null, so the router sends the short pipeline
-    /// instruction alone, with no register block and no ProofreadHe body. If this ever fails, every
-    /// precision/recall/fp number previously recorded for this gold file has been silently invalidated.
+    /// A gold case with no register keeps the legacy prompt EXACTLY: caller Instruction null, so the
+    /// router sends the short pipeline instruction alone, with no register block and no ProofreadHe
+    /// body. A failure here invalidates every precision/recall/fp number recorded for this gold file.
     /// </summary>
     [Fact]
     public async Task NonRegisterCase_ComposedPrompt_IsByteForByteTheLegacyShortInstruction()
@@ -402,16 +341,12 @@ public class ProofreadAgreementGoldTests
             string.Join(", ", moved));
     }
 
-    // ── 4. the near-miss forbidden entries cannot fire on the correct fix ─────────────────────────
-
     /// <summary>
-    /// Runs the SHIPPED ForbiddenMatch over each recall entry's (expected fix x forbidden edit) pairs.
-    /// Both spans and both replacements are matched substring-tolerantly, and Hebrew agreement forms are
-    /// built by suffixation (the masculine past IS a prefix of the feminine past), so it is easy to
-    /// author a forbidden `suggested` that swallows the correct answer. If that happened, the scorer
-    /// would pull the CORRECT correction out of the pool as an overreach BEFORE recall matching — the
-    /// entry would score 0 recall + 1 overreach no matter how well the model performed, and nothing
-    /// else would ever say so.
+    /// Runs the benchmark scorer's ForbiddenMatch over each recall entry's (expected fix x forbidden edit) pairs.
+    /// Spans and replacements match substring-tolerantly, and Hebrew builds the feminine by suffixation
+    /// (the masculine past IS a prefix of the feminine past), so a forbidden <c>suggested</c> can easily
+    /// swallow the correct answer: the scorer would then pull the CORRECT correction out as overreach
+    /// before recall matching, and the entry would score 0 recall however well the model did.
     /// </summary>
     [Fact]
     public void ForbiddenNearMissEntries_NeverMatchTheCorrectFix()
@@ -443,44 +378,13 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// NON-VACUITY for the test above. Proving the forbidden entries never fire is worthless if they can
-    /// never fire at all: ForbiddenMatch returns false whenever the two ORIGIN spans do not align, so an
-    /// entry whose forbidden span misses the erroneous span makes the sibling test pass for free.
-    ///
-    /// WHAT THIS ASSERTS. For every (expected fix, near-miss forbidden) pair that covers the SAME SPAN OF
-    /// THE INPUT, it builds the correction a near-missing model actually emits (original = the EXPECTED
-    /// fix's erroneous span, suggested = the forbidden, still wrong, form) and asserts the shipped
-    /// ForbiddenMatch DOES trip on it, so that output lands in the overreach column instead of being
-    /// credited as recall by the span-only CorrectionsMatch.
-    ///
-    /// WHY "SAME SPAN" IS MEASURED POSITIONALLY, IN THE INPUT. Pairing on the two originals being EQUAL
-    /// (or one containing the other) would restate ForbiddenMatch's own origin test and hand back the
-    /// tautology this test used to be: it would only ever select pairs the matcher already aligns. The
-    /// pairing here is independent of the matcher: the two spans are located in the (normalized) input
-    /// and paired when their character ranges OVERLAP, so a forbidden authored one word off, on a span
-    /// that overlaps the erroneous one without containing it or being contained by it, is selected as a
-    /// pair and then fails the assertion instead of silently disappearing from it.
-    ///
-    /// WHICH ENDPOINT IT ACTUALLY EXERCISES, said plainly because the version of this test that shipped
-    /// before was a tautology. The simulated output's replacement IS the forbidden's own `suggested`
-    /// (that is what "the model wrote the wrong form the gold names" MEANS), so ForbiddenMatch's
-    /// replacement test is satisfied by construction and only its ORIGIN test can fail here. That is the
-    /// half worth pinning: it is the half a mis-authored span breaks. It is also why this test cannot
-    /// catch a forbidden `suggested` that is a placeholder rather than a plausible wrong form, which is
-    /// <see cref="NearMissForbiddenSuggestions_MeetTheNecessaryConditionsForAPlausibleWrongForm"/>'s job.
-    /// Note that with word-alignment separately enforced by
-    /// <see cref="ForbiddenSpans_OccurAsAWordOfTheirOwnInput_AllowingOnlyAProcliticPrefix"/>, two
-    /// overlapping SINGLE-word spans must end at the same word boundary and so must contain one another;
-    /// the origin test therefore fails here only for a partially-overlapping MULTI-word span, which the
-    /// class does contain.
-    ///
-    /// WHAT IT DOES NOT ASSERT. Coverage. An expected correction with NO same-span forbidden at all
-    /// contributes no pair and is simply not exercised here; the floor below only pins that every recall
-    /// CASE contributes at least one exercised pair. Coverage is
-    /// <see cref="AssertEveryExpectedFixCarriesANearMissGuard"/>'s job, and it pairs on the SAME
-    /// <see cref="SpansOverlapInInput"/> notion of "same span", so what it demands to exist is exactly
-    /// what this test then proves fires. Between the two, every expected fix in the class is an exercised
-    /// pair here, however many of them a single entry declares.
+    /// Non-vacuity for the test above, which a misplaced forbidden passes for free (ForbiddenMatch is false
+    /// when the origin spans do not align). For each (expected fix, near-miss forbidden) pair overlapping
+    /// in the input, paired by <see cref="SpansOverlapInInput"/> rather than ForbiddenMatch's own origin
+    /// test, the expected span rewritten to the forbidden form must trip ForbiddenMatch. Only the origin
+    /// test can fail here; placeholders and per-fix coverage are the jobs of
+    /// <see cref="NearMissForbiddenSuggestions_MeetTheNecessaryConditionsForAPlausibleWrongForm"/> and
+    /// <see cref="AssertEveryExpectedFixCarriesANearMissGuard"/>.
     /// </summary>
     [Fact]
     public void ForbiddenNearMissEntries_DoTripOnAWrongFormEditAtTheRightSpan()
@@ -543,9 +447,9 @@ public class ProofreadAgreementGoldTests
 
     /// <summary>
     /// True when two spans occupy OVERLAPPING character ranges of the same input. Both the spans and the
-    /// input go through the shipped NormalizeForMatch first, so vocalization and whitespace differences
-    /// do not move the ranges. Deliberately positional: it is the one notion of "same span" that does not
-    /// borrow ForbiddenMatch's own containment test (see the caller's remarks).
+    /// input go through the scorer's NormalizeForMatch first, so vocalization and whitespace differences
+    /// do not move the ranges. Deliberately positional, so "same span" does not borrow ForbiddenMatch's
+    /// own containment test (see <see cref="ForbiddenNearMissEntries_DoTripOnAWrongFormEditAtTheRightSpan"/>).
     /// </summary>
     private static bool SpansOverlapInInput(string input, string a, string b)
     {
@@ -573,14 +477,10 @@ public class ProofreadAgreementGoldTests
         return ranges;
     }
 
-    // ── 4b. the span + content invariants ForbiddenMatch's substring tolerance rests on ───────────
-    //
-    // ProofreadQualityTests.ForbiddenMatch aligns BOTH endpoints substring-tolerantly, and its remarks
-    // block imposes a distinctiveness requirement on forbidden spans in exchange. That requirement was
-    // documentation only: it carried a population count that was wrong when it was written and wronger
-    // after the agreement class landed, and nothing checked it. These three tests make it mechanical,
-    // over EVERY forbidden entry in the file rather than over the agree-* buckets alone, because the
-    // matcher they protect is shared by every case.
+    // ProofreadQualityTests.ForbiddenMatch aligns both endpoints substring-tolerantly, which holds only
+    // under the span rules in TestData/README.md ("The forbidden-span rules"). The three tests below
+    // enforce them over EVERY forbidden entry in proofread-gold.json, not the agree-* buckets alone, because
+    // every case shares the matcher.
 
     /// <summary>
     /// Hebrew PROCLITICS: the conjunction/definite/prepositional letters (ו ה ב כ ל מ ש) that Hebrew
@@ -593,12 +493,10 @@ public class ProofreadAgreementGoldTests
     private const string HebrewProclitics = "והבכלמש";
 
     /// <summary>
-    /// Every case in the file that declares a forbidden edit, and the NON-VACUITY FLOOR the three
-    /// invariant tests below share. Each of them asserts "no offender was found", which an EMPTY
-    /// population satisfies for free, and an empty population is a shape that really happens:
-    /// <c>LoadProofreadGold</c> returns an empty array rather than throwing when the JSON is missing
-    /// from the output directory, which is exactly what a copy-to-output regression looks like. So the
-    /// floor is asserted here once, at the source, rather than trusted at three call sites.
+    /// Every case in proofread-gold.json that declares a forbidden edit, with the NON-VACUITY FLOOR the three
+    /// invariant tests share: each asserts "no offender was found", which an EMPTY population satisfies
+    /// for free, and <c>LoadProofreadGold</c> returns an empty array rather than throwing when the JSON
+    /// is missing from the output directory. Asserted once here, at the source.
     /// </summary>
     private static HebrewRegressionCase[] CasesDeclaringForbiddens()
     {
@@ -611,23 +509,12 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// Clauses (1) and (2) of the invariant, and P2-5: RECALL entries never asserted that their forbidden
-    /// originals exist in the input at all, while preservation entries asserted it with a plain
-    /// <c>Assert.Contains</c>. Both are covered here, at WORD level, because plain containment is not
-    /// the claim anyone means.
-    ///
-    ///  (1) PRESENT. A forbidden span absent from its own input is worse than wrong, it is inert:
-    ///      nothing the model can produce will ever trip it, so the entry silently guards nothing.
-    ///  (2) A WORD, AT EVERY OCCURRENCE, not merely at one. This is the distinctiveness invariant's
-    ///      first direction, and "every" is what makes it that: an occurrence sitting INSIDE a longer
-    ///      word means some other word of the input contains the forbidden span, so a legitimate
-    ///      correction of THAT word aligns ForbiddenMatch's origin test and is pulled out as overreach
-    ///      before recall matching. (Stating it as "some occurrence is a word" instead would be
-    ///      unfalsifiable in the direction that matters: a word containing the span always contains an
-    ///      occurrence OF the span, so a position-disjointness test can never see it.)
-    ///
-    /// A Hebrew proclitic prefix is allowed at the left edge and nothing is allowed at the right edge:
-    /// see <see cref="HebrewProclitics"/>.
+    /// Every forbidden span is (1) PRESENT in its own input, since an absent span can never trip and
+    /// guards nothing, and (2) a WORD at EVERY occurrence: an occurrence inside a longer word lets a
+    /// legitimate correction of that word align ForbiddenMatch's origin test and be pulled out as
+    /// overreach before recall matching. "Some occurrence is a word" would be unfalsifiable, since a word
+    /// containing the span always contains an occurrence of it. A Hebrew proclitic may precede the span
+    /// and nothing may follow it: see <see cref="HebrewProclitics"/>.
     /// </summary>
     [Fact]
     public void ForbiddenSpans_OccurAsAWordOfTheirOwnInput_AllowingOnlyAProcliticPrefix()
@@ -694,22 +581,12 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// Clause (3) of the invariant, the direction the word-alignment test above cannot reach.
-    ///
-    /// The two containment directions are NOT symmetric. A forbidden span sitting inside another word is
-    /// always a defect and is caught above. The reverse (a forbidden span CONTAINING a shorter word that
-    /// also occurs elsewhere) is unavoidable for a MULTI-WORD span in Hebrew: agree-preserve-04's
-    /// <c>מצאתי אותה</c> contains <c>את</c>, which that same input also uses as a standalone object
-    /// marker, and no choice of span removes that. It is normally bounded by the OTHER endpoint instead,
-    /// since the produced replacement must also align with the forbidden `suggested`.
-    ///
-    /// Except when there is no other endpoint. An EMPTY forbidden `suggested` means "do not touch this
-    /// span at all" and trips on ANY produced replacement at an aligning span, so for those entries the
-    /// reverse direction is unbounded and IS required.
-    ///
-    /// Positions come from <see cref="OccurrenceRanges"/> on the normalized input, the same positional
-    /// notion of "same span" the near-miss tests pair on, so a word that merely hugs punctuation
-    /// (רגשית. around רגשית) is correctly the SAME span rather than a collision.
+    /// The direction the word-alignment test cannot reach: a forbidden span CONTAINING a word the input
+    /// also uses elsewhere. A multi-word span cannot always avoid it (agree-preserve-04's
+    /// <c>מצאתי אותה</c> contains <c>את</c>, which that input also uses as the object marker), and a
+    /// non-empty <c>suggested</c> bounds it, since the replacement must align too. An EMPTY suggested trips
+    /// on any replacement at an aligning span, so for those entries it is required. Positions come from
+    /// <see cref="OccurrenceRanges"/>, so a word hugging punctuation is the same span, not a collision.
     /// </summary>
     [Fact]
     public void ForbiddenSpansThatForbidAnyEdit_DoNotContainAWordUsedElsewhereInTheInput()
@@ -755,23 +632,12 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// THE NEAR-MISS `suggested` MUST NAME A WRONG FORM, not just be non-empty. Measured while the
-    /// near-miss tests above were being rewritten: replacing a real wrong form with the Latin
-    /// placeholder "zzz" passes every other guard in this class while measuring nothing (the sibling
-    /// trip test feeds that same placeholder in as the model's output, so its replacement test aligns by
-    /// construction). The whole near-miss design rests on that string naming a form the model might
-    /// PLAUSIBLY emit, and plausibility is not mechanically decidable, so this asserts the cheap
-    /// NECESSARY conditions instead. They are NECESSARY AND NOT
-    /// SUFFICIENT: passing here does not make a forbidden a good near-miss, it only rules out the
-    /// authoring accidents that would make it a vacuous one.
-    ///
-    ///  - differs from its own `original` (otherwise it forbids a NO-OP and can only fire on a model
-    ///    that "corrects" a word to itself; this is the shape agree-register-03's קם span walked into,
-    ///    since the present-tense masculine of קם is קם);
-    ///  - differs from the EXPECTED fix at the same span (otherwise the guard forbids the correct
-    ///    answer; ForbiddenNearMissEntries_NeverMatchTheCorrectFix proves the same thing through the
-    ///    matcher and substring-tolerantly, this states it directly and readably);
-    ///  - is written in the script of the case's language (what actually catches a placeholder).
+    /// A near-miss <c>suggested</c> must name a WRONG FORM, not just be non-empty: a Latin placeholder
+    /// such as "zzz" passes every other guard here, because the trip test feeds that same string in as
+    /// the model's output. Plausibility is not decidable, so this asserts NECESSARY, not sufficient,
+    /// conditions: it differs from its own original (else it forbids a no-op; the present masculine of
+    /// קם is קם), differs from the expected fix at the same span (else it forbids the right answer), and
+    /// is in the script of the case's language (what catches a placeholder).
     /// </summary>
     [Fact]
     public void NearMissForbiddenSuggestions_MeetTheNecessaryConditionsForAPlausibleWrongForm()
@@ -873,14 +739,10 @@ public class ProofreadAgreementGoldTests
         return words;
     }
 
-    // ── 5. the prompt-surface partition the two reports are scoped by ─────────────────────────────
-    //
-    // The gold file holds cases on TWO prompt surfaces, whose numbers are not comparable, so both
-    // consumers (the single-model Fact and the bake-off table) report per surface and rank the Winner
-    // hint on the short-only subset. Those consumers are live-GPU Facts in the filter-EXCLUDED
-    // LanguageEngine namespace, so what they PRINT cannot be exercised here. What CAN be exercised, and
-    // is what the reports' correctness actually rests on, is the partition + per-subset aggregation,
-    // which live in the pure helper GoldPromptSurfaces. These tests cover it.
+    // The gold holds cases on two prompt surfaces whose numbers are not comparable, so the live reports
+    // (the single-model Fact and the bake-off table) split per surface and rank the Winner hint on the
+    // short-only subset. They run only in the filter-excluded LanguageEngine namespace; the partition
+    // and per-surface aggregation they rest on are the pure GoldPromptSurfaces, tested below.
 
     private const string EnglishGoldFile = "proofread-gold-en.json";
 
@@ -898,35 +760,26 @@ public class ProofreadAgreementGoldTests
         Assert.Equal(116, cases.Length);
         Assert.Equal(93, shortOnly.Length);
         Assert.Equal(23, production.Length);
-        // A partition, not two filters: every case lands on exactly one side. NO gold row rides the
-        // THIRD (chunked) surface and none can - SurfaceOf derives only the two single-shot surfaces
-        // from a HebrewRegressionCase, and a chunked case is a multi-chunk chapter rather than a gold
-        // row. The chunked corpus is ChunkedAgreementFixtures; see ProofreadStandingFloorTests.
+        // A partition, not two filters. No gold row can ride the chunked surface: SurfaceOf derives only
+        // the two single-shot surfaces, and the chunked corpus is ChunkedAgreementFixtures.
         Assert.Empty(GoldPromptSurfaces.OnSurface(cases, GoldPromptSurface.ChunkedPerChunk));
         Assert.Equal(cases.Length, shortOnly.Length + production.Length);
 
-        // The production side is exactly the register-carrying population, which today is the agreement
-        // class. Asserted through the register (the thing the surface is DERIVED from), plus the
-        // today-true observation that the two coincide, so that a future register-carrying case with a
-        // different id prefix fails this second line loudly rather than drifting silently.
+        // The production side is the register-carrying population, asserted through the register the
+        // surface is DERIVED from; the last line pins that it coincides with the agreement class, so a
+        // register-carrying case with another id prefix fails loudly.
         Assert.All(production, c => Assert.True((c.CharacterRegister?.Length ?? 0) > 0));
         Assert.All(shortOnly, c => Assert.True((c.CharacterRegister?.Length ?? 0) == 0));
         Assert.Equal(Bucket(AgreementPrefix).Length, production.Length);
     }
 
     /// <summary>
-    /// THE ANTI-DRIFT ASSERTION. The partition exists to scope reported numbers by the prompt each case
-    /// was actually sent on, so it is only correct while it agrees with the REQUEST BUILDER. This calls
-    /// BOTH real functions for every case and asserts they agree case for case; it deliberately does not
-    /// restate either one's condition, because a restatement would keep passing after the builder changed.
-    ///
-    /// IT RUNS OVER THE GOLD FILES *AND* A SYNTHETIC DERIVATION PROBE, and the probe is what gives the
-    /// assertion teeth. In today's data the register-carrying cases happen to be exactly the `agree-*`
-    /// ids, so a partition wrongly written as an id-prefix match would agree with the builder on every
-    /// real case and this test would pass while being wrong. The probe separates the two axes: a
-    /// register-carrying case whose id is NOT `agree-*` (which must land on the production surface) and
-    /// an `agree-*`-named case with no register (which must land on the short-only surface). Any
-    /// id-shaped, positional or fixture-keyed re-implementation of the partition fails on those two.
+    /// The partition scopes reported numbers by the prompt each case was sent on, so it must agree case
+    /// for case with the REQUEST BUILDER. This calls both real functions rather than restating either
+    /// condition, which would keep passing after the builder changed. It also runs a synthetic probe:
+    /// in the gold, the register-carrying cases are exactly the <c>agree-*</c> ids, so a partition keyed on
+    /// the id prefix would agree on every real case. <see cref="DerivationProbeCases"/> holds the id axis
+    /// and the register axis apart.
     /// </summary>
     [Fact]
     public void PromptSurfacePredicate_AgreesWithBuildGoldRequest_ForEveryGoldCase()
@@ -998,12 +851,8 @@ public class ProofreadAgreementGoldTests
 
     /// <summary>
     /// The per-subset aggregation partitions ONE scored pass: each of the THREE surfaces sums only its
-    /// own cases, and the mixed ALL block sums everything. This is what makes a second (GPU-costing)
-    /// scoring pass per subset unnecessary.
-    ///
-    /// Widened by c3 from two buckets to three. The third record is what the two-bucket version would
-    /// have dropped: it would have appeared ONLY in <c>All</c>, so the mixed block would have grown
-    /// while neither per-surface block moved.
+    /// own cases, and the mixed ALL block sums everything, so no second (GPU-costing) scoring pass per
+    /// subset is needed. The chunked record must land in its own bucket, not only in <c>All</c>.
     /// </summary>
     [Fact]
     public void PerSurfaceAggregation_SumsEachSurfaceSeparately_AndAllIsTheWholeSet()
@@ -1058,38 +907,13 @@ public class ProofreadAgreementGoldTests
     }
 
     /// <summary>
-    /// THE SILENT-MIXING HAZARD, made unreachable rather than merely tested. c1 declined to fold its
-    /// chunked corpus into the then-two-bucket split for exactly this reason: a record whose surface
-    /// matches no bucket is still summed into <c>All</c>, so the mixed block grows while every
-    /// per-surface block stays put - a corpus change wearing the costume of a model change. Since c3
-    /// widened the enum, <c>Split</c> THROWS on such a record instead of dropping it.
-    ///
-    /// Probed with an out-of-range enum value, which is the only way to build one: every declared value
-    /// has a bucket, so this fails the day a fourth surface is added to <c>GoldPromptSurface</c> without
-    /// being added to <c>Split</c>.
-    ///
-    /// TWO distinct scenarios can produce the "no bucket claims this record" throw, and this test
-    /// covers BOTH, because a review of the offender-list derivation (<c>GoldPromptSurfaces.Split</c>)
-    /// found it only correct for one of them:
-    ///   1. An OUT-OF-RANGE cast value (<c>(GoldPromptSurface)999</c>, below) - not a member of the
-    ///      enum's declared values at all. The probe just below this comment covers it.
-    ///   2. A value that IS a declared enum member but has no bucket in <c>Split</c> - the scenario the
-    ///      method's own docstring warns about ("fails the day a fourth surface is added ... without
-    ///      being added to Split"). <c>GoldPromptSurface</c> currently has exactly three members, all
-    ///      three bucketed, so the state cannot be reached by adding a real fourth member without
-    ///      widening every switch that pattern-matches the enum across this corpus (<c>SurfaceOf</c>,
-    ///      <c>On</c>, <c>Describe</c>, the loop at the bottom of this test) - out of scope here.
-    ///      Instead the OFFENDER DERIVATION is exercised directly through
-    ///      <c>GoldPromptSurfaces.OrphanLabels</c>, which takes its bucket set as a parameter: the probe
-    ///      passes a set that deliberately omits <c>ChunkedPerChunk</c>, a REAL declared member, which is
-    ///      precisely "declared but unbucketed". The buggy derivation asks "is this surface in
-    ///      <c>AllSurfaces</c>?" (yes - so the offender is wrongly dropped and the throw reports an empty
-    ///      list); the fixed one asks "is it in the bucket set?" (no - so it keeps naming the offender).
-    ///      An earlier version of this test instead swapped a setter on <c>AllSurfaces</c> and restored it
-    ///      in a <c>finally</c>. That was removed as a RACE, not as a style preference: xUnit runs test
-    ///      classes in parallel and two <c>ProofreadStandingFloorTests</c> cases read <c>AllSurfaces</c>;
-    ///      widening the window made both fail. Scenario 1 and the closing loop still drive the real
-    ///      <c>Split</c>, so the derivation is not tested in isolation from its caller.
+    /// A record on no bucketed surface would still be summed into <c>All</c>, so the mixed block grows
+    /// while every per-surface block stays put: a corpus change looking like a model change. <c>Split</c>
+    /// therefore THROWS and names the offender. Two shapes reach it: an out-of-range cast value, driven
+    /// through the real <c>Split</c>, and a declared member with no bucket, which no real member reaches
+    /// today, so it is driven through <c>GoldPromptSurfaces.OrphanLabels</c> with a bucket set omitting
+    /// <c>ChunkedPerChunk</c>. The offenders must come from the bucket set, not <c>AllSurfaces</c>, or a
+    /// declared member is dropped. The closing loop ties every declared surface to a real bucket.
     /// </summary>
     [Fact]
     public void ARecordOnNoKnownSurface_ThrowsFromTheSplit_RatherThanLandingOnlyInTheMixedBlock()
@@ -1097,9 +921,8 @@ public class ProofreadAgreementGoldTests
         var unknown = (GoldPromptSurface)999;
         Assert.DoesNotContain(unknown, GoldPromptSurfaces.AllSurfaces);
 
-        // Scenario 1: an OUT-OF-RANGE cast value. Both the buggy and the fixed offender derivation
-        // handle this correctly (it is in neither AllSurfaces nor BucketedSurfaces), which is exactly
-        // why this probe alone did not catch the bug - see scenario 2 below for the one that would.
+        // Scenario 1: an OUT-OF-RANGE cast value, in neither AllSurfaces nor the bucket set, so it
+        // cannot tell the two offender derivations apart; scenario 2 can.
         var ex = Assert.Throws<InvalidOperationException>(() => GoldPromptSurfaces.Split(new[]
         {
             Record("short-a", GoldPromptSurface.ShortPipelineOnly, expected: 1, produced: 1, matched: 1),
@@ -1107,10 +930,7 @@ public class ProofreadAgreementGoldTests
         }));
         Assert.Contains("orphan", ex.Message, StringComparison.Ordinal);
 
-        // The offender list itself must be non-empty and name the record - not just "some throw
-        // happened". This is the shape of assertion that catches an offender-derivation regression;
-        // scenario 2 is what actually exercises it, because scenario 1 passes under both the buggy and
-        // the fixed code (see comment above).
+        // The offender list itself must name the record, not just "some throw happened".
         var offendersLabel = "Offenders: ";
         var offendersIndex = ex.Message.IndexOf(offendersLabel, StringComparison.Ordinal);
         Assert.True(offendersIndex >= 0, "Expected the exception message to contain an 'Offenders: ' section.");
@@ -1127,22 +947,9 @@ public class ProofreadAgreementGoldTests
         });
         Assert.Equal(2, ok.AllCases);
 
-        // Scenario 2: a surface that IS a declared enum member but has NO bucket. This is the case the
-        // buggy `!AllSurfaces.Contains(r.Surface)` filter got wrong - a declared member passes that
-        // filter, so the offender was dropped from the list even though the record landed in no bucket
-        // and the throw still fired, leaving "Offenders: " empty in exactly the scenario Split's own
-        // docstring names.
-        //
-        // EXERCISED ON THE DERIVATION, NOT BY MUTATING A GLOBAL. The obvious probe - widen
-        // GoldPromptSurfaces.AllSurfaces for the duration of one Split call and restore it in a finally
-        // - is a genuine flake: xUnit runs test CLASSES in parallel, and ProofreadStandingFloorTests and
-        // ChunkedAgreementFixtureTests both READ AllSurfaces. MEASURED: holding the widened window open
-        // made TheStandingCorpus_SpansAllThreeSurfaces_* throw from Describe(999) and
-        // EveryMetricFloor_StatesItsSurfaceAndSubset_* fail on "NO standing metric bar sits on 999". A
-        // finally does not close that window, so AllSurfaces is immutable again and Split's offender
-        // derivation is parameterized by its bucket set instead. That also makes the probe STRONGER: it
-        // uses a REAL declared member rather than a cast sentinel, which is the actual shape of "a
-        // fourth surface was added to the enum but not to Split".
+        // Scenario 2: a DECLARED member with no bucket, probed through OrphanLabels' bucket-set
+        // parameter. Never widen AllSurfaces for one call instead: xUnit runs test classes in parallel
+        // and other classes read AllSurfaces, so even a try/finally window fails them.
         var narrowedBuckets = new HashSet<GoldPromptSurface>
         {
             GoldPromptSurface.ShortPipelineOnly,
@@ -1157,8 +964,8 @@ public class ProofreadAgreementGoldTests
             Record("orphan-declared", GoldPromptSurface.ChunkedPerChunk, expected: 1, produced: 1, matched: 1)
         };
 
-        // THE ASSERTION THAT CATCHES THE REGRESSION: under the buggy AllSurfaces-based derivation this
-        // comes back EMPTY, because ChunkedPerChunk IS declared.
+        // A derivation keyed on AllSurfaces instead of the bucket set returns this EMPTY, because
+        // ChunkedPerChunk IS declared.
         var declaredOffenders = GoldPromptSurfaces.OrphanLabels(declaredButUnbucketedRecords, narrowedBuckets);
         Assert.NotEmpty(declaredOffenders);
         Assert.Contains(declaredOffenders, o => o.StartsWith("orphan-declared", StringComparison.Ordinal));

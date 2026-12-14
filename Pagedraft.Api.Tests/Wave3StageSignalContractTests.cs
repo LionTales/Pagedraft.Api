@@ -22,23 +22,17 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// CONTRACT tests for the signals the Wave 3 stage spine reads (implementation plan, todo w1). The spine
-/// renders five stages from one state vocabulary - blocked / not-started / running / behind / ready /
-/// unavailable - and its governing rule is that NOTHING may be presented as done unless the app computed it.
-/// The retired stepper broke that rule for exactly one reason: the payloads did not carry the facts, so the
-/// component invented them. These tests pin the facts onto the wire.
-///
-/// Three additions are covered here:
-///   • M1 - <c>chapterCount</c> / <c>chaptersWithTextCount</c> on <see cref="BookDto"/>, so stage 1 (Import)
-///     is computable on the BOOKS LIST, which is the surface where importing is the next action.
-///   • The stage-2 `behind` REASON - <c>summaryCoversBuiltChapters</c> on <see cref="BookSummaryStatusDto"/>,
-///     the one not-ready input the server computed and then dropped.
-///   • M3 - <c>openFindingCount</c> / <c>resolvedFindingCount</c> on <see cref="BookReviewStatusDto"/>, so
-///     stage 3's working-through progress renders without downloading the findings ledger.
-///
-/// Export (stage 5) is covered separately in <see cref="BookExportServiceTests"/>.
-///
-/// No live model: the router is mocked and no test here triggers a build.
+/// CONTRACT tests for the signals the stage spine reads. The spine renders five stages from one state
+/// vocabulary - blocked / not-started / running / behind / ready / unavailable - and may present NOTHING as
+/// done unless the app computed it, so every fact it shows must be on the wire, or the client invents it:
+///   • <c>chapterCount</c> / <c>chaptersWithTextCount</c> on <see cref="BookDto"/>, so stage 1 (Import) is
+///     computable on the BOOKS LIST, the surface where importing is the next action.
+///   • <c>exportableChapterCount</c> on <see cref="BookDetailDto"/>: the exporter's own readiness, not a proxy.
+///   • <c>summaryCoversBuiltChapters</c> on <see cref="BookSummaryStatusDto"/>, the stage-2 `behind` REASON.
+///   • <c>openFindingCount</c> / <c>resolvedFindingCount</c> on <see cref="BookReviewStatusDto"/>, so stage 3's
+///     working-through progress renders without downloading the findings ledger.
+/// The exporter itself is covered in <see cref="BookExportServiceTests"/>. No live model: the router is
+/// mocked and no test here triggers a build.
 /// </summary>
 public class Wave3StageSignalContractTests
 {
@@ -54,8 +48,6 @@ public class Wave3StageSignalContractTests
           "openThreads": ["who sent the letter?"]
         }
         """;
-
-    // ─── M1: the books list can compute stage 1 ───────────────────────────────────────────────────
 
     [Fact]
     public async Task GetAll_CarriesChapterCounts_SoTheBooksListCanComputeImport()
@@ -88,7 +80,7 @@ public class Wave3StageSignalContractTests
     {
         // The two counts are not redundant. A book whose chapters were created empty (hand-added, or an
         // import that produced headings and no bodies) has chapters and no manuscript, and the spine must be
-        // able to say so instead of reporting Import ready - the hardcoded-done defect in a new costume.
+        // able to say so instead of reporting Import ready.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
 
@@ -107,16 +99,12 @@ public class Wave3StageSignalContractTests
         Assert.Equal(1, dto.ChaptersWithTextCount);
     }
 
-    // ─── w8 / F2: the book payload carries the EXPORTER's own readiness, not a proxy for it ───────
-
     [Fact]
     public async Task GetById_ReportsNoExportableChapters_WhenTheChaptersHaveTextButNoRenderableDocument()
     {
-        // THE STATE THE SUITE'S SEED SPACE DID NOT HOLD. Every fixture gave a chapter both a word count and a
-        // real document, or neither, so "has text" and "can be exported" never disagreed and no assertion could
-        // notice that two different predicates were answering one claim. This book has word counts and the
-        // entity-default "{}" document - imported, never opened in the editor - and it is the book the live
-        // gate found rendering `Export: Ready` over an endpoint answering 409 nothingWritten.
+        // Word counts with the entity-default "{}" document (imported, never opened in the editor): here "has
+        // text" and "can be exported" disagree. A fixture giving a chapter both or neither cannot tell the two
+        // predicates apart, and this book is what the export endpoint answers 409 nothingWritten for.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
 
@@ -165,11 +153,9 @@ public class Wave3StageSignalContractTests
     [Fact]
     public async Task Create_ReportsAnEmptyBook_NotAnUnknownOne()
     {
-        // BooksController.Create states chapterCount/chaptersWithTextCount as the literal 0/0 rather than
-        // re-querying (a brand-new book cannot have chapters yet, so a query would be pure overhead). That
-        // hardcode is only legitimate as long as the premise holds - Create never seeds a chapter. Assert the
-        // PREMISE against the real DB, not just the DTO the same hardcode produced; if a future change ever
-        // seeds a default chapter on create, the DTO would still say 0/0 while this DB check goes red.
+        // BooksController.Create states the counts as the literal 0/0 instead of re-querying, which holds only
+        // while Create seeds no chapter. The DB check pins that premise: if Create ever seeded one, the DTO
+        // would still say 0/0 while the DB count goes red.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
         var controller = BuildController(provider);
@@ -188,10 +174,9 @@ public class Wave3StageSignalContractTests
     [Fact]
     public async Task Update_ReturnsTheRealChapterCounts_NotZero()
     {
-        // PUT returns a BookDto, and ChapterCount/ChaptersWithTextCount are part of that typed contract - a
-        // caller is entitled to treat them as real. If the update response reported 0 chapters, renaming a
-        // book would be a typed lie that the book had been un-imported, even though no current client caller
-        // re-renders from this response today.
+        // ChapterCount/ChaptersWithTextCount are part of the BookDto that PUT returns, so a caller may treat
+        // them as real: a rename reporting 0 chapters would say the book had been un-imported, even though no
+        // client caller re-renders from this response today.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
 
@@ -214,12 +199,10 @@ public class Wave3StageSignalContractTests
     [Fact]
     public async Task Update_CommitsTheRename_EvenWhenTheRequestIsCancelledDuringTheCountsReread()
     {
-        // Finding 28: the post-commit counts re-query used to run on the REQUEST token. A client abort (or a
-        // DB blip) landing in the window between SaveChangesAsync committing the rename and that re-query
-        // returning would throw AFTER the write already persisted - the caller sees a failed rename that in
-        // fact went through, and the UI and DB disagree until a reload. Reproduce that exact window with an
-        // interceptor that cancels the token the instant SaveChangesAsync finishes committing, then assert
-        // the rename still comes back 200 with the real, persisted counts instead of throwing.
+        // The post-commit counts re-query must not run on the REQUEST token: an abort landing after
+        // SaveChangesAsync commits the rename would throw AFTER the write persisted, reporting a failed rename
+        // that went through. The interceptor cancels the token the instant SaveChangesAsync commits; the rename
+        // must still come back 200 with the persisted counts.
         var cts = new CancellationTokenSource();
         var interceptor = new CancelTokenAfterSaveInterceptor(cts);
         using var provider = BuildProvider(interceptor);
@@ -270,14 +253,11 @@ public class Wave3StageSignalContractTests
         }
     }
 
-    // ─── Stage 2 `behind`: magnitude AND every reason ─────────────────────────────────────────────
-
     [Fact]
     public async Task SummaryStatus_PartialRollup_SurfacesTheReasonAStaleCountCannotExplain()
     {
-        // The state the spine could not previously describe: every chapter brief is individually fresh
-        // (staleCount 0), the model has not changed, and the summary is STILL not ready because the cached
-        // rollup was composed over fewer chapters than are fresh now. Without summaryCoversBuiltChapters the
+        // Every chapter brief is fresh (staleCount 0) and the model is unchanged, yet the summary is not ready:
+        // the cached rollup covers fewer chapters than are fresh now. Without summaryCoversBuiltChapters the
         // client renders `behind` with magnitude 0 and no reason - "out of date, nothing changed".
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
@@ -317,7 +297,7 @@ public class Wave3StageSignalContractTests
         Assert.False(dto.Ready);          // → the spine renders `behind`
         Assert.Equal(0, dto.StaleCount);  // magnitude alone says nothing
         Assert.False(dto.BuiltWithDifferentModel);
-        Assert.False(dto.SummaryCoversBuiltChapters); // the only true reason, and now it is on the wire
+        Assert.False(dto.SummaryCoversBuiltChapters); // the one remaining reason, carried on the wire
     }
 
     [Fact]
@@ -361,13 +341,12 @@ public class Wave3StageSignalContractTests
         Assert.True(dto.SummaryCoversBuiltChapters);
     }
 
-    // ─── M3: stage 3 progress without the ledger ──────────────────────────────────────────────────
-
     [Fact]
     public async Task ReviewStatus_CountsFindingProgress_UsingTheLedgersOwnPartition()
     {
-        // The shipped findings ledger groups open + acknowledged as ACTIVE and dismissed + done as RESOLVED.
-        // The spine has to count the same way or the two surfaces contradict each other one click apart.
+        // The client's findings ledger groups open + acknowledged as ACTIVE and dismissed + done as RESOLVED.
+        // The spine's resolved bucket must match the ledger's, or the two surfaces contradict each other
+        // one click apart; its open bucket is open only, so acknowledged is the third bucket.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
 
@@ -444,8 +423,6 @@ public class Wave3StageSignalContractTests
         Assert.Equal(1, dto.ResolvedFindingCount);
     }
 
-    // ─── The partition helper itself ──────────────────────────────────────────────────────────────
-
     [Theory]
     [InlineData("open", true, false)]
     [InlineData("acknowledged", false, false)]
@@ -460,16 +437,13 @@ public class Wave3StageSignalContractTests
         Assert.Equal(isResolved, FindingStatusPartition.IsResolved(status));
     }
 
-    // ─── The MECHANICAL completeness oracle (be-c05) ──────────────────────────────────────────────
-    //
-    // The theory above states the vocabulary by hand on BOTH sides, so a FIFTH status member added to
-    // FindingStatusPartition would land in neither bucket and every assertion here would stay green. These
-    // tests DISCOVER the vocabulary instead - by reflecting over the declared string constants - so the
-    // member itself is the input and nobody has to remember to add a row. Adding a const without
-    // classifying it, without listing it in `All`, or without accepting it at the PATCH endpoint is RED.
-
-    /// <summary>Reflects the declared vocabulary. This is the DISCOVERED side of every oracle below: it must
-    /// never be replaced with a hand-written list, or the oracles become a restatement of the thing they check.</summary>
+    /// <summary>
+    /// The declared vocabulary, by reflection over FindingStatusPartition's string constants: the DISCOVERED
+    /// side of every oracle below. The theory above lists the vocabulary by hand, so a new status member would
+    /// land in neither bucket and stay green there; here a const that is not classified, not listed in `All`
+    /// or not accepted at the PATCH endpoint fails. Never replace it with a hand-written list, or the oracles
+    /// restate the thing they check.
+    /// </summary>
     private static IReadOnlyList<string> DeclaredStatusMembers() =>
         typeof(FindingStatusPartition)
             .GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
@@ -546,9 +520,8 @@ public class Wave3StageSignalContractTests
     [Fact]
     public void FindingStatusPartition_AppliesOneCasingPolicyToEveryMember()
     {
-        // The policy is stated at FindingStatusPartition: TRIMMED and CASE-INSENSITIVE, everywhere. Pinned
-        // mechanically over the discovered vocabulary so it cannot hold for `open` and lapse for a later member,
-        // which is precisely how IsOpen (OrdinalIgnoreCase) and the reconciler (Ordinal) came to disagree.
+        // FindingStatusPartition's policy is TRIMMED and CASE-INSENSITIVE for every member. Checked over the
+        // discovered vocabulary so it cannot hold for `open` and lapse for a later member.
         var members = DeclaredStatusMembers();
         Assert.NotEmpty(members);
 
@@ -594,8 +567,6 @@ public class Wave3StageSignalContractTests
         Assert.True(FindingStatusPartition.IsUserActed(null)); // null is unknown, never open
     }
 
-    // ─── helpers ──────────────────────────────────────────────────────────────────────────────────
-
     private static BookFinding AddFinding(AppDbContext db, Guid bookId, string status, int seed)
     {
         var finding = new BookFinding
@@ -634,8 +605,8 @@ public class Wave3StageSignalContractTests
         logger: NullLogger<BooksController>.Instance);
 
     /// <summary>
-    /// Status-only wiring: a real in-memory DB plus the two status services. The router is mocked and
-    /// returns nothing, because no test in this file builds anything - every assertion is about a READ.
+    /// A real in-memory DB plus the two status services. The router is mocked and returns nothing, because
+    /// no test in this file triggers a build.
     /// </summary>
     private static ServiceProvider BuildProvider(
         Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor? interceptor = null)

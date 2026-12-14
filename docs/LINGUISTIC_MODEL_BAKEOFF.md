@@ -395,3 +395,12 @@ dotnet test Pagedraft.Api.Tests/Pagedraft.Api.Tests.csproj --no-build -c Debug `
   --logger "console;verbosity=detailed"
 Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL   # the opt-in outlives the command in this session
 ```
+
+## Tier decision 2026-07-29: GO for a cloud thinking tier
+
+On the cloud table above, cloud's worst run (0.857) beats local's best (0.732) by 0.125, about 2.9x the 0.043
+within-model spread on both sides, ranges disjoint. The two caveats travel with the verdict: the margin is a
+lower bound (cloud sits at the formula's ceiling) and ~14% of it is a local-only prompt artifact. Do not present
+the GO as validated on Hebrew until the native-speaker review of the 18 Hebrew cases lands. It ships as
+`Ai:FeatureModels:LinguisticAnalysis_thinking` for books that opt in; the bare `LinguisticAnalysis` key stays
+local for every book.

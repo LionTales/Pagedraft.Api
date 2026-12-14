@@ -20,36 +20,17 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// CONTRACT tests for stage 5 (Export) of the Wave 3 stage model - the endpoints the export screen is built
-/// on. They pin the three things a client cannot guess and must not have to discover by trial: the HTTP
-/// answer for each outcome, the download filename, and the fact that the two export paths (whole book,
-/// single chapter) behave the same way. That last one is the standing trap in this codebase: book-level
-/// export and single-chapter export are separate document paths that historically drift, and the export
-/// screen exposes BOTH.
+/// Contract tests for the Export stage endpoints: the HTTP answer for each outcome, the download filename,
+/// and that the two export paths (whole book, single chapter) follow one rule. They are separate document
+/// paths that drift apart unless pinned, and the export screen exposes both. An unknown book or chapter is a
+/// 404; a chapter with nothing renderable is left out of the file and named on the response; a document
+/// that would contain nothing is a 409 with a reason token, never a valid empty .docx.
 ///
-/// What w1 changed, and why each was a real gap on a screen that is about to exist:
-///   • an unknown bookId and a book with no chapters BOTH answered 500 - they fell through to the assembler's
-///     zero-buffer path, whose "empty document" fallback threw ("There are no sections present in the
-///     document"). Two different user situations, one opaque failure, neither attributable by the client;
-///   • ONE chapter created but never written to (ContentSfdt is the entity default "{}") made the WHOLE
-///     book's export throw the same way;
-///   • every book on the installation downloaded as the literal filename "book.docx".
-///
-/// What the wave-3 fix pass then changed, and why an EXPORT is where honesty is cheapest to lose: a chapter
-/// with nothing renderable in it is left out of the assembled document, and w1 left that out SILENTLY. So a
-/// 10-chapter book with 3 unwritten chapters downloaded as a plausible manuscript with 3 chapters missing,
-/// and an all-unwritten book downloaded as a valid, correctly-named, EMPTY file with HTTP 200 - the exact
-/// thing BookExportOutcome.NothingToExport's own doc comment forbids, pinned as desired by a test in this
-/// class. Both are now answered: the skipped chapters are named on the response, and a document that would
-/// contain nothing is a 409 instead. Both export paths, one rule.
-///
-/// The happy-path tests run the REAL Syncfusion SFDT -> DOCX conversion, because that is the thing the user
-/// receives; asserting a byte count off a fake would prove nothing about the artifact.
+/// The happy-path tests run the REAL Syncfusion SFDT -> DOCX conversion, because that is what the user
+/// receives; a byte count off a fake would prove nothing about the file.
 /// </summary>
 public class BookExportServiceTests
 {
-    // ─── Book-level export ────────────────────────────────────────────────────────────────────────
-
     [Fact]
     public async Task ExportBook_UnknownBook_IsNotFound_NotAnEmptyDocument()
     {
@@ -99,8 +80,7 @@ public class BookExportServiceTests
     public async Task ExportBook_ChapterCreatedByHand_WithDefaultEmptySfdt_StillExports()
     {
         // POST /chapters creates a chapter whose ContentSfdt is the literal "{}". A whole-book export that
-        // threw on it would fail on any book the author added a chapter to by hand - which the export screen
-        // will hit on its first test book.
+        // threw on it would fail on any book the author added a chapter to by hand.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Mixed", Language = "he" };
         db.Books.Add(book);
@@ -148,15 +128,14 @@ public class BookExportServiceTests
     }
 
     [Theory]
-    // The neighbours of the "{}" entity default. The SceneService writes the second of these as its own empty
-    // document, so it is not a hypothetical shape - it is one this product's own code produces.
+    // The neighbours of the "{}" entity default. SceneService writes the second of these as its own empty
+    // document, so the product itself produces it.
     [InlineData("{\"sections\":[]}")]
     [InlineData("{\"sections\":[{\"blocks\":[]}]}")]
     public async Task ExportBook_ChapterCarryingAnEmptyDocumentShape_DoesNotFailTheWholeBook(string emptyShape)
     {
-        // These reach Syncfusion and throw KeyNotFoundException("sfdt"), i.e. the WHOLE book's export answers
-        // 500 because of one chapter nobody has written in - the identical failure the "{}" guard was written
-        // to close, one shape over. Verified against the un-patched guard: both cases threw here.
+        // Unguarded, these reach Syncfusion and throw KeyNotFoundException("sfdt"), so the WHOLE book's export
+        // answers 500 because of one chapter nobody has written in: the "{}" failure, one shape over.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Mixed", Language = "he" };
         db.Books.Add(book);
@@ -176,12 +155,9 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportBook_EveryChapterUntouched_IsAConflict_NotAnEmptyDocument()
     {
-        // REWRITTEN. This used to assert the empty document as desired behaviour, under the name
-        // ExportBook_EveryChapterUntouched_StillProducesAValidDocument. The book HAS chapters, so the reason
-        // is not "noChapters" - it is that nothing in it has been written yet - but handing the author a
-        // valid, correctly-named .docx with nothing in it in answer to "export my book" is exactly what
-        // BookExportOutcome.NothingToExport's own doc comment forbids, and it is worse than the 500 that
-        // preceded it: a 500 is visible, a plausible empty file is not.
+        // The book HAS chapters, so the reason is not "noChapters": nothing in it has been written yet. A valid,
+        // correctly-named, empty .docx in answer to "export my book" is what BookExportOutcome forbids; a
+        // plausible empty file is worse than a visible error.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Outline only", Language = "he" };
         db.Books.Add(book);
@@ -202,7 +178,7 @@ public class BookExportServiceTests
     public async Task ExportBook_SomeChaptersUnwritten_NamesThemOnTheSuccessfulResponse()
     {
         // The partial case, which is the worse one: the file DOES arrive, it looks like the manuscript, and
-        // two chapters are missing from it. Before this, nothing on any surface said so.
+        // two chapters are missing from it, so the response must name them.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "חלקי", Language = "he" };
         db.Books.Add(book);
@@ -248,9 +224,8 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportChapter_NeverWrittenTo_IsAConflict_NotAnEmptyDocument()
     {
-        // REWRITTEN, and it is the BOOK path's all-unwritten case seen through a one-chapter window - the two
-        // document paths are the standing drift trap in this codebase, so they answer with the same token.
-        // This used to be ExportChapter_NeverWrittenTo_ExportsAnEmptyDocument and asserted "Blank.docx".
+        // The book path's all-unwritten case seen through a one-chapter window: the two document paths drift
+        // apart unless pinned, so they answer with the same token.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Mixed", Language = "he" };
         db.Books.Add(book);
@@ -293,8 +268,8 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportChapter_SuccessfulExport_ReportsNothingSkipped()
     {
-        // Nothing can be "skipped" on the chapter path by construction - the unit either exports or it does
-        // not - but the header is written anyway, so a client reads ONE contract on both paths.
+        // Nothing can be "skipped" on the chapter path (the unit either exports or it does not), but the
+        // header is written anyway, so a client reads one contract on both paths.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "A book", Language = "he" };
         db.Books.Add(book);
@@ -327,9 +302,8 @@ public class BookExportServiceTests
     [InlineData("{\"sections\":[{\"blocks\":[]},{\"blocks\":[]}]}")]       // several, all blockless
     public void HasRenderableContent_RejectsTheWholeEmptyDocumentFamily_NotJustTheOneLiteral(string stored)
     {
-        // Matching only "{}" closed one member of a family and left its neighbours open, and the neighbours
-        // are not hypothetical: SceneService writes {"sections":[{"blocks":[]}]} as its empty document. Each
-        // of these reaches Syncfusion and throws, taking the whole book's export down with it.
+        // Not just "{}": SceneService writes {"sections":[{"blocks":[]}]} as its empty document. Syncfusion
+        // cannot load an empty document, and one that reached it would fail the whole book's export.
         Assert.False(BookExportService.HasRenderableContent(stored));
     }
 
@@ -343,10 +317,9 @@ public class BookExportServiceTests
     [InlineData("{\"sections\":[42]}")]                                    // a section that is not an object
     public void HasRenderableContent_KeepsCorruptSfdtLoud_RatherThanDroppingTheChapter(string stored)
     {
-        // The failure modes are NOT symmetrical. Widening the guard until it swallows anything odd would make
-        // a corrupt chapter disappear from the author's exported manuscript with no error anywhere - which is
-        // the very defect this todo exists to remove, arriving from the opposite direction. Anything that is
-        // not RECOGNIZABLY an empty document goes to the converter and is allowed to throw.
+        // The failure modes are not symmetrical: a guard that swallowed anything odd would make a corrupt
+        // chapter vanish from the exported manuscript with no error anywhere. Anything not RECOGNIZABLY an
+        // empty document goes to the converter and is allowed to throw.
         Assert.True(BookExportService.HasRenderableContent(stored));
     }
 
@@ -355,8 +328,6 @@ public class BookExportServiceTests
     {
         Assert.True(BookExportService.HasRenderableContent(SfdtConversionService.CreateMinimalSfdtFromText("Some real chapter text.")));
     }
-
-    // ─── Chapter-level export: the same rules, the other path ─────────────────────────────────────
 
     [Fact]
     public async Task ExportChapter_UnknownChapter_IsNotFound()
@@ -409,12 +380,9 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportChapter_TitleWithPathCharacters_ProducesAUsableFileName()
     {
-        // Chapter titles come from the manuscript and from the author, so they carry anything: a slash, a
-        // colon, a quote. An unsanitized name breaks the download on Windows. This assertion is host-
-        // independent only because the sanitizer no longer asks the host what a filename is - see
-        // BuildFileName_StripsEveryCharacterTheREADERSPlatformForbids_NotJustThisHosts, which is the
-        // character-by-character oracle for that; when this ran off Path.GetInvalidFileNameChars() it passed
-        // here and failed on the Linux CI runner.
+        // Titles carry anything (slash, colon, quote), and an unsanitized name breaks the download on Windows.
+        // The sanitizer does not ask the host what a filename is, so this holds on any host; the per-character
+        // oracle is BuildFileName_StripsEveryCharacterTheREADERSPlatformForbids_NotJustThisHosts.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "A book", Language = "he" };
         db.Books.Add(book);
@@ -427,8 +395,6 @@ public class BookExportServiceTests
         var file = Assert.IsType<FileContentResult>(result);
         Assert.Equal("Act 12 Departure.docx", file.FileDownloadName);
     }
-
-    // ─── The filename rule itself ─────────────────────────────────────────────────────────────────
 
     [Theory]
     [InlineData("מסע הגיבור", "מסע הגיבור.docx")]                 // Hebrew survives; ASCII-stripping would lose every title
@@ -456,12 +422,9 @@ public class BookExportServiceTests
     [InlineData('\0')]
     public void BuildFileName_StripsEveryCharacterTheREADERSPlatformForbids_NotJustThisHosts(char forbidden)
     {
-        // THE POINT OF THIS TEST: the filename is written to disk by the reader's BROWSER, not by the API
-        // host, so the rule cannot be Path.GetInvalidFileNameChars() - that answers "what can THIS machine
-        // save", and it returns 40+ characters on Windows and only {'\0','/'} on Unix. Under that call this
-        // theory passes on a developer's Windows box and fails on the ubuntu-latest CI runner for the eight
-        // characters Unix omits, and, worse than red CI, a Linux-hosted API hands a Windows reader a name
-        // their machine cannot save. Every case below must hold on EVERY host.
+        // The reader's BROWSER writes the file, not the API host, so the rule cannot be
+        // Path.GetInvalidFileNameChars(): 40+ characters on Windows, only {'\0','/'} on Unix. Each case
+        // must hold on every host.
         var name = BookExportService.BuildFileName($"Act 1{forbidden}2 Departure", fallbackStem: "book");
 
         Assert.Equal("Act 12 Departure.docx", name);
@@ -515,8 +478,8 @@ public class BookExportServiceTests
         // reaches the reader as a replacement character in the middle of their filename.
         //
         // The 79 ASCII characters are load-bearing: they put the FIRST emoji's two code units astride the
-        // 80-unit boundary. A title of nothing but emoji would land the cap on an even offset and pass under
-        // the broken code too, which is the shape of a test that cannot fail.
+        // 80-unit boundary. A title of nothing but emoji would land the cap on an even offset and pass even
+        // with a cap that splits pairs.
         var name = BookExportService.BuildFileName(new string('a', 79) + string.Concat(Enumerable.Repeat("😀", 10)), fallbackStem: "book");
 
         var stem = name[..^".docx".Length];
@@ -539,14 +502,9 @@ public class BookExportServiceTests
         Assert.Equal("Act 1.docx", name);
     }
 
-    // ─── Export readiness, as a surface that speaks for the exporter must read it (w8 / F2) ───────
-    //
-    // THE STATE THESE TESTS SEED IS THE ONE NO FIXTURE HELD. The stage spine's Export stage read "chapters
-    // whose WordCount is greater than zero" while this service decides by asking whether the stored SFDT holds
-    // a renderable block, and every book in every fixture satisfied both predicates or neither - so a green
-    // suite could not see the gap. The live gate could: a book seeded with word counts and the entity-default
-    // "{}" document rendered `Export: Ready` above a card saying the file would be empty, and the endpoint
-    // answered 409. Each test below therefore seeds THAT book and asserts the two answers together.
+    // Readiness (CountExportableChaptersAsync) must answer what the exporter does, not "WordCount > 0": word
+    // counts over the entity-default "{}" document are text by that predicate and nothing renderable, so the
+    // endpoint answers 409. These tests assert the count and the endpoint together.
 
     [Fact]
     public async Task ExportableCount_AndTheEndpoint_AgreeOnABookWithWordCountsButNoRenderableDocument()
@@ -554,17 +512,16 @@ public class BookExportServiceTests
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "יובא, לא נערך", Language = "he" };
         db.Books.Add(book);
-        // Word counts and plain text over the entity-default document: exactly the shape the seeded gate
-        // books carry, and exactly the divergence. SEEDED, not produced - no production write reaches it,
-        // because ChapterService derives every WordCount from the SFDT it stores - which is the point: a row
-        // can hold it, so the two predicates must be allowed to disagree on it.
+        // Word counts and plain text over the entity-default document: the shape on which the two predicates
+        // disagree. No production write produces it (ChapterService derives WordCount from the SFDT it
+        // stores), but a row can hold it, so the export answer must be right on it.
         db.Chapters.Add(new Chapter { BookId = book.Id, Order = 0, Title = "פרק א", ContentText = "טקסט", WordCount = 120, ContentSfdt = "{}" });
         db.Chapters.Add(new Chapter { BookId = book.Id, Order = 1, Title = "פרק ב", ContentText = "טקסט", WordCount = 340, ContentSfdt = "{}" });
         await db.SaveChangesAsync();
 
         var chapters = await db.Chapters.Where(c => c.BookId == book.Id).ToListAsync();
-        // The premise, asserted rather than assumed: the word-count predicate - still live for stage 1, but
-        // no longer read by the Export stage - says this book is ready to export.
+        // The premise, asserted rather than assumed: the word-count predicate (not the one the Export stage
+        // reads) says this book has text in every chapter.
         Assert.Equal(2, chapters.Count(ChapterTextPredicate.HasText.Compile()));
 
         var exportable = await BookExportService.CountExportableChaptersAsync(db, chapters, CancellationToken.None);
@@ -596,8 +553,8 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportableCount_CountsOnlyTheChaptersTheFileWouldContain()
     {
-        // The PARTIAL book, which is the case the spine's old warning was written for and got right. The count
-        // is not a boolean: it has to survive being read as "how many chapters would be in the file".
+        // The PARTIAL book. The count is not a boolean: it has to survive being read as "how many chapters
+        // would be in the file".
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Half written", Language = "en" };
         db.Books.Add(book);
@@ -618,9 +575,9 @@ public class BookExportServiceTests
     [Fact]
     public async Task ExportableCount_ReadsTheSCENES_WhenTheySpeakForTheChapter()
     {
-        // WHY THIS IS NOT A PREDICATE OVER Chapter.ContentSfdt. A chapter the author split and then wrote into
-        // is exported from its scenes, and its own row is a frozen pre-split copy - here, an empty one. A
-        // chapter-only check would report this book as unexportable while the endpoint happily produces a file.
+        // Not a predicate over Chapter.ContentSfdt: a chapter the author split and then wrote into is exported
+        // from its scenes, and its own row is a frozen pre-split copy, here an empty one. A chapter-only check
+        // would call this book unexportable while the endpoint produces a file.
         var (controller, db) = await BuildAsync();
         var book = new Book { Id = Guid.NewGuid(), Title = "Split", Language = "en" };
         db.Books.Add(book);
@@ -645,13 +602,9 @@ public class BookExportServiceTests
     }
 
     /// <summary>
-    /// The short-circuit, asserted through a seam that can actually see it.
-    ///
-    /// <para>This test used to promise "WithoutQueryingForScenes" in its name and assert only the returned
-    /// zero, so an implementation with the <c>chapters.Count == 0</c> guard deleted passed it identically -
-    /// a name a future reader would trust for a guarantee nothing was checking. A DISPOSED context is the
-    /// cheap seam: EF throws <c>ObjectDisposedException</c> the moment a query is composed against it, so
-    /// the guard is the only reason this call can return at all.</para>
+    /// The <c>chapters.Count == 0</c> short-circuit, seen through a DISPOSED context: EF throws
+    /// <c>ObjectDisposedException</c> the moment a query is composed against it, so the guard is the only
+    /// reason this call can return. Asserting the returned zero alone would pass with the guard deleted.
     /// </summary>
     [Fact]
     public async Task ExportableCount_IsZeroForABookWithNoChapters_WithoutQueryingForScenes()
@@ -670,28 +623,10 @@ public class BookExportServiceTests
         Assert.Equal(0, count);
     }
 
-    // ─── The invariant the two export loops must satisfy together ────────────────────────────────
-    //
-    // WHAT IS ACTUALLY TRUE, AND WHY IT NEEDED PINNING. The readiness signal is only honest if
-    //
-    //     CountExportableChaptersAsync(db, chapters) == (the chapters ExportBookAsync put in the file)
-    //
-    // and those two numbers are produced by two INDEPENDENT `foreach` loops in BookExportService
-    // (ExportBookAsync and CountExportableChaptersAsync), which share only the pure RenderableUnitsOf
-    // predicate. Nothing in the type system makes them agree. Before these tests the invariant was asserted
-    // once, on one two-chapter fixture, and the scene test never compared against the skipped header at all,
-    // so a `continue` added to the export loop that drops a chapter WITHOUT recording it as skipped passed
-    // every test in this file.
-    //
-    // So the shapes below are chosen to vary the thing the two loops can disagree about rather than to add
-    // more books: nothing to iterate, every chapter included, none included, a mixture, a chapter whose
-    // SCENES hold its current text (the case the shared predicate exists for), and a chapter whose scenes
-    // hold its text but are all blank - the state between "there are scenes" and "the scenes have content",
-    // which no fixture in this repo held.
-    //
-    // WHAT THIS CANNOT SEE, said plainly: the invariant is AGREEMENT, so a change applied to both loops
-    // identically stays green by construction. It catches divergence, not a shared wrong answer; the
-    // per-shape endpoint assertions below are what pin the answer itself.
+    // Invariant: CountExportableChaptersAsync == the chapters ExportBookAsync put in the file. Two independent
+    // loops in BookExportService produce the two numbers, and nothing in the type system makes them agree.
+    // The seven shapes vary what they can disagree about; a change applied to both loops alike stays green,
+    // so the per-shape endpoint assertions pin the answer itself.
 
     private const string NoChapters = "no chapters";
     private const string EveryChapterExportable = "every chapter exportable";
@@ -829,9 +764,9 @@ public class BookExportServiceTests
                 var emptied = Imported(book.Id, 1, "Split, then emptied");
                 db.Chapters.Add(emptied);
                 await db.SaveChangesAsync();
-                // THE STATE BETWEEN THE TWO PREDICATES. The scenes speak for this chapter (they were saved
-                // into) and hold nothing renderable, so it contributes no unit and must be REPORTED as
-                // skipped rather than falling back to the pre-split draft the author replaced with nothing.
+                // Between the two predicates: the scenes speak for this chapter (they were saved into) and
+                // hold nothing renderable, so it contributes no unit and must be REPORTED as skipped rather
+                // than falling back to the pre-split draft the author replaced with nothing.
                 await WriteScenesAsync(db, emptied.Id, EditorEmptiedSfdt, EditorEmptiedSfdt);
                 break;
             }
@@ -864,10 +799,10 @@ public class BookExportServiceTests
     private const string EditorEmptiedSfdt = "{\"sections\":[{\"blocks\":[]}]}";
 
     /// <summary>
-    /// Plain text and a word count over the entity-default document. This is the shape that made the
-    /// word-count predicate and the exporter disagree, and it is SEEDED rather than produced: no production
-    /// write reaches it, because ChapterService derives every WordCount from the SFDT it stores. The name
-    /// records what the gate's books looked like on the row, not a path that writes them.
+    /// Plain text and a word count over the entity-default document: the shape on which the word-count
+    /// predicate and the exporter disagree. It is SEEDED rather than produced: no production write reaches it,
+    /// because ChapterService derives every WordCount from the SFDT it stores. A row can still hold it, so the
+    /// name describes the row, not a path that writes it.
     /// </summary>
     private static Chapter Imported(Guid bookId, int order, string title) => new()
     {
@@ -904,8 +839,6 @@ public class BookExportServiceTests
         for (var i = 0; i < scenes.Count; i++) scenes[i].ContentSfdt = finalSfdt[i];
         await db.SaveChangesAsync();
     }
-
-    // ─── helpers ──────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>The raw skipped-count header, as a client would read it - no default, no coercion.</summary>
     private static string? SkippedCount(DocumentController controller) =>

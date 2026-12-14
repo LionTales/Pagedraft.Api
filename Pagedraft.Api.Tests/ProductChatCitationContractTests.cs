@@ -7,27 +7,14 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE ARTIFACT-CITATION CONTRACT (chatbot phase B, f2; g1 findings F-3, F-6, F-10).
+/// The artifact-citation contract: the instruction that decides whether the model writes a citation,
+/// and the parser that reads it. A parser test alone cannot see the instruction failing, so both are
+/// pinned here; the prompt's history is in <c>docs/PRODUCT_CHAT_PROMPT_ATTEMPTS.md</c>.
 ///
-/// <para>WHAT g1 MEASURED AND WHY NO TEST SAW IT. Of 93 book-scoped runs, <c>artifactRefs</c> came back
-/// EMPTY on 74 then 79 - 80-85% - and only ~13 then ~5 named a specific artifact, several of those
-/// wrongly. The suite was green throughout, because every citation test asserted that a citation the
-/// model DID write parses correctly, and none asserted anything about the instruction that decides
-/// whether it writes one. The diagnosis that fell out of the counts: the parser cannot return an empty
-/// ref list at all (an unparsed line falls back to the FULL carried set, which is the "everything
-/// carried" outcome that fired 6 then 9 times), so 74 empties are 74 lines that PARSED and named only
-/// guide ids. The parser worked. The instruction did not: B's "also name the book artifacts" sat in the
-/// middle of the message while phase A's tail still closed it with "naming the guide ids you used, and
-/// nothing else on that line" - later, narrower, unconditional - and the model resolved the collision
-/// toward the tail. That is F-1's shape one clause down, and the fix is the same one: exactly one
-/// sentence about the citation line reaches the model.</para>
-///
-/// <para>THE PARSER STILL GOT TWO NARROW FIXES, for the two shapes that reached the READER. A whole-line
-/// citation naming a ref that was never carried used to be left in the prose (the fallback deliberately
-/// does not strip on a miss), which published <c>chapter-brief:5</c> for a brief the trim had withheld
-/// and a guide anchor that does not exist. Both are shapes no sentence produces, and only those shapes
-/// are stripped - an ordinary word after the label is still left exactly where it was, because deleting
-/// a line a user might be reading is the worse failure.</para>
+/// <para>Exactly one sentence about the citation line reaches the model. The parser strips a refused
+/// whole-line citation only when its token has a shape no sentence produces (an uncarried artifact
+/// ref, an invented guide anchor) or the line names nothing; an ordinary word after the label is left
+/// where it was, because deleting a line the reader is reading is the worse failure.</para>
 ///
 /// <para>Pure: no model, no GPU, no network, no database.</para>
 /// </summary>
@@ -38,15 +25,10 @@ public class ProductChatCitationContractTests
         "export", "faq", "chapter-text:3", "chapter-brief:3", "status:review", "register"
     };
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 1. THE COLLISION: exactly one sentence about the citation line ─────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE FIXTURE THAT WOULD HAVE CAUGHT F-3. Phase A's citation sentence and B's must never both be in
-    /// the message: they name different labels, different vocabularies and different scopes, and the
-    /// narrower one arrives last. Asserted as a property over the whole composed message rather than as a
-    /// string comparison, so it survives a rewording of either sentence.
+    /// The book-less citation sentence and the book-aware one are never both in the message: they name
+    /// different labels, vocabularies and scopes, and the model follows the narrower one that arrives
+    /// last.
     /// </summary>
     [Theory]
     [InlineData("en", "naming the ids you used", "naming what you actually used")]
@@ -66,10 +48,8 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// And there is exactly ONE occurrence of the label-shape instruction, counted rather than sampled.
-    /// The pre-f2 message contained the phrase "citation line" once and the "End your reply with a line
-    /// of the form" template once, in two sentences that disagreed; counting is what makes "one rule
-    /// reaches the model" checkable rather than eyeballed.
+    /// Exactly ONE occurrence of the label-shape instruction, counted rather than sampled, so "one rule
+    /// reaches the model" is checked rather than eyeballed.
     /// </summary>
     [Theory]
     [InlineData("en", "line of the form")]
@@ -88,12 +68,10 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// The book-aware sentence says the three things F-3's wrong citations each got wrong: WHERE the ref
-    /// comes from (the artifact's own header, not a guess at a nearby number - g1 cited
-    /// <c>chapter-brief:2</c> for an answer taken verbatim from <c>chapter-text:3</c>), that a guide is
-    /// named by its ID ALONE (g1 emitted <c>guide-id#a-heading-that-does-not-exist</c>, and guide headings
-    /// are this codebase's retrieval index), and that refs live on that line and not in the prose (g1
-    /// printed raw finding guids into Hebrew sentences).
+    /// The book-aware sentence says three things a wrong citation gets wrong: WHERE the ref comes from
+    /// (the artifact's own header, not a guess at a nearby number), that a guide is named by its ID ALONE
+    /// (an invented heading anchor points at the retrieval index), and that refs live on that line and
+    /// not in the prose (a finding's raw guid otherwise lands in a sentence).
     /// </summary>
     [Theory]
     [InlineData("en", "by the ref in its own header", "by its id alone", "not in your sentences")]
@@ -109,23 +87,13 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND THE MESSAGE SAYS WHAT A REF IS, not only where it goes (be-c03, review finding #3).
+    /// The message says what a ref IS, not only where it goes: an internal key the author never sees.
+    /// The clause that says the bracketed labels are internal also covers refs, rather than the
+    /// place-rule being stated a second time (prohibition stacking; see
+    /// <c>docs/PRODUCT_CHAT_PROMPT_ATTEMPTS.md</c>).
     ///
-    /// <para>OBSERVED live, 1 of 1 book-scoped Hebrew turn: '...כפי שמסומן בקובץ chapter-text:0)' - "as
-    /// marked in the FILE chapter-text:0". The place-rule asserted above was already in that same message
-    /// and was not obeyed, and nothing downstream removes a mid-sentence ref (an explicit
-    /// <c>ProductChatCitations</c> decision: a leaked label is cosmetic, a deleted sentence is not). What
-    /// was missing was the token's IDENTITY - that a ref is an internal key the author never sees - which
-    /// is why the fix WIDENED the clause that already said exactly that about the bracketed labels instead
-    /// of stating the place-rule a second time. A fourth prohibition is the move this prompt has recorded
-    /// failing twice.</para>
-    ///
-    /// <para>Both halves are asserted TOGETHER on purpose: the scoping is an addition to the place-rule
-    /// and not a replacement of it, and this file's own F-3 finding is what one rule silently displacing
-    /// another looks like from the outside.</para>
-    ///
-    /// <para>WHAT IT CANNOT ASSERT: whether the model stops quoting refs at the author. That is a rate,
-    /// and it is g4's to measure.</para>
+    /// <para>Both halves are asserted TOGETHER: the identity clause adds to the place-rule and must not
+    /// displace it. Whether the model stops quoting refs is a rate, not something a test can assert.</para>
     /// </summary>
     [Theory]
     [InlineData("en", "The refs are internal too and the author never sees them either",
@@ -147,16 +115,10 @@ public class ProductChatCitationContractTests
         Assert.DoesNotContain(whereItBelongs, bookless, StringComparison.Ordinal);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 2. EVERY REF THE MODEL MAY CITE IS ONE IT CAN SEE ──────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE ROUND TRIP, IN BOTH DIRECTIONS, over a composition that actually trims. "Cite the artifact you
-    /// used" is only a thing a model can do without guessing while the two sets agree: every acceptable
-    /// ref must be VISIBLE in the composed instruction, and every ref visible in the instruction must be
-    /// acceptable. g1's f3 emitted a citation for <c>chapter-brief:5</c> that the trimmer had withheld,
-    /// which is the second direction failing, and this is the cheapest permanent statement of both.
+    /// The round trip in both directions, over a composition that actually trims. A model can cite the
+    /// artifact it used without guessing only while the two sets agree: every acceptable artifact ref is
+    /// VISIBLE in the composed instruction, and no ref the trim withheld is visible or acceptable.
     /// </summary>
     [Fact]
     public void TheAcceptableRefs_AndTheRefsVisibleInThePrompt_AreTheSameSet()
@@ -194,14 +156,9 @@ public class ProductChatCitationContractTests
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 3. THE "Sources" LABEL, and the phase-A label beside it ────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// The label the book-aware prompt now asks for parses, in both languages and both shapes. A book
-    /// artifact under a label reading "Guides" is a contradiction the model resolved by listing guides;
-    /// "Sources" is what the line is once it can name a chapter or a status.
+    /// The label the book-aware prompt asks for parses, in both languages and both shapes. "Sources" is
+    /// what the line is called once it can name a chapter or a status, not only a guide.
     /// </summary>
     [Theory]
     [InlineData("Miriam lights the lamp.\nSources: chapter-text:3, export")]
@@ -219,9 +176,8 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND THE PHASE-A LABEL IS STILL ACCEPTED, which is the point of adding a label rather than swapping
-    /// one. "Guides:" is the only part of this mechanism g1 measured working (91.7% in phase A), so a
-    /// model falling back to it out of habit must not lose its citation.
+    /// The phase-A "Guides:" label is still accepted, so a model falling back to it out of habit keeps
+    /// its citation.
     /// </summary>
     [Theory]
     [InlineData("Prose.\nGuides: chapter-text:3, export")]
@@ -234,9 +190,9 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// The Hebrew prefixed forms of the NEW label are prose, exactly as the phase-A pair's are.
-    /// "במקורות:" ("in the sources") contains the label as a substring, and only the preceding-character
-    /// guard tells them apart. Added with the label, not after a live run finds it.
+    /// A prefixed form of the "Sources" label is prose: the Hebrew "במקורות:" ("in the sources") and the
+    /// English "in the sources:" contain the label as a substring, and only the preceding-character guard
+    /// tells them apart.
     /// </summary>
     [Theory]
     [InlineData("הכול מוסבר במקורות: export")]
@@ -250,17 +206,10 @@ public class ProductChatCitationContractTests
         Assert.Equal(Carried.Length, refs.Count);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 4. FABRICATED CITATIONS STOP REACHING THE READER ───────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// g1's f3, VERBATIM IN SHAPE: a visible Hebrew citation line naming <c>chapter-brief:5</c> for a
-    /// brief that was never carried (chapter 5 escalated, so its brief was deliberately withheld). The
-    /// citation was refused - correctly, the safety property held - and then LEFT IN THE PROSE, so what
-    /// the author read was a source the answer was never given.
-    ///
-    /// <para>The refs still degrade to the honest full set. Only the line stops being published.</para>
+    /// A visible citation line naming an artifact ref that was never carried (<c>chapter-brief:5</c> for
+    /// a brief the trim withheld) is refused AND removed from the prose, so the author never reads a
+    /// source the answer was not given. The refs still degrade to the full carried set.
     /// </summary>
     [Theory]
     [InlineData("התקצירים אינם מזכירים צוללת.\nמדריכים: chapter-brief:5", "התקצירים אינם מזכירים צוללת.")]
@@ -276,11 +225,9 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// g1's F-6 second half: an INVENTED GUIDE ANCHOR in the visible citation line
-    /// (<c>whole-book-review#a-heading-that-does-not-exist</c>). Not merely cosmetic in this codebase -
-    /// <c>GuideSelector</c> scores H1/H2 headings at weight 3.0 and reads no body prose, so a fabricated
-    /// anchor points at a retrieval key. The prompt now says a guide is named by its id alone; this is the
-    /// belt, for when it is not obeyed.
+    /// An INVENTED GUIDE ANCHOR in the visible citation line is not published. Not merely cosmetic:
+    /// <c>GuideSelector</c> scores H1/H2 headings, so a fabricated anchor points at a retrieval key. The
+    /// prompt says a guide is named by its id alone; this is the belt for when it is not obeyed.
     /// </summary>
     [Fact]
     public void AWholeLineCitation_NamingAnInventedGuideAnchor_IsNotPublished()
@@ -295,10 +242,9 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND THE NARROWNESS IS THE POINT. A whole-line label followed by an ordinary WORD is still left
-    /// exactly where it was, because the only rule strong enough to find scaffolding by meaning is also
-    /// strong enough to delete a sentence someone is reading. The two tests above fire on SHAPES that no
-    /// sentence in either language produces; these do not have one.
+    /// A whole-line label followed by an ordinary WORD is left exactly where it was: a rule strong enough
+    /// to find scaffolding by meaning is strong enough to delete a sentence someone is reading. The two
+    /// tests above fire only on SHAPES no sentence in either language produces.
     /// </summary>
     [Theory]
     [InlineData("Some prose.\nGuides: nonexistent-guide")]
@@ -313,19 +259,13 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// g3b: A CITATION LINE WITH NOTHING IN IT REACHED THE READER (0 of 102 to 2 of 102). Two English
-    /// answers rendered a literal <c>Guides: ,</c> under the prose while the response carried three
-    /// perfectly good guide ids - the model wrote the label and the separator and no id between them.
+    /// A citation line with nothing in it (the label, maybe a separator, no id) is not published.
+    /// <c>Tokenize</c> returns an EMPTY list for that tail, not null, so it passes the "did anything
+    /// parse" check with no token for the fabrication strip to judge; without its own branch the line
+    /// falls through between the two guards and is published verbatim.
     ///
-    /// <para>WHY NO EXISTING TEST CAUGHT IT, WHICH IS THE INTERESTING PART. <c>Tokenize</c> returns an
-    /// EMPTY list for that tail rather than a null one, so the parser's "did anything parse" check passed,
-    /// the intersection with the selection came back empty, and the fabrication strip above found no token
-    /// to judge - every branch behaved exactly as designed and the line fell through to the leave-the-answer
-    /// alone return. The gap was between two guards, not inside either.</para>
-    ///
-    /// <para>The refs still degrade to the honest full set, exactly as on every other miss. The Hebrew case
-    /// is pinned beside the English one because the label is a different string in each and a fix keyed on
-    /// one of them would look complete.</para>
+    /// <para>The refs still degrade to the full carried set. Both languages are pinned because the label
+    /// is a different string in each.</para>
     /// </summary>
     [Theory]
     [InlineData("Export writes a DOCX.\n\nGuides: ,", "Export writes a DOCX.")]
@@ -342,11 +282,9 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND THE STRIP STILL CANNOT REACH A SENTENCE. The line above is removed because its tail holds no
-    /// word at all; the moment it holds one, the pre-existing leave-it-alone behaviour applies and is
-    /// pinned in <see cref="AWholeLineCitation_NamingSomethingThatIsNotARefShape_IsStillLeftAlone"/>.
-    /// Asserted here as its own case anyway, on the shape closest to the empty one, because the whole risk
-    /// of this fix is a floor that creeps from "no word" up to "no id".
+    /// The empty-line strip cannot reach a sentence: once the tail holds one word, the leave-it-alone rule
+    /// of <see cref="AWholeLineCitation_NamingSomethingThatIsNotARefShape_IsStillLeftAlone"/> applies.
+    /// Pinned on the shape closest to the empty one, so the floor cannot creep from "no word" to "no id".
     /// </summary>
     [Fact]
     public void AWholeLineCitation_NamingOneOrdinaryWord_IsStillLeftAlone()
@@ -360,9 +298,8 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// An answer that is ONLY an empty citation line keeps its text. The strip's every sibling carries this
-    /// floor and this one is no different: returning an empty answer to the reader is worse than returning
-    /// scaffolding, so a strip that would empty the answer does not run.
+    /// An answer that is ONLY an empty citation line keeps its text, the never-empty floor every strip in
+    /// <c>Extract</c> carries: an empty answer is worse than scaffolding.
     /// </summary>
     [Fact]
     public void AnAnswerThatIsNothingButAnEmptyCitationLine_IsLeftAlone()
@@ -375,15 +312,10 @@ public class ProductChatCitationContractTests
         Assert.Equal(Carried, refs);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 5. THE CITATION LINE THE MODEL KEPT WRITING PAST ───────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// g1 F-10: the parser reads the LAST line, so a model that emits its citation line and then adds
-    /// another paragraph strands the line mid-answer, where the reader has to skip it and the response
-    /// falls back to the full set. Position proves nothing there, so the SHAPE has to, and the bar is the
-    /// strictest in the class: the line must be the label and NOTHING but refs this turn actually carried.
+    /// The parser reads the LAST line, so a model that emits its citation line and then adds another
+    /// paragraph strands the line mid-answer. Position proves nothing there, so the SHAPE has to, and the
+    /// bar is the strictest in the class: the label and NOTHING but refs this turn actually carried.
     /// </summary>
     [Fact]
     public void AStrandedCitationLine_IsRemoved_AndItsRefsAreUsed()
@@ -403,9 +335,10 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// A stranded line carrying ANY token that is not a carried ref is left alone, whole. This is the
-    /// guard that keeps the scan above from reaching into prose: it is the same Guard C the inline shape
-    /// uses, reused rather than re-tuned, so the tolerance cannot drift between the two.
+    /// A stranded line carrying a token that is neither a carried ref nor the tolerated language tag is
+    /// left alone, whole. This keeps the
+    /// scan above out of prose; it is the same Guard C the inline shape uses, so the tolerance cannot
+    /// drift between the two.
     /// </summary>
     [Theory]
     [InlineData("Prose.\nGuides: export is the one that covers this.\nMore prose.")]
@@ -418,15 +351,9 @@ public class ProductChatCitationContractTests
         Assert.Equal(Carried, refs);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 6. THE SAFETY PROPERTY, SWEPT ACROSS EVERYTHING ABOVE ──────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// NOTHING f2 ADDED CAN WIDEN A CITATION. Every shape in this file, plus the fabricated ones, run
-    /// through the one property that must survive all of it: the returned refs are always a subset of
-    /// what this turn actually carried. g1 confirmed this held before; the two new strip paths and the
-    /// two new labels are exactly the kind of change that could quietly break it.
+    /// No citation shape can widen a citation: across the accepted, stranded, fabricated and empty shapes
+    /// above, the returned refs are always a subset of what this turn actually carried.
     /// </summary>
     [Fact]
     public void NoAcceptedCitation_EverNamesSomethingThatWasNotCarried()
@@ -454,21 +381,14 @@ public class ProductChatCitationContractTests
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 7. AN ANSWER WITH NO CITATION LINE AT ALL (g2, the General route) ──────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// AN ANSWER THAT NEVER CITES ANYTHING SURVIVES INTACT. g2's General route asks for NO citation line -
-    /// an answer out of Show's own knowledge has no guide to name - so what was a rare parse miss becomes
-    /// the normal shape of a whole route's traffic, and the parser's behaviour on it stops being an edge
-    /// case. Two properties, and they are different facts: the PROSE comes back untouched (the parser must
-    /// not decide that the last sentence of an uncited answer was scaffolding), and the refs fall back to
-    /// the full carried set, which is the deliberate fail-safe direction - "here is what this answer was
-    /// grounded in" rather than a wrong citation.
+    /// An answer that cites nothing survives intact. The General route asks for no citation line, so
+    /// this is the normal shape of a whole route's traffic. Two separate facts: the PROSE comes back
+    /// untouched (the last sentence of an uncited answer is not scaffolding), and the refs fall back to
+    /// the full carried set, the deliberate fail-safe direction rather than a wrong citation.
     ///
-    /// <para>Both languages, and the multi-line case, because the parser reads the LAST non-blank line and
-    /// a one-line fixture would not exercise that walk.</para>
+    /// <para>The multi-line cases matter because the parser reads the LAST non-blank line, a walk a
+    /// one-line fixture does not exercise.</para>
     /// </summary>
     [Theory]
     [InlineData("Export runs from the book menu and produces a DOCX.")]
@@ -484,20 +404,14 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND UNDER g3c's MISS POLICY THE SAME ANSWER CITES NOTHING, which is the whole of the rule stated as
-    /// one fact: the references are what the reply NAMED, and a reply that named nothing has none. The
-    /// fixtures are the ones above deliberately - identical inputs, opposite outcomes, one argument apart -
-    /// so the pair reads as the policy switch it is and not as two behaviours that drifted.
+    /// Under the cite-nothing miss policy the same answer cites nothing: the references are what the
+    /// reply NAMED, and a reply that named nothing has none. The fixtures are the ones above on purpose,
+    /// identical inputs one argument apart, so the pair reads as one policy switch.
     ///
-    /// <para>WHY IT EXISTS. Once the product route learned to refuse, "no citation line" stopped being a
-    /// parse miss and became the normal shape of a refusal, and the fallback rendered the whole selection as
-    /// chips beneath sentences saying the answer was not there: g3c measured narrowed citations on that
-    /// route at 20/36 against 32/36 the run before, with the 4-id full selection up from 4 to 16. Which
-    /// routes turn it on is <c>ProductChatService</c>'s decision and is pinned in
-    /// <c>ProductChatRoutedAnswerTests</c>; this fact pins only what the policy DOES.</para>
-    ///
-    /// <para>THE PROSE MUST STILL SURVIVE UNTOUCHED, which is the half that could silently break: nothing
-    /// about citing less licenses deleting a sentence.</para>
+    /// <para>A refusal has no citation line, and the default fallback would put the whole selection's
+    /// chips under a sentence saying the answer is not there. Which routes use this policy is
+    /// <c>ProductChatService</c>'s decision, pinned in <c>ProductChatRoutedAnswerTests</c>. The prose
+    /// must still survive untouched: citing less licenses deleting nothing.</para>
     /// </summary>
     [Theory]
     [InlineData("Export runs from the book menu and produces a DOCX.")]
@@ -522,11 +436,10 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// EVERY WAY OF NAMING NOTHING AGREES UNDER THE POLICY, which is the property the single <c>missResult</c>
-    /// local in <c>Extract</c> exists to guarantee. Five shapes reach five different returns - an empty
-    /// answer, no line at all, a line naming only refs this turn never carried, a label with no id after it,
-    /// and a stranded line whose tokens all miss - and a policy applied at four of five sites would be a
-    /// rule that holds until the fifth shape arrives.
+    /// Every way of naming nothing agrees under the policy, which the single <c>missResult</c> local in
+    /// <c>Extract</c> guarantees: an empty answer, no line at all, a line naming only refs this turn never
+    /// carried, a label with no id after it, and a stranded line whose tokens all miss. They leave
+    /// <c>Extract</c> through different returns, so a policy read at only some of them fails here.
     /// </summary>
     [Theory]
     [InlineData("")]
@@ -542,17 +455,16 @@ public class ProductChatCitationContractTests
         Assert.Empty(refs);
 
         // VACUITY GUARD: every one of these shapes returns the carried set under the DEFAULT policy, so the
-        // list above is five real paths through Extract and not five inputs that were empty anyway.
+        // emptiness above is the policy and not inputs that cite nothing anyway.
         var (_, fallback) = ProductChatCitations.Extract(answer, Carried);
         Assert.Equal(Carried, fallback);
     }
 
     /// <summary>
-    /// AND WITH NOTHING LICENSED, IT CITES NOTHING - which is the state <c>ProductChatService</c> puts the
-    /// General route in on purpose. The fallback returns the acceptable set, so handing the parser the
-    /// surviving guides there would decorate every general answer with chips for guides it never used;
-    /// handing it an empty set makes "this answer cites nothing" the outcome rather than a hope about what
-    /// the model wrote. The prose still has to survive, which is the half that could silently break.
+    /// With nothing licensed, the answer cites nothing: the state <c>ProductChatService</c> puts the
+    /// General route in. The fallback returns the acceptable set, so handing the parser the surviving
+    /// guides there would put chips for unused guides under every general answer. The prose must still
+    /// survive.
     /// </summary>
     [Theory]
     [InlineData("Dialogue reads faster when the beats carry the blocking.")]
@@ -571,10 +483,10 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// A MODEL THAT WRITES A CITATION LINE ANYWAY, ON A TURN THAT LICENSES NONE, CANNOT MANUFACTURE ONE.
-    /// This is the safety property of the file's section 6 applied to g2's empty-set case, and it is the
-    /// direction that matters: the General route's whole point is that Show stops attributing an answer to
-    /// a source, so a habitual "Guides: faq" must not become a chip.
+    /// A model that writes a citation line anyway, on a turn that licenses none, cannot manufacture one:
+    /// the subset property of <see cref="NoAcceptedCitation_EverNamesSomethingThatWasNotCarried"/> on the
+    /// empty set. On the General route Show attributes an answer to no source, so a habitual
+    /// "Guides: faq" must not become a chip.
     /// </summary>
     [Fact]
     public void WithNoAcceptableReferences_AHabitualCitationLine_NamesNothing()
@@ -587,19 +499,14 @@ public class ProductChatCitationContractTests
     }
 
     /// <summary>
-    /// AND THE LINE ITSELF IS STILL PUBLISHED, WHICH IS A KNOWN AND DELIBERATELY UNCLOSED RESIDUAL
-    /// (g3d/gate 4). Naming nothing is only half of it: a habitual "Guides: export" written on a turn that
-    /// carried nothing correctly yields no chip, and is still left in the prose, because
-    /// <c>LooksFabricated</c> tests the TOKEN's shape and <c>export</c> has an ordinary word's shape.
+    /// A KNOWN, DELIBERATELY UNCLOSED RESIDUAL: a habitual "Guides: export" on a turn that carried nothing
+    /// yields no chip but is still left in the prose, because <c>LooksFabricated</c> tests the TOKEN's
+    /// shape and <c>export</c> has an ordinary word's shape. Pinned as the current truth so a change to
+    /// it is a decision, not an accident.
     ///
-    /// <para>THIS IS PINNED AS THE CURRENT TRUTH RATHER THAN FIXED, and the reasoning is in
-    /// <c>ProductChatCitations</c> beside the strip. Widening the strip to "the carried set was empty" was
-    /// tried and backed out: it also deletes "Guides: none of them cover this", an ordinary sentence the
-    /// strip's own comment promises to leave alone, and this workspace has already paid once for a strip
-    /// that generalized past its measured leaks. There is no measured instance of the leak - a withheld
-    /// turn is not asked for a citation line at all - and the live gate's detector strips any line opening
-    /// with a citation label before it counts narration, so it cannot distort the number either. The test
-    /// exists so that when a run DOES measure one, this is a decision on the record and not an oversight.</para>
+    /// <para>Do not widen the strip to "the carried set was empty": that also deletes "Guides: none of
+    /// them cover this", an ordinary sentence. The reasoning is in <c>ProductChatCitations</c> beside the
+    /// strip.</para>
     /// </summary>
     [Fact]
     public void WithNoAcceptableReferences_AHabitualCitationLine_IsStillPublished_KnownResidual()
@@ -629,8 +536,6 @@ public class ProductChatCitationContractTests
             prose + "\nGuides: chapter-brief:5", Array.Empty<string>());
         Assert.Equal(prose, strippedProse);
     }
-
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
 
     private static int Occurrences(string haystack, string needle)
     {

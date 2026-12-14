@@ -20,27 +20,19 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// <see cref="BookChatContextReader"/> against a REAL database (in-memory EF), which is the only place
-/// two of phase B's defects are observable at all.
+/// <see cref="BookChatContextReader"/> against a REAL database (in-memory EF), because the properties
+/// pinned here are about WHICH ROWS ARE READ and a stubbed reader has no rows: artifacts keyed on the
+/// BOOK's language rather than the answer's, the author's own edited summary on a chapter the question
+/// escalated, and the ambient chapter's id reconciled against the current rows. Each needs a seeded
+/// state (an English question about a Hebrew book, an author-edited summary on an escalated chapter).
 ///
-/// <para>WHY A DATABASE-BACKED FIXTURE, WHEN EVERY OTHER PHASE-B TEST STUBS THE READER. Both defects
-/// pinned here are about WHICH ROWS ARE READ, and a stubbed reader has no rows. g1 F-2 (book artifacts
-/// keyed on the DETECTED ANSWER LANGUAGE instead of the BOOK's) and g1 F-7 (the author's own edited
-/// summary unreachable by the question that asks for it) both survived a 2,155-test green suite, and the
-/// reason is the same in both cases: NO FIXTURE HELD THE STATE. No test asked an English question about
-/// a Hebrew book, and no test seeded an author-edited summary on a chapter a question would escalate.
-/// That is a seed-space gap, not a weak assertion, so these are the fixtures rather than assertions
-/// added to existing ones.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK. The router is a mock that is never reached: every path exercised
-/// here is a read.</para>
+/// <para>NO MODEL, NO GPU, NO NETWORK. The router is a strict mock that is never reached: every path
+/// exercised here is a read.</para>
 /// </summary>
 public class ProductChatBookRetrievalTests
 {
     private const string HebrewQuestionAboutChapter = "מה קורה בפרק 8?";
     private const string EnglishQuestionAboutPacing = "What does the review say about pacing in my book?";
-
-    // ─── Harness ────────────────────────────────────────────────────────────────────────────────
 
     private static ServiceProvider BuildProvider()
     {
@@ -187,16 +179,10 @@ public class ProductChatBookRetrievalTests
     private static string StatusText(BookChatContext context)
         => context.Blocks.Single(b => b.Kind == BookArtifactKind.Status).Text;
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── F-2: retrieval keys on the BOOK's language, never on the answer's ──────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE FIXTURE THAT WOULD HAVE CAUGHT F-2: an ENGLISH question about a HEBREW book. g1 measured this
-    /// retrieving 4 blocks instead of 16 and, far worse, a status computed for a language the book has no
-    /// rows in - "0 of 8 briefs built", "BLOCKED: the book briefs are not built" - which the model then
-    /// told the author about their own manuscript, 3 of 3 runs. A user whose briefs ARE built was being
-    /// sent to go build them.
+    /// An ENGLISH question about a HEBREW book retrieves the book's own artifacts. Keyed on the answer's
+    /// language, it would compute the status for a language the book has no rows in ("BLOCKED: the book
+    /// briefs are not built"), and the model would send an author whose briefs ARE built to build them.
     /// </summary>
     [Fact]
     public async Task AnEnglishQuestionAboutAHebrewBook_RetrievesTheBooksOwnArtifacts()
@@ -245,12 +231,10 @@ public class ProductChatBookRetrievalTests
 
     /// <summary>
     /// A BOOK ROW WITH NO LANGUAGE KEYS WHERE THE PRODUCT WROTE THE ROWS, not where the reader is asking.
-    /// g1's diagnostic patch fell back to the passed ANSWER language here; this is the fixture that says
-    /// why that was rejected. <c>BooksController.ResolveBaselineLanguageAsync</c> - the resolver every
-    /// status endpoint AND every build POST uses - normalizes a blank book language to "he", so that is
-    /// where a blank-language book's briefs, findings and statuses actually live. Keying chat on the
-    /// answer language instead would make an English question about such a book report "not built" about
-    /// a book that is built: F-2 again, through a second door.
+    /// <c>BooksController.ResolveBaselineLanguageAsync</c>, which its status endpoints and build POSTs
+    /// use, normalizes a blank book language to "he", so that is where a blank-language book's briefs,
+    /// findings and statuses live. Falling back to the answer language instead would make an English
+    /// question about such a book report "not built" about a book that is built.
     /// </summary>
     [Fact]
     public async Task ABookWithNoLanguage_KeysWhereTheProductWroteTheRows_NotWhereTheReaderIsAsking()
@@ -271,9 +255,8 @@ public class ProductChatBookRetrievalTests
 
     /// <summary>
     /// AND WHEN THE BOOK GENUINELY HAS NOTHING BUILT, THE STATUS SAYS SO. This is the vacuity guard for
-    /// all three tests above: "with a current brief: 8" has to be a fact this reader can fail to produce,
-    /// or those assertions are measuring a constant. It is also the honesty half of the F-2 verdict - the
-    /// only "found nothing" state left is the one where nothing exists, and reporting it is correct.
+    /// the tests above: "with a current brief: 8" has to be a fact this reader can fail to produce, or
+    /// those assertions are measuring a constant.
     /// </summary>
     [Fact]
     public async Task ABookWithNothingBuilt_ReportsNotBuilt_RatherThanAnythingElse()
@@ -289,34 +272,15 @@ public class ProductChatBookRetrievalTests
         Assert.Contains("BLOCKED", StatusText(context), StringComparison.Ordinal);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── final-r05: which of the two languages the author-facing chapter name is written in ─────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE ONE STRING IN THE BOOK SECTION WRITTEN FOR THE READER FOLLOWS THE ANSWER'S LANGUAGE, NOT THE
-    /// RETRIEVAL LANGUAGE - AND THIS IS THE ONLY FIXTURE THAT CAN TELL THE TWO APART, which is why the
-    /// decision is pinned here and not against the renderer alone.
-    ///
-    /// <para>THE DEFECT. final-r02 rendered "the author calls this chapter: ..." on every chapter-scoped
-    /// block so the model could COPY a finished name instead of computing an offset, and <c>g5</c>
-    /// confirmed it copies (19 of 25 answers reproduce the title and the number together). The frame was
-    /// English, so copying carried English into Hebrew answers: Latin "chapter N" survived inside Hebrew
-    /// prose in 7 of 45 Hebrew book-scoped runs, six of them with the CORRECT number. final-r02 predicted
-    /// this exact risk and left it untested.</para>
-    ///
-    /// <para>WHY THE ANSWER'S LANGUAGE IS THE RIGHT ONE, AND WHY IT IS NOT OBVIOUS. The two values are
-    /// ALLOWED to differ and the divergence is deliberate - it is the whole of the F-2 fix pinned above.
-    /// The BOOK's language is a retrieval KEY: it decides which rows exist and it normalizes a blank to
-    /// Hebrew, so keying this line on it would put a Hebrew frame into an English answer about a
-    /// blank-language book. The ANSWER's language is the language of the sentence this line gets copied
-    /// into, and it is also the value that selects the grounding clause instructing the model to copy it,
-    /// so keying on it is what keeps an instruction and its referent in one language.</para>
-    ///
-    /// <para>THE QUESTION IS HELD CONSTANT ACROSS BOTH ROWS, so the ONLY variable is the answer language -
-    /// the same isolation <see cref="TheAnswerLanguage_ChangesNothingAboutWhatIsRetrieved"/> uses for the
-    /// opposite property. Together they say the whole thing: the answer language changes this line and
-    /// nothing else, and the book's language changes everything else and not this line.</para>
+    /// THE AUTHOR-FACING CHAPTER NAME LINE FOLLOWS THE ANSWER'S LANGUAGE, NOT THE RETRIEVAL LANGUAGE,
+    /// pinned through the reader because the renderer alone sees one language. The model copies the line,
+    /// and the answer's language also selects the grounding clause that tells it to copy, so keying on it
+    /// keeps an instruction and its referent in one language. The book's language is a retrieval KEY that
+    /// normalizes a blank to Hebrew, so keying on it would put a Hebrew frame into an English answer. The
+    /// question is held constant, so the answer language is the only variable: it changes this line, and
+    /// <see cref="TheAnswerLanguage_ChangesNothingAboutWhatIsRetrieved"/> shows it changes neither the
+    /// references nor the status.
     /// </summary>
     [Theory]
     [InlineData("en", "the author calls this chapter: ", "המחבר קורא לפרק הזה: ")]
@@ -358,21 +322,12 @@ public class ProductChatBookRetrievalTests
         }
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── F-7: the author's own summary, on a chapter the question escalated ─────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE FIXTURE THAT WOULD HAVE CAUGHT F-7. Naming a chapter escalates it; escalation withholds that
-    /// chapter's structured brief; and d1 section (1) had the author's own edited summary riding INSIDE
-    /// that brief. So the question that literally asks "what did I write in my summary for chapter N" was
-    /// the one question whose answer could never reach the prompt - g1 observed <c>chapter-summary:6</c>
-    /// carried in ZERO of 6 runs of exactly that question, while the same summary DID ride along on
-    /// questions that did not name the chapter. Exactly backwards.
-    ///
-    /// <para>All three properties are asserted together, because the fix is only correct if it does not
-    /// buy the summary back by giving up what the exclusion protects: the raw text rides, the STRUCTURED
-    /// brief still does not, and the author's own words do.</para>
+    /// Naming a chapter escalates it, and escalation withholds that chapter's structured brief, so the
+    /// author's own edited summary must ride as a block of its own: inside the brief, "what did I write in
+    /// my summary for chapter N" would be the one question whose answer never reaches the prompt. All
+    /// three properties are asserted together, so the summary is not bought back by giving up what the
+    /// exclusion protects: the raw text rides, the STRUCTURED brief does not, and the author's words do.
     /// </summary>
     [Fact]
     public async Task AnEscalatedChapters_AuthorEditedSummary_StillReachesThePrompt()
@@ -385,9 +340,8 @@ public class ProductChatBookRetrievalTests
             chapterTextForLastChapter: "מרים פתחה את היומן והבינה שכתב היד אינו של אביה כלל.",
             authorEditedSummaryForLastChapter: authorSummary);
 
-        // "פרק 8" resolves ONLY to order 7 on an 8-chapter book (order 8 does not exist; w9 resolves a
-        // bare number to the one chapter the author counted to, not the manufactured 0-based/1-based
-        // pair), so these assertions name a single target.
+        // "פרק 8" resolves ONLY to order 7 on an 8-chapter book: the author counts from 1, so a bare
+        // number names the one chapter they counted to (order N-1), and order 8 does not exist.
         var context = await ReadAsync(provider, bookId, HebrewQuestionAboutChapter, answerLanguage: "he");
         var refs = context.References;
 
@@ -426,14 +380,9 @@ public class ProductChatBookRetrievalTests
         Assert.DoesNotContain(context.Blocks, b => b.Kind == BookArtifactKind.AuthorSummary);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── THE AMBIENT OPEN CHAPTER (a1, d2 section (1b)): id-to-order reconciliation ─────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    //
-    // These need a database for the same reason the two above do: the property under test is WHICH ROW
-    // the ambient id resolves against, and a stubbed reader has no rows. The selector's own rules are
-    // pinned purely in ProductChatAmbientChapterTests; what lives only here is the reconciliation between
-    // the id the client sent and the order the book actually has now.
+    // The ambient open chapter needs a database: the property is WHICH ROW the ambient id resolves
+    // against, and a stubbed reader has no rows. The selector's own rules are pinned in
+    // ProductChatAmbientChapterTests; here, the id the client sent against the order the book has now.
 
     private const string HebrewDeicticQuestion = "מה קורה בפרק הזה?";
 
@@ -444,9 +393,8 @@ public class ProductChatBookRetrievalTests
     /// <summary>
     /// A DEICTIC QUESTION REACHES THE OPEN CHAPTER'S RAW TEXT, end to end through the reader. This is the
     /// owner's shape: a Hebrew question that names no chapter, asked about the chapter on screen, needing
-    /// the prose rather than the summary. The pre-change half is the second assertion - the identical
-    /// question with nothing open retrieves no chapter text at all, which is what the live log recorded
-    /// as "selected chapters [], escalated whole [] and excerpted []".
+    /// the prose rather than the summary. The identical question with nothing open retrieves no chapter
+    /// text at all.
     /// </summary>
     [Fact]
     public async Task ADeicticQuestion_EscalatesTheOpenChaptersText()
@@ -464,7 +412,7 @@ public class ProductChatBookRetrievalTests
         Assert.Contains(BookArtifactRefs.ChapterText(7), withChapterOpen.References);
         Assert.Empty(withChapterOpen.Faults);
 
-        // PRE-CHANGE: the same question with nothing open reaches no chapter text.
+        // With nothing open, the same question reaches no chapter text and asks which chapter.
         var withNothingOpen = await ReadAsync(provider, bookId, HebrewDeicticQuestion, "he");
 
         Assert.Empty(withNothingOpen.EscalatedWholeChapters);
@@ -494,15 +442,9 @@ public class ProductChatBookRetrievalTests
         Assert.Equal(new[] { 7 }, context.Keys.ChapterOrders);
         Assert.Contains(BookArtifactRefs.ChapterText(7), context.References);
 
-        // VACUITY GUARD: the stale number names a REAL chapter of this book, so it could have been used -
-        // the id winning is a decision, not the only option that would have resolved.
-        //
-        // ASSERTED BY RESOLVING THAT NUMBER ON ITS OWN (w9). It used to be asserted as "chapter 2's brief
-        // is in the prompt", which stopped being true for a better reason than this test is about: a
-        // question that reaches a chapter no longer drags the briefs of chapters it never named
-        // (BookChatContextReader.RankChapterBriefs). Sending the same stale order with NO id proves the
-        // same thing more directly - order 2 really is resolvable on this book - and it cannot be
-        // falsified by an unrelated change to which briefs ride.
+        // VACUITY GUARD: the stale number names a REAL chapter of this book, so the id winning is a
+        // decision. Asserted by resolving that order with NO id, which no change to which briefs ride can
+        // falsify.
         var orderAlone = await ReadAsync(
             provider, bookId, HebrewDeicticQuestion, "he", new AmbientChapterContext(null, ChapterOrder: 2));
         Assert.Equal(new[] { 2 }, orderAlone.Keys.ChapterOrders);
@@ -531,20 +473,15 @@ public class ProductChatBookRetrievalTests
 
     /// <summary>
     /// AN AMBIENT-RESOLVED CHAPTER EXCERPTS EXACTLY LIKE AN EXPLICITLY-NAMED ONE, AND CARRIES THE LABEL.
-    /// The label is a d1 section (3) safety property that both gates passed 12/12: it is what decides
-    /// whether the answer may say "this chapter does not mention X" or must say "the parts I could read
-    /// do not mention X". The owner's real book is a single 2,708-word Hebrew chapter, so the ambient
-    /// path's COMMON case is the excerpt, not the whole chapter - which makes this the row that would
-    /// have to fail before bucket (f) could regress unnoticed.
+    /// The label decides whether the answer may say "this chapter does not mention X" or must say "the
+    /// parts I could read do not mention X".
     /// </summary>
     [Fact]
     public async Task AnAmbientChapterTooLargeToRideWhole_ExcerptsAndSaysSo()
     {
-        // SIZED OFF THE BUDGET CONSTANT, NOT OFF A LITERAL REPEAT COUNT (w9). It used to be a flat 200
-        // repetitions, which was "too large" only against the escalation slice of the day: raising that
-        // slice from 3,500 to 7,200 made this fixture ride WHOLE and the test failed while asserting
-        // nothing was wrong with the code. Deriving the length from the constant keeps "too large to ride
-        // whole" true by construction, whatever the slice becomes.
+        // SIZED OFF THE BUDGET CONSTANT, NOT A LITERAL REPEAT COUNT: the loop doubles until the text
+        // exceeds EscalationBudgetTokens, so it stays too large to ride whole whatever the slice becomes.
+        // A fixed count fails this test the day the slice is raised, with nothing wrong in the code.
         var sentence = "מרים פתחה את היומן והבינה שכתב היד אינו של אביה כלל.";
         var repeats = 1;
         while (ProductChatBudget.EstimateTokens(string.Join(" ", Enumerable.Repeat(sentence, repeats)))
@@ -574,12 +511,11 @@ public class ProductChatBookRetrievalTests
     }
 
     /// <summary>
-    /// THE OTHER HALF OF F-7, and a state no fixture in this suite held either: a chapter the selector
-    /// INTENDED to escalate whose text never rode along, because the chapter is empty. The exclusion used
-    /// to key on the INTENT, so that chapter lost its brief and gained no text and the prompt carried
-    /// nothing at all about the chapter the question named - while the citation vocabulary still
-    /// advertised a <c>chapter-brief</c> ref that was never carried, which is one of the fabricated
-    /// citations g1 recorded reaching the user's prose.
+    /// A chapter the selector INTENDED to escalate whose text never rode along, because the chapter is
+    /// empty. The brief exclusion keys on the text that actually rode, not on the intent: keyed on the
+    /// intent, the chapter loses its brief and gains no text, the prompt carries nothing about the chapter
+    /// the question named, and the citation vocabulary advertises a <c>chapter-brief</c> ref that was
+    /// never carried.
     /// </summary>
     [Fact]
     public async Task AChapterThatEscalatedButHasNoText_KeepsItsBrief()

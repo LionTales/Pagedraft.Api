@@ -567,3 +567,16 @@ block comments.
 - **Ambiguity-note tail.** "1, 2, 3, 4 and 5 and 3 more" was observed during review on an 8-way
   shared-title collision; the overflow tail reading "and 1 others" was observed live (six chapters sharing
   one title, five shown).
+- **The saturated 40-chapter case and what the name line cost it
+  (`ProductChatBookFortyChapterFixtureTests`).** The case composes at the 14,080-token budget, so every
+  block added to a chapter-scoped composition is paid for by dropping a lower tier of `BookArtifactKind`,
+  and the drops grew tier by tier. be-c02's chapter-numbering translation sentence (about 65 tokens in
+  English and 106 in Hebrew, paid twice) turned "every dropped ref is a finding" into "every finding, then
+  the history block". final-r02's author-facing name line (`AuthorFacingChapterName`, about 17 tokens per
+  carried brief, several briefs carried) pushed the drops into `ChapterBrief`, after the narrowed
+  grounding clause had already paid for part of it (-16 en / -30 he tokens, twice). The headroom was 25
+  tokens: with the line cut to a 2-character stub the case measured 14,080 of 14,080 and dropped only the
+  findings, so no real wording of the line fits without dropping a brief. The cost was accepted because
+  all three tiers are inside the designed sacrifice order, and the escalated chapter's text, the author's
+  summary, the register, the book brief and the statuses all still ride; the test therefore asserts the
+  ORDER of what may drop, not the tier the budget happens to stop at.

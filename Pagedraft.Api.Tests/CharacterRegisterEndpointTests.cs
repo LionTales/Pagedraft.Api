@@ -18,12 +18,10 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The author's edit surface: GET /api/books/{bookId}/character-register and PATCH on the same route
-/// (character-register-editing plan, c1), plus the d1 §4 invalidation stamp as the analysis-result
-/// DTO reports it.
-///
-/// The endpoints are the contract the client (c2) builds against, so the WIRE shape — including the
-/// System.Text.Json default camelCase — is asserted here, not just the C# objects.
+/// The author's edit surface: GET /api/books/{bookId}/character-register and PATCH on the same route, plus
+/// the register's invalidation stamp as the analysis-result DTO reports it. The endpoints are the contract
+/// the client builds against, so the WIRE shape, including the System.Text.Json default camelCase, is
+/// asserted here, not just the C# objects.
 /// </summary>
 public class CharacterRegisterEndpointTests
 {
@@ -51,8 +49,6 @@ public class CharacterRegisterEndpointTests
         CharacterRegisterController controller, Guid bookId, params CharacterRegisterEditDto[] edits)
         => controller.Patch(bookId, new UpdateCharacterRegisterRequest(edits), CancellationToken.None);
 
-    // ── GET ─────────────────────────────────────────────────────────────────────────────────────
-
     [Fact]
     public async Task Get_UnknownBook_Is404()
     {
@@ -65,8 +61,8 @@ public class CharacterRegisterEndpointTests
     public async Task Get_BookWithNoRegisterYet_Is200_WithHasRegisterFalse()
     {
         // The EMPTY STATE. A book whose register has never been extracted is not a 404 and is not the
-        // same as "this book has no characters" — the client has to be able to tell them apart to
-        // explain that the register is built on the first analysis run.
+        // same as "this book has no characters": the client has to tell them apart to explain that the
+        // register is built on the first analysis run.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
 
@@ -117,13 +113,9 @@ public class CharacterRegisterEndpointTests
         Assert.True(entry.IsCharacterConfirmed);
     }
 
-    // ── Duplicate entries in a legacy register (fix-plan c02) ───────────────────────────────────
-    //
-    // Every register written before provenance came straight from JsonSerializer.Serialize(extracted)
-    // with no de-duplication of ENTRIES, so one character appearing twice is reachable on real books.
-    // Seeded as a LITERAL string in the PascalCase the column actually holds, not built from the
-    // record: a legacy payload is what this pair is about, and constructing it in C# would quietly
-    // acquire whatever defaults the record grows.
+    // A register persisted before provenance can hold one character twice: its entries were never
+    // de-duplicated. Seeded as a LITERAL string in the PascalCase the column holds, not built from the
+    // record, which would quietly acquire whatever defaults the record grows.
 
     private const string LegacyDuplicateRegisterJson = """
         {
@@ -137,9 +129,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_LegacyRegisterHoldingOneCharacterTwice_ReturnsOneRow_CarryingBothCopiesAuthorState()
     {
-        // Two rows for one character broke the surface at both ends at once: the client tracked rows
-        // by name (Angular NG0955 on every change-detection pass, and one Edit click opening the form
-        // on both rows), and server-side every edit resolved to the FIRST occurrence forever.
+        // One character comes back as ONE row: against two, every server edit resolves to the FIRST
+        // occurrence and the second row can never be edited.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db, LegacyDuplicateRegisterJson);
 
@@ -160,9 +151,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Patch_AgainstALegacyDuplicate_ReachesTheSurvivingEntry_AndPersistsTheCollapse()
     {
-        // The defect this closes: ApplyOne locates its target with FindIndex, so on a duplicate every
-        // edit landed on the first occurrence and the second row could never be corrected while the
-        // UI reported the save succeeded.
+        // ApplyOne locates its target with FindIndex, so against an uncollapsed duplicate every edit would
+        // land on the first occurrence and the second row could never be corrected.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db, LegacyDuplicateRegisterJson);
         var controller = NewController(db);
@@ -188,10 +178,9 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_TwoConfirmedGendersOnOneCharacter_KeepsTheFirstOccurrencesValue()
     {
-        // The deliberate conflict decision (argued in full at CharacterRegisterMerge.CollapseDuplicate):
-        // provenance is per FIELD but the only timestamp is per REGISTER, so nothing says which
-        // confirmation came later and "most recent wins" is not available. First-in-order is what
-        // ApplyOne's FindIndex already resolved to, so it changes the fewest observable answers.
+        // The deliberate conflict decision (argued at CharacterRegisterMerge.CollapseDuplicate): provenance
+        // is per FIELD but the only timestamp is per REGISTER, so "most recent wins" is not available.
+        // First-in-order is what ApplyOne's FindIndex picks, so it changes the fewest observable answers.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db, """
             {
@@ -224,8 +213,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public void Get_WireShape_IsCamelCase()
     {
-        // The API calls AddControllers() with no naming-policy override, so the wire contract c2 codes
-        // against is System.Text.Json's web default. Pin the exact property names.
+        // The API calls AddControllers() with no naming-policy override, so the client's wire contract is
+        // System.Text.Json's web default. Pin the exact property names.
         var dto = new CharacterRegisterDto(
             Guid.Empty,
             HasRegister: true,
@@ -244,7 +233,7 @@ public class CharacterRegisterEndpointTests
                      "\"name\"", "\"gender\"", "\"role\"", "\"description\"", "\"aliases\"",
                      "\"isCharacter\"", "\"isAuthorAdded\"", "\"genderConfirmed\"",
                      "\"aliasesConfirmed\"", "\"isCharacterConfirmed\"",
-                     // be-c03's coverage summary, the contract c01's quiet line of fact reads.
+                     // The coverage summary the client's coverage line reads.
                      "\"coverage\"", "\"totalChapters\"", "\"coveredChapters\"", "\"pendingChapters\"",
                      "\"staleChapters\"", "\"unscannableChapters\"", "\"isComplete\"", "\"lastScannedAt\""
                  })
@@ -253,17 +242,11 @@ public class CharacterRegisterEndpointTests
         }
     }
 
-    // ── Coverage (automatic-coverage plan, be-c03) ──────────────────────────────────────────────
-    //
-    // Coverage is automatic and invisible - each chapter contributes the first time an analysis that
-    // reads the register (PromptFactory.RendersCharacterRegister: Proofread, LiteraryAnalysis, QA,
-    // Synopsis) runs against it, one chapter per such analysis - so the only thing standing between
-    // the author and a register silently built from 3 of 40 chapters is this report. Every count below
-    // has to come from the SAME
-    // persisted ledger the scan path writes (CharacterRegister.ScannedChapters) through the SAME
-    // predicate it re-scans on (CharacterRegisterCoverage.IsCoveredAndFresh); the end-to-end proof
-    // that the reporter and the writer agree lives in CharacterRegisterCoverageTests, where a real
-    // scan is run and then reported.
+    // Coverage is automatic and invisible: a chapter contributes when an analysis that reads the register
+    // (PromptFactory.RendersCharacterRegister: Proofread, LiteraryAnalysis, QA, Synopsis) runs against it,
+    // so this report is all that tells the author a register was built from 3 of 40 chapters. Counts come
+    // from the persisted ledger (CharacterRegister.ScannedChapters) through the re-scan predicate
+    // CharacterRegisterCoverage.IsCoveredAndFresh; CharacterRegisterCoverageTests proves reporter and writer agree.
 
     private static readonly DateTimeOffset ScanStamp = new(2026, 8, 6, 10, 0, 0, TimeSpan.Zero);
 
@@ -283,11 +266,9 @@ public class CharacterRegisterEndpointTests
         db.Chapters.Add(chapter);
         await db.SaveChangesAsync();
 
-        // AppDbContext's SaveChanges override stamps Chapter.UpdatedAt itself, so a value assigned here
-        // would be silently replaced. The ledger fixtures below are therefore built from the PERSISTED
-        // stamp, which is also what the scan path does - it reads the chapter's UpdatedAt back rather
-        // than assuming one. A test that made a stamp up would classify every chapter as stale and the
-        // "covered" assertions would be unreachable.
+        // AppDbContext's SaveChanges override stamps Chapter.UpdatedAt itself, replacing any value assigned
+        // here, so the ledger fixtures use the PERSISTED stamp, as the scan path does. A made-up stamp would
+        // classify every chapter stale and make the "covered" assertions unreachable.
         return new SeededChapter(chapter.Id, chapter.UpdatedAt);
     }
 
@@ -331,8 +312,7 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_Coverage_CountsTheChaptersTheLedgerRecorded_AndReportsTheRestAsPending()
     {
-        // The honest headline: 1 of 3, not "the register exists" (which is all the surface could say
-        // before) and not 3 of 3 (which is what a count derived from the character list would imply).
+        // The honest headline: 1 of 3 chapters covered, not a count derived from the character list.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         var chapter1 = await AddChapterAsync(db, bookId, 1, "רונית פתחה את הדלת.");
@@ -381,10 +361,9 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_Coverage_AnEmptyChapterIsReportedUnscannable_SoCompleteIsReachable()
     {
-        // THE PREDICATE-SATISFIABILITY POINT. An empty chapter is refused by the analysis pipeline
-        // outright ("No chapter text to analyze"), so it can never enter the ledger. Counted as
-        // outstanding it would hold the book at 1 of 2 forever and the author would be told coverage
-        // is still growing when nothing can grow it.
+        // The analysis pipeline refuses an empty chapter outright ("No chapter text to analyze"), so it can
+        // never enter the ledger. Counted as outstanding it would hold the book at 1 of 2 forever, telling
+        // the author coverage is still growing when nothing can grow it.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         var written = await AddChapterAsync(db, bookId, 1, "רונית פתחה את הדלת.");
@@ -407,10 +386,9 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_Coverage_AWatermarkOnlyChapterIsUnscannable_NotPending()
     {
-        // "Blank" has to mean what the analysis path means by it: the Syncfusion trial watermark is
-        // stripped before any text is read, so a chapter holding only a watermark is non-blank in the
-        // column and empty to every analysis. A cheaper IsNullOrWhiteSpace(ContentText) test would file
-        // it under pending and never let this book reach complete.
+        // "Blank" means what the analysis path means: the Syncfusion trial watermark is stripped before any
+        // text is read, so a watermark-only chapter is non-blank in the column and empty to every analysis.
+        // An IsNullOrWhiteSpace(ContentText) test would file it under pending and never reach complete.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         await AddChapterAsync(db, bookId, 1, WatermarkOnlyChapter);
@@ -476,22 +454,11 @@ public class CharacterRegisterEndpointTests
         Assert.False(c.IsComplete);
     }
 
-    // ── The two-phase coverage read (fix-plan be-c01) ────────────────────────────────────────────
-    //
-    // BuildCoverageAsync used to project ContentText for EVERY chapter of the book, on every register
-    // GET and on every PATCH response - on an 80-chapter book, the whole manuscript pulled into memory
-    // to render one dashboard card, twice per panel open. It now projects {Id, UpdatedAt} for every
-    // chapter and fetches ContentText only for the chapters whose bucket that text can still change.
-    //
-    // WHY THE FIRST TWO TESTS DRIVE CharacterRegisterCoverage.SummarizeAsync DIRECTLY, INSTEAD OF THE
-    // ENDPOINT. The optimisation is exact BY CONSTRUCTION: a covered-and-fresh chapter is classified
-    // before IsScannable is ever reached, so no reported number can differ between reading that
-    // chapter's text and not reading it. That is the whole point of the change - and it is also why
-    // "the totals are the same" is a vacuous assertion here, since it passes identically against the
-    // old code and the new. The only observer that can tell the two apart is the read itself, so these
-    // two assert on the loader: whether it was called at all, and which chapter ids it was given.
-    // Against the old code neither assertion could even be written; there was no loader, and every
-    // chapter's prose was fetched unconditionally.
+    // The two-phase coverage read: BuildCoverageAsync projects {Id, UpdatedAt} for every chapter and
+    // fetches ContentText only for chapters whose bucket that text can still change, so a register GET or
+    // PATCH does not pull the whole manuscript into memory. The next two tests drive SummarizeAsync directly:
+    // a covered-and-fresh chapter is classified before IsScannable, so the totals match whether its text is
+    // read or not, and only the loader (called, with which ids) can observe the difference.
 
     /// <summary>
     /// A phase-2 fetch that answers from a fixture and REMEMBERS what it was asked for. The Calls list
@@ -534,8 +501,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Coverage_OnAFullyCoveredBook_ReadsNoChapterTextAtAll()
     {
-        // THE COST FIX ITSELF. Every chapter has a fresh ledger line, so nothing the prose could say
-        // can move a single number - and the read must therefore not go and get it.
+        // Every chapter has a fresh ledger line, so nothing the prose could say can move a single number,
+        // and the read must therefore not fetch it.
         var chapters = new[] { NewChapterVersion(), NewChapterVersion(), NewChapterVersion() };
         var loader = new RecordingContentTextLoader(new Dictionary<Guid, string?>());
 
@@ -564,8 +531,8 @@ public class CharacterRegisterEndpointTests
     public async Task Coverage_FetchesChapterTextForExactlyTheChaptersTheLedgerMissed()
     {
         // The other half of exactness. Deferring too much would be a wrong ANSWER (a pending chapter
-        // with no text loaded reads as unscannable); deferring too little would be the cost this fix
-        // exists to remove. So the assertion is the exact id set, in ONE round trip.
+        // with no text loaded reads as unscannable); deferring too little reads prose the answer does not
+        // need. So the assertion is the exact id set, in ONE round trip.
         var covered = NewChapterVersion();
         var stale = NewChapterVersion();
         var pending = NewChapterVersion();
@@ -601,15 +568,10 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_Coverage_ACoveredChapterWhoseTextIsUnreadable_StaysCovered()
     {
-        // THE INVARIANT THE DEFERRED LOAD RESTS ON, pinned deliberately. Summarize answers COVERED
-        // before it ever asks IsScannable, which is the only reason a covered chapter's text can be
-        // left unread. Swap those two precedence rules and this book silently reports 0 covered / 1
-        // unscannable - and worse, it would be reclassifying against a null that was never fetched.
-        //
-        // The state is synthetic: through the app, replacing a chapter's text also moves its UpdatedAt,
-        // which sends the line stale (see AChapterEmptiedAfterItContributed above). This test is not
-        // claiming the state is reachable - it is holding the branch ORDER still, because the two-phase
-        // read now depends on it and nothing else would fail if it changed.
+        // The deferred load rests on Summarize answering COVERED before it asks IsScannable. Swap them and this
+        // book reports 0 covered / 1 unscannable, classified against text that was never fetched. The state is
+        // synthetic (in the app, replacing a chapter's text moves its UpdatedAt and sends the line stale);
+        // the test holds the branch ORDER still.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         var covered = await AddChapterAsync(db, bookId, 1, WatermarkOnlyChapter);
@@ -629,17 +591,9 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Get_Coverage_ThroughTheRealService_StillSeparatesAllFourBuckets_IncludingUnscannableAfterARealScan()
     {
-        // THE WIRING PROOF for the reshaped query, end to end through the controller rather than
-        // against a hand-supplied loader. It is the PENDING and STALE counts that carry it: a chapter
-        // whose ContentText did not arrive from phase 2 - never fetched, or fetched and returned under
-        // the wrong key - reads as having no text and is filed UNSCANNABLE. So a book that still
-        // reports one pending and one stale is a book whose second query ran, was scoped to the right
-        // chapters, and was joined back correctly.
-        //
-        // It also carries the unscannable-after-a-real-scan case (chapter 5) inside the same mixed
-        // book, which the existing four-state test does not: that chapter has a ledger line AND
-        // unreadable text, so it exercises the precedence rule in the direction where UNSCANNABLE must
-        // beat STALE, alongside the direction where COVERED must beat UNSCANNABLE.
+        // The two-phase read through the controller: a chapter whose ContentText did not arrive from phase 2
+        // reads as textless and is filed UNSCANNABLE, so a pending and a stale one prove the second query ran
+        // and was joined back. Chapter 5 (a ledger line AND unreadable text): UNSCANNABLE beats STALE.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         var covered = await AddChapterAsync(db, bookId, 1, "רונית פתחה את הדלת.");
@@ -668,10 +622,8 @@ public class CharacterRegisterEndpointTests
             c.CoveredChapters + c.PendingChapters + c.StaleChapters + c.UnscannableChapters);
         Assert.False(c.IsComplete);
 
-        // The watermark-only chapter is the one that would regress most quietly: it is non-blank in the
-        // column, so a phase-2 fetch that silently returned nothing for it, and an IsNullOrWhiteSpace
-        // shortcut, both land it in the same bucket for the wrong reason. Its neighbours above are what
-        // make the count mean something.
+        // Chapter 4 (watermark only) is non-blank in the column yet unscannable, so an IsNullOrWhiteSpace
+        // shortcut would misfile it as pending; the bucket counts above are what catch that.
         Assert.Equal(ScanStamp, c.LastScannedAt);
     }
 
@@ -716,9 +668,8 @@ public class CharacterRegisterEndpointTests
     public async Task Get_Coverage_IgnoresLedgerLinesForChaptersThatNoLongerExist()
     {
         // The walk goes chapters -> ledger, never ledger -> count. A deleted chapter leaves its line
-        // behind (the ledger is never pruned, by design), and counting lines instead of chapters would
-        // let those orphans report coverage the book does not have - the classic shape of a status
-        // count that disagrees with what built it.
+        // behind (nothing prunes the ledger), and counting lines instead of chapters would let those
+        // orphans report coverage the book does not have.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
         await AddChapterAsync(db, bookId, 1, "רונית פתחה את הדלת.");
@@ -771,9 +722,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public async Task Patch_ResponseCarriesTheCoverage_ItDidNotChange()
     {
-        // The client replaces its whole register state from the PATCH response, so coverage has to be
-        // on it and has to be the real thing: an author edit neither advances nor retreats coverage
-        // (this writer carries the ledger through untouched), and a zeroed or omitted value here would
+        // The client replaces its whole register state from the PATCH response, so coverage must be on it
+        // and real: an author edit carries the ledger through untouched, and a zeroed or omitted value would
         // collapse the line to "0 of 2" on every save and silently recover on the next GET.
         using var db = NewDb();
         var bookId = await SeedBookAsync(db);
@@ -794,8 +744,6 @@ public class CharacterRegisterEndpointTests
         Assert.Equal(1, patched.Coverage.PendingChapters);
         Assert.Equal(ScanStamp, patched.Coverage.LastScannedAt);
     }
-
-    // ── PATCH ───────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
     public async Task Patch_UnknownBook_Is404()
@@ -857,7 +805,7 @@ public class CharacterRegisterEndpointTests
         Assert.True(entry.GenderConfirmed);
         Assert.NotNull(dto.UpdatedAt);
 
-        // Persisted, not just returned — and asserted by re-reading the register rather than by a
+        // Persisted, not just returned, and asserted by re-reading the register rather than by a
         // substring probe on the column, which would pass on any payload merely containing the word.
         var stored = await db.BookBibles.AsNoTracking().FirstAsync(b => b.BookId == bookId);
         Assert.True(CharacterRegisterService.TryDeserialize(stored.CharacterRegisterJson, out var persisted, out _));
@@ -1082,8 +1030,6 @@ public class CharacterRegisterEndpointTests
         Assert.Equal("{\"pov\":\"third-limited\"}", bible.StyleProfileJson);
     }
 
-    // ── d1 §4: the invalidation stamp as the analysis DTO reports it ─────────────────────────────
-
     private static AnalysisResult Result(AnalysisType type, DateTimeOffset createdAt) => new()
     {
         Id = Guid.NewGuid(),
@@ -1099,8 +1045,8 @@ public class CharacterRegisterEndpointTests
     [Fact]
     public void AnalysisDto_NoRegisterStamp_IsNeverStale()
     {
-        // Every register persisted before provenance shipped has a null stamp. It must read as "no
-        // staleness signal", not "everything is stale".
+        // A null register stamp (a register persisted before provenance) must read as "no staleness
+        // signal", not "everything is stale".
         var dto = AnalysisController.ToDto(Result(AnalysisType.Proofread, Stamp.AddDays(-1)), null);
         Assert.False(dto.CharacterRegisterStale);
     }
@@ -1120,10 +1066,9 @@ public class CharacterRegisterEndpointTests
     }
 
     /// <summary>
-    /// A READABLE SMOKE CHECK of the flag's type gate, and explicitly NOT the guard on it (c04). Both
-    /// sides here are hand-authored and only 7 of AnalysisType's 12 members are named, so a newly added
-    /// register-reading type moves nothing red in this table - it is simply absent from it. The real
-    /// oracle is
+    /// A READABLE SMOKE CHECK of the flag's type gate, and explicitly NOT the guard on it. Both sides here
+    /// are hand-authored and only 7 of AnalysisType's 12 members are named, so a newly added
+    /// register-reading type turns nothing red in this table. The real oracle is
     /// <c>CharacterRegisterReadingTypeSetTests.EveryAnalysisType_LoadGate_RenderGate_AndStaleFlag_Agree</c>,
     /// which enumerates <c>Enum.GetValues&lt;AnalysisType&gt;()</c> and probes the rendered prompt, the
     /// real context build and this flag for EVERY member. Do not grow this table instead of that one.

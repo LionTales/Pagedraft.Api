@@ -16,27 +16,20 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The context-budget guard on the product chat prompt (chatbot phase A, g1 finding F2).
+/// The context-budget guard on the product chat prompt. Ollama truncates an over-long prompt from the
+/// START, where the grounding rule and the guide text sit, so an overrun does not fail: it returns an
+/// answer from the model's own priors that still reports <c>isGrounded=true</c> and still cites guides.
 ///
-/// <para>WHAT THESE TESTS DEFEND. Ollama truncates an over-long prompt from the START, which is where
-/// the grounding rule and the guide text sit, so an overrun does not fail - it returns a confident
-/// answer from the model's own priors while the response still reports <c>isGrounded=true</c> and
-/// still carries guide-id citations. g1 measured the Hebrew worst case at 90.9% of the window and
-/// never exercised it live (every measured request had an empty history), so nothing but these tests
-/// stands between a long Hebrew conversation and a silently ungrounded answer.</para>
+/// <para>What matters most is the DROP ORDER: history goes first, guides only as a last resort. A
+/// "nothing was dropped" assertion needs a paired case that proves the same input would otherwise
+/// have been there, because a trim test whose fixture never reached the budget passes for the wrong
+/// reason.</para>
 ///
-/// <para>THE PROPERTY THAT MATTERS MOST IS THE DROP ORDER, not the fact that something was dropped:
-/// history goes first and guides only as a last resort. Each "nothing was dropped" assertion below is
-/// paired with a case that PROVES the same input would otherwise have been there, because a trim test
-/// whose fixture never reached the budget passes for the wrong reason.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK: the router is stubbed and every number is computed from the
-/// real shipped corpus.</para>
+/// <para>No model, no GPU, no network: the router is stubbed and the guide sizes come from the real
+/// shipped corpus.</para>
 /// </summary>
 public class ProductChatBudgetTests
 {
-    // ─── Shared fixtures (also used by ProductChatServiceTests) ─────────────────────────────────
-
     /// <summary>
     /// Mirrors the shipped <c>Ai:ProviderSettings:Ollama_ProductChat</c> and
     /// <c>Ai:FeatureModels:ProductChat</c> so the budget resolves through the SAME rungs production
@@ -57,21 +50,14 @@ public class ProductChatBudgetTests
     };
 
     /// <param name="routingEnabled">
-    /// WHETHER THIS SERVICE APPLIES THE ROUTER'S ANSWER (g2). DEFAULT FALSE, which is not the shipped
-    /// config value: <c>appsettings.json</c> ships <c>true</c> since g2, and this parameter deliberately
-    /// does NOT follow it. Every byte-identity pin in this suite is written against the Union prompt, and
-    /// a helper that quietly switched them all to a routed one would turn a fence into a moving target.
-    /// A test that wants the routed behaviour passes <c>true</c> here, so which prompt a test measures is
-    /// readable at its own call site rather than in this file.
+    /// Whether the service applies the router's answer. Defaults to FALSE although
+    /// <c>appsettings.json</c> ships <c>true</c>: the byte-identity pins are written against the Union
+    /// prompt, so a test that wants the routed prompt passes <c>true</c> at its own call site.
     /// </param>
     /// <param name="englishProductDocumentsFloor">
-    /// The English product documents floor (g3d/gate 4). DEFAULT NULL MEANS THE SHIPPED VALUE, and SINCE
-    /// GATE RUN 5 THE SHIPPED VALUE IS 0 - the withholding is OFF, so a service built here withholds on no
-    /// turn, which is the posture production runs. A test that wants to exercise the mechanism passes
-    /// <c>ProductChatRouter.RolledBackEnglishProductDocumentsFloor</c> explicitly, so "this test measures a
-    /// lever that is not shipped on" is readable at its own call site rather than in this file - the same
-    /// convention <paramref name="routingEnabled"/> follows. Read
-    /// <c>ProductChatRouter.EnglishProductDocumentsFloor</c> for why it was rolled back.
+    /// Null means the shipped value, 0: the withholding is off, as in production. A test of the
+    /// mechanism passes <c>ProductChatRouter.RolledBackEnglishProductDocumentsFloor</c> at its call site.
+    /// <c>ProductChatRouter.EnglishProductDocumentsFloor</c> says why it is off.
     /// </param>
     internal static ProductChatService Service(
         Mock<IAiRouter> router,
@@ -88,9 +74,8 @@ public class ProductChatBudgetTests
             ProductChatCorpusTests.NullLoggerFor<GuidesCorpusReader>());
         return new ProductChatService(
             reader, router.Object, Microsoft.Extensions.Options.Options.Create(aiOptions ?? AiConfig()),
-            // NEVER-CALLED BY DEFAULT: every phase-A test sends no bookId, and this stub throws if one
-            // ever reaches it, so a request that silently gained a book context would fail loudly here
-            // rather than quietly changing what a phase-A test measures.
+            // The default reader throws if reached, so a book-less request that silently gained a
+            // book context fails loudly rather than quietly changing what the test measures.
             bookContext ?? new ThrowingBookChatContextReader(),
             logger,
             capture: null,
@@ -148,7 +133,7 @@ public class ProductChatBudgetTests
 
     private const string HebrewQuestion = "איך מייצאים את הספר שלי?";
 
-    /// <summary>Eight turns at the per-turn character cap: g1's F2 worst case, in Hebrew.</summary>
+    /// <summary>Eight turns at the per-turn character cap: the Hebrew worst case.</summary>
     private static List<ProductChatTurnDto> FullHebrewHistory() =>
         Enumerable.Range(1, ProductChatService.MaxHistoryTurns)
             .Select(i => new ProductChatTurnDto(
@@ -159,12 +144,9 @@ public class ProductChatBudgetTests
     private static IReadOnlyList<GuideDocument> HebrewSelection() =>
         GuideSelector.Select(HebrewQuestion, ProductChatCorpusTests.LoadRealCorpus().Documents, "he");
 
-    // ─── The budget itself ──────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE BOUND IS DERIVED FROM CONFIG, NOT HARD-CODED. A literal 14336 in the service would keep
-    /// claiming to protect a window that had been re-tuned underneath it, which is the failure mode
-    /// this codebase has hit before with a stale budget constant.
+    /// The bound is derived from config, not hard-coded: a literal in the service would keep claiming to
+    /// protect a window that had been re-tuned underneath it.
     /// </summary>
     [Fact]
     public void TheInputBudget_IsDerivedFromTheConfiguredWindowAndOutputReserve()
@@ -185,10 +167,9 @@ public class ProductChatBudgetTests
     }
 
     /// <summary>
-    /// THE ESTIMATE IS CALIBRATED AGAINST A REAL TOKENIZER READING, and biased HIGH. g1 measured
-    /// 17,919 chars of Hebrew guide text (71% Hebrew letters) at 8,358 real tokens on qwen3.5:9b. An
-    /// estimator that came in UNDER that number would authorise a prompt the runtime then truncates,
-    /// which is the whole failure this guard exists to stop.
+    /// The estimate is calibrated against a real tokenizer reading and biased HIGH: 17,919 chars of
+    /// Hebrew guide text (71% Hebrew letters) cost 8,358 real tokens on qwen3.5:9b. An estimator under
+    /// that number would authorise a prompt the runtime then truncates.
     /// </summary>
     [Fact]
     public void TheTokenEstimate_IsAtOrAboveG1sMeasuredHebrewGuideCost()
@@ -211,7 +192,7 @@ public class ProductChatBudgetTests
 
     /// <summary>
     /// Hebrew is counted at its OWN rate, so an English turn whose selection dragged in a Hebrew twin
-    /// (g1 F3 measured that in 25% of English selections) is not under-counted by a Latin-only rate.
+    /// is not under-counted by a Latin-only rate.
     /// </summary>
     [Fact]
     public void TheTokenEstimate_CountsHebrewSeparatelyFromLatin()
@@ -224,15 +205,12 @@ public class ProductChatBudgetTests
         Assert.Equal(hebrew + latin, ProductChatBudget.EstimateTokens(new string('ש', 1000) + new string('a', 1000)));
     }
 
-    // ─── Trimming: the drop ORDER ───────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE CASE g1 COULD NOT OBSERVE LIVE: a Hebrew turn whose guides and full eight-turn history do
-    /// not both fit. Every guide survives and the history is what goes.
+    /// A Hebrew turn whose guides and full eight-turn history do not both fit: every guide survives
+    /// and the history is what goes.
     ///
-    /// <para>The budget is derived from the fixture rather than hard-coded: it is the real cost of
-    /// this selection plus a little slack, so the guides fit and the history cannot. The paired
-    /// assertion below the trim proves the history was genuinely there to lose.</para>
+    /// <para>The budget is the real cost of this selection plus a little slack, so the guides fit and
+    /// the history cannot. The paired assertion below the trim proves the history was there to lose.</para>
     /// </summary>
     [Fact]
     public void WhenThePromptIsTooLarge_TheHistoryIsDropped_AndEveryGuideSurvives()
@@ -290,8 +268,8 @@ public class ProductChatBudgetTests
 
     /// <summary>
     /// GUIDES ARE THE LAST THING GIVEN UP, and the LOWEST-ranked one goes first. Reached only when the
-    /// history is already gone, and never below one guide: an answer with no guide is not an answer
-    /// this feature is willing to give, and dropping a guide is announced rather than silent.
+    /// history is already gone, and never below one guide: a guides answer has nothing to ground on
+    /// without one, and dropping a guide is announced rather than silent.
     /// </summary>
     [Fact]
     public void OnlyAfterTheHistoryIsGone_IsTheLowestRankedGuideDropped_AndNeverTheLastOne()
@@ -315,15 +293,12 @@ public class ProductChatBudgetTests
     }
 
     /// <summary>
-    /// THE SHIPPED CORPUS AT THE SHIPPED WINDOW, against the heaviest thing that can be asked of it:
-    /// the four LARGEST Hebrew guides plus a full eight-turn history at the per-turn cap. This is g1's
-    /// F2 scenario re-run against the corpus as it stands, and it no longer fits - which is the point.
-    /// What must hold is that all four guides still reach the model and the prompt ends up inside the
-    /// budget; the history absorbs the whole overrun.
+    /// The shipped corpus at the shipped window, against the heaviest load: the four LARGEST Hebrew
+    /// guides plus a full eight-turn history at the per-turn cap. All four guides must reach the model
+    /// and the prompt must end inside the budget; the history absorbs the whole overrun.
     ///
-    /// <para>This test is also the corpus's early-warning line. If the guides grow to the point where
-    /// they alone cannot fit beside a question, it fails here - at build time, naming the guides - and
-    /// not in production as an answer that is quietly no longer grounded.</para>
+    /// <para>If the guides grow until they alone cannot fit beside a question, this fails at build
+    /// time, naming the guides, rather than in production as a quietly ungrounded answer.</para>
     /// </summary>
     [Fact]
     public void TheLargestHebrewGuides_AllSurviveAFullHistory_AtTheShippedWindow()
@@ -354,10 +329,8 @@ public class ProductChatBudgetTests
         Assert.True(fitted.EstimatedTokens <= budget);
     }
 
-    // ─── Through the service ────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE REAL PATH, not just the pure composer: a Hebrew question with a full history against a
+    /// Through the service, not just the pure composer: a Hebrew question with a full history against a
     /// window too small for both. The guides reach the model; the conversation does not.
     /// </summary>
     [Fact]
@@ -378,7 +351,7 @@ public class ProductChatBudgetTests
 
         var instruction = Assert.Single(captured).Instruction!;
 
-        // Every selected guide is still in the prompt, by id AND by its real text.
+        // Every selected guide is still in the prompt, by id (its header line).
         Assert.Equal(4, guides.Count);
         Assert.All(guides, g => Assert.Contains($"{ProductChatPrompt.GuideHeaderPrefix}{g.Id} lang={g.Lang} ===", instruction, StringComparison.Ordinal));
         Assert.Contains(ProductChatPrompt.SystemMessage("he"), instruction, StringComparison.Ordinal);
@@ -394,9 +367,8 @@ public class ProductChatBudgetTests
     }
 
     /// <summary>
-    /// The trim is LOGGED, naming what was given up. A prompt that quietly shed its context is
-    /// indistinguishable from one that never had any once the answer comes back, and this codebase has
-    /// shipped silent fail-safes before.
+    /// The trim is LOGGED, naming what was given up: once the answer comes back, a prompt that quietly
+    /// shed its context is indistinguishable from one that never had any.
     /// </summary>
     [Fact]
     public async Task ATrimIsLoggedAtWarning_NamingTheTurnsDroppedAndTheGuidesKept()
@@ -457,7 +429,7 @@ public class ProductChatBudgetTests
     }
 
     /// <summary>The prompt size and the budget it was measured against are on the success log line, so
-    /// a live run can report headroom without re-deriving it (g1 had to parse it out of a char count).</summary>
+    /// a live run can report headroom without re-deriving it from a char count.</summary>
     [Fact]
     public async Task ThePromptSizeAndBudget_AreLoggedOnASuccessfulAnswer()
     {

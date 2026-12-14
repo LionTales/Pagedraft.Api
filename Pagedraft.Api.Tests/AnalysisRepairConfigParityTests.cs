@@ -13,10 +13,10 @@ namespace Pagedraft.Api.Tests;
 /// <summary>
 /// Guards the documented parity contract between <c>Pagedraft.Api/appsettings.json</c> and
 /// <c>Pagedraft.Api/appsettings.Production.json</c> for <c>Ai:AnalysisRepair:PerType</c>
-/// (docs/ANALYSIS_OUTPUT_REPAIR.md §4.1; the Production block comment says this block "MIRRORS base
-/// appsettings.json"). Nothing at runtime enforces that mirror - Production.json fully overrides
-/// (not merges with) the base file's Ai:AnalysisRepair block, so an edit to one PerType map that
-/// forgets the other silently drifts the per-analysis-type repair gate between environments. This
+/// (docs/ANALYSIS_OUTPUT_REPAIR.md §4.1; the Production block repeats the base block). Nothing at
+/// runtime enforces that repeat - configuration layers the two files key by key, so an edit to one
+/// PerType map that forgets the other silently drifts the per-analysis-type repair gate between
+/// environments. This
 /// test loads both files independently (mirroring the FindUpward + AddJsonFile pattern used by
 /// LanguageEngine/AnalysisRepairSmokeTests.cs) and asserts the two PerType maps are equal - same
 /// keys, same bool values.

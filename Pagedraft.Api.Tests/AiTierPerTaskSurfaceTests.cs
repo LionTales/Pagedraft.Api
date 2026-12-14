@@ -22,13 +22,9 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE PER-TASK ENDPOINTS (tier-ux-rework c1): GET reports every user-facing task, PUT writes either one
-/// task or the book default, DELETE clears one task back to inheritance.
-///
-/// In the same environment collection as the rest of the tier surface, because the readiness checks these
-/// exercise consult the process-wide <c>AI_{PROVIDER}_APIKEY</c> variables.
-///
-/// Class named *AiTier* so the standing deterministic filter picks it up.
+/// The per-task endpoints: GET reports every user-facing task, PUT writes one task or the book default,
+/// DELETE clears one task back to inheritance. In the tier environment collection because the readiness
+/// checks consult the process-wide <c>AI_{PROVIDER}_APIKEY</c> variables.
 /// </summary>
 [Collection(AiTierEnvironmentCollection.Name)]
 public class AiTierPerTaskEndpointTests
@@ -76,8 +72,8 @@ public class AiTierPerTaskEndpointTests
     private static BookAiTierTaskDto TaskOf(BookAiTierDto dto, AiTaskType task) =>
         dto.Tasks.Single(t => t.Task == task.ToString());
 
-    /// <summary>The read model covers exactly the tasks the surface offers - never more, never fewer, and in
-    /// a stable order so the toggles do not reshuffle between requests.</summary>
+    /// <summary>The read model covers exactly the tasks the surface offers, in a stable order so the toggles
+    /// do not reshuffle between requests.</summary>
     [Fact]
     public async Task TheReadModel_CoversExactlyTheUserFacingTasks()
     {
@@ -92,9 +88,8 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// THE ROUND TRIP. One task opts in; it reads back as stored AND effective, and every other task is
-    /// untouched with a NULL stored tier - null being "inherits", which is what makes a later default change
-    /// reach it.
+    /// One task opts in and reads back as stored and effective; the other tasks keep a null stored tier,
+    /// meaning "inherits", which is what lets a later default change reach them.
     /// </summary>
     [Fact]
     public async Task SettingOneTask_StoresAndReadsBackThatTaskOnly()
@@ -110,20 +105,19 @@ public class AiTierPerTaskEndpointTests
         Assert.Equal("thinking", TaskOf(put, AiTaskType.Proofread).EffectiveTier);
         Assert.Null(TaskOf(put, AiTaskType.LinguisticAnalysis).StoredTier);
         Assert.Equal("fast", TaskOf(put, AiTaskType.LinguisticAnalysis).EffectiveTier);
-        // The BOOK default is untouched by a per-task write.
+        // A per-task write leaves the book default alone.
         Assert.Equal("fast", put.Tier);
 
-        // ... and it survives a fresh read rather than only living in the response.
+        // The write survives a fresh read, not only the response.
         var get = Ok(await controller.GetAiTier(bookId, CancellationToken.None));
         Assert.Equal("thinking", TaskOf(get, AiTaskType.Proofread).StoredTier);
         Assert.Equal("fast", TaskOf(get, AiTaskType.LinguisticAnalysis).EffectiveTier);
     }
 
     /// <summary>
-    /// THE DECIDED SEMANTICS, TESTED RATHER THAN ASSUMED: setting the BOOK DEFAULT leaves explicit per-task
-    /// overrides alone. The task that said "fast" keeps saying fast while the tasks that never expressed a
-    /// preference follow the new default. The opposite behaviour (a default write that clears overrides) would
-    /// silently discard a deliberate choice from a control the user was not touching, with no undo.
+    /// Setting the book default leaves explicit per-task overrides alone: the task that said "fast" keeps
+    /// fast, and tasks with no preference follow the new default. A default write that cleared overrides
+    /// would silently discard a deliberate choice from a control the user was not touching, with no undo.
     /// </summary>
     [Fact]
     public async Task SettingTheBookDefault_DoesNotClobberPerTaskOverrides()
@@ -141,11 +135,11 @@ public class AiTierPerTaskEndpointTests
         Assert.Equal("thinking", dto.Tier);
         Assert.Equal("fast", TaskOf(dto, AiTaskType.Proofread).StoredTier);
         Assert.Equal("fast", TaskOf(dto, AiTaskType.Proofread).EffectiveTier);
-        // The task with no override of its own DOES follow the new default - otherwise the default is inert.
+        // The task with no override follows the new default; otherwise the default is inert.
         Assert.Null(TaskOf(dto, AiTaskType.LinguisticAnalysis).StoredTier);
         Assert.Equal("thinking", TaskOf(dto, AiTaskType.LinguisticAnalysis).EffectiveTier);
 
-        // And the run-time lookup agrees with what the surface just claimed, per task.
+        // The run-time lookup agrees with the surface, per task.
         Assert.Equal(AiTier.Fast, await BookAiTierResolver.ResolveAsync(
             db, bookId, AiTaskType.Proofread, NullLogger.Instance, CancellationToken.None));
         Assert.Equal(AiTier.Thinking, await BookAiTierResolver.ResolveAsync(
@@ -185,9 +179,9 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// THE 409, PER TASK. A task the allowlist does not let the tier move cannot be opted in: accepting it
-    /// would store an intent that provably cannot run, which is the silent lie the endpoint exists to close.
-    /// The book default is untouched by the rejection.
+    /// A task the allowlist does not let the tier move cannot be opted in: accepting it would store an
+    /// intent that cannot run, the silent lie the 409 exists to close. The rejection leaves the book default
+    /// untouched.
     /// </summary>
     [Theory]
     [InlineData(nameof(AiTaskType.LineEdit))]
@@ -207,10 +201,10 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// THE Proofread_en NO-GO, ENFORCED ON THE WRITE PATH. An ENGLISH book cannot opt Proofread into the
-    /// thinking tier, because the <c>Proofread_en</c> language rung outranks the tier rung and the route
-    /// provably would not move. LinguisticAnalysis on the SAME book is accepted, because it does move - which
-    /// is what makes this a per-task answer rather than a blanket "English cannot think".
+    /// The <c>Proofread_en</c> NO-GO on the write path: an English book cannot opt Proofread into thinking,
+    /// because the <c>Proofread_en</c> language rung outranks the tier rung and the route would not move.
+    /// LinguisticAnalysis on the same book is accepted because it does move, so the answer is per task, not a
+    /// blanket "English cannot think".
     /// </summary>
     [Fact]
     public async Task AnEnglishBook_CannotOptProofreadIntoThinking_ButCanOptLinguisticAnalysisIn()
@@ -230,14 +224,11 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// The per-task readiness is reported on the READ model too, so the toggle can render
-    /// disabled-with-reason instead of discovering the 409 by trying.
-    ///
-    /// TIER-UX-REWORK C2 SPLIT THE REASON. c1 answered "routeNotConfigured" for both an English Proofread and
-    /// a non-allowlisted task, which is true about ROUTING and useless as COPY: "this deployment has not
-    /// configured the tier" and "English proofreading always stays fast" are different sentences with
-    /// different fixes, and the client renders one of them to a user. This pins that they are now different
-    /// tokens - and that the ordinary configured case is still plain "ready".
+    /// The read model reports per-task readiness, so the toggle can render disabled-with-reason instead of
+    /// discovering the 409 by trying. An English Proofread and a non-allowlisted task get their own tokens,
+    /// not "routeNotConfigured": "English proofreading always stays fast" and "this deployment has not
+    /// configured the tier" are different sentences with different fixes, and the client renders one to the
+    /// user. The configured case reads "ready".
     /// </summary>
     [Fact]
     public async Task TheReadModel_ReportsWhyATaskCannotThink()
@@ -258,11 +249,9 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// THE THIRD REASON, KEPT DISTINCT FROM THE OTHER TWO (c2). A HEBREW Proofread on a deployment whose tier
-    /// keys have been deleted - the documented kill-switch - still reads "routeNotConfigured": the token that
-    /// means an operator changed something and an operator can change it back. Without this fact the split
-    /// above could pass by renaming every not-ready answer, which would trade one collapsed reason for
-    /// another.
+    /// A Hebrew Proofread on a deployment whose tier keys were deleted, the documented kill-switch, reads
+    /// "routeNotConfigured": an operator changed something and can change it back. This keeps that reason
+    /// distinct from the design reasons the test above asserts.
     /// </summary>
     [Fact]
     public async Task AKillSwitchedDeployment_StillReportsRouteNotConfigured_NotTheDesignReasons()
@@ -282,15 +271,8 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// A PER-TASK OPT-IN MOVES EXACTLY ONE TASK. Everything on a fast Hebrew book reads fast; opting ONE task
-    /// into thinking moves that task's answer and leaves every sibling on the same book alone.
-    ///
-    /// This asserted the <c>processingLocation</c> token until be-c03 removed that field (declared on two DTOs
-    /// and in the design doc as the fact the consent copy could not be written without, read by nothing, and
-    /// unable to ground that copy anyway - it described the CURRENT tier, and consent asks about the one being
-    /// moved to). The behaviour it was pinning is unchanged and is now pinned through <c>effectiveTier</c>,
-    /// which since be-c01 answers "did this task's route actually move" directly and is the value the toggle
-    /// binds to, so the oracle got closer to what a user sees rather than weaker.
+    /// Everything on a fast Hebrew book reads fast; opting one task into thinking moves that task's
+    /// <c>EffectiveTier</c>, which answers "did this task's route actually move", and leaves its siblings.
     /// </summary>
     [Fact]
     public async Task OptingOneTaskIn_MovesThatTaskOnly_AndLeavesItsSiblingsFast()
@@ -312,18 +294,12 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// THE ENGLISH PROOFREAD ANSWER, END TO END ON THE READ MODEL (c2). The language rung outranks the tier
-    /// rung, so even with the book default on thinking this task never moves off the fast route - and the
-    /// payload says exactly that, in tokens, without naming the model that keeps it there.
-    ///
-    /// BE-C01 MOVED TWO OF THESE ASSERTIONS and they are the P0 itself, so the change is stated rather than
-    /// quietly applied. This task used to report <c>effectiveTier: "thinking"</c> (the storage resolver's
-    /// answer, passed through unclamped) AND <c>fallbackActive: true</c> beside a reason line saying it always
-    /// runs fast - the toggle rendered all three at once and highlighted the wrong word. It now reports the
-    /// tier that will actually route, and warns about nothing, because the book default is not a setting this
-    /// task could ever honour and its readiness token is the whole explanation. The visible-fallback
-    /// guarantee has NOT been weakened: the variant where the user really did opt this task in is asserted
-    /// immediately below, and the killed-route variants live in <c>AiTierEffectiveTierContractTests</c>.
+    /// The language rung outranks the tier rung, so with the book default on thinking an English Proofread
+    /// never leaves the fast route, and the payload says so in tokens without naming the model.
+    /// <c>EffectiveTier</c> is the clamped tier that will route, not the stored one, and the fallback flag
+    /// stays false: the book default is a setting this task could never honour, and its readiness token is
+    /// the whole explanation. Echoing the stored tier would highlight "thinking" beside a reason saying it
+    /// always runs fast. The killed-route variants live in <c>AiTierEffectiveTierContractTests</c>.
     /// </summary>
     [Fact]
     public async Task AnEnglishBooksProofread_StaysLocal_EvenWithTheBookDefaultOnThinking()
@@ -335,8 +311,8 @@ public class AiTierPerTaskEndpointTests
 
         var proofread = TaskOf(dto, AiTaskType.Proofread);
         Assert.Equal("languageAlwaysFast", proofread.ThinkingReadiness);
-        Assert.Equal("fast", proofread.EffectiveTier);  // be-c01: what will RUN, not what the book default says
-        Assert.False(proofread.FallbackActive);         // ... and nothing on this control claims otherwise
+        Assert.Equal("fast", proofread.EffectiveTier);  // what will run, not what the book default says
+        Assert.False(proofread.FallbackActive);
         // Not vacuous: the other allowlisted task on the SAME book does move.
         Assert.Equal("thinking", TaskOf(dto, AiTaskType.LinguisticAnalysis).EffectiveTier);
         Assert.False(TaskOf(dto, AiTaskType.LinguisticAnalysis).FallbackActive);
@@ -378,8 +354,8 @@ public class AiTierPerTaskEndpointTests
         Assert.Equal(nameof(AiTaskType.LinguisticAnalysis), row.TaskKey);
     }
 
-    /// <summary>Repeating a per-task write updates the ONE row rather than accumulating a second one - the
-    /// composite key is the identity, and a duplicate would make "which is it" a coin flip.</summary>
+    /// <summary>Repeating a per-task write updates the one row: the composite key is the identity, and a
+    /// duplicate would make "which is it" a coin flip.</summary>
     [Fact]
     public async Task WritingTheSameTaskTwice_UpdatesOneRow()
     {
@@ -404,12 +380,9 @@ public class AiTierPerTaskEndpointTests
     }
 
     /// <summary>
-    /// A book stored as thinking whose deployment cannot route it still reads back as VISIBLY falling back,
-    /// now with per-task tiers in the mix. Pinned because the fallback flag's definition had to change
-    /// (per-task tiers mean "the stored tier" is no longer one value) and the visible-degradation guarantee
-    /// must survive that change - and be-c01 changed the definition a SECOND time (effectiveTier is now the
-    /// tier that will actually route, so it reads "fast" here), which is precisely why the guarantee is
-    /// re-asserted rather than assumed.
+    /// A per-task opt-in to thinking on a deployment that cannot route it reads back as visibly falling
+    /// back. <c>EffectiveTier</c> is the tier that will actually route, so it reads "fast" here, and the
+    /// fallback flag is what keeps the degradation visible.
     /// </summary>
     [Fact]
     public async Task AKillSwitchedDeployment_StillReportsAVisibleFallback_ForAPerTaskOptIn()
@@ -431,29 +404,21 @@ public class AiTierPerTaskEndpointTests
         Assert.Equal("fast", dto.Tier);                                             // the book default never moved
         Assert.Equal("thinking", TaskOf(dto, AiTaskType.Proofread).StoredTier);     // ... but this task opted in
         Assert.Equal("fast", TaskOf(dto, AiTaskType.Proofread).EffectiveTier);      // ... and is NOT running it
-        // The BOOK-LEVEL flag stays FALSE (final-r02): it is a claim about the book DEFAULT, which is fast and
-        // is being honoured, and the book-default toggle is the only control that renders it. The visible
-        // fallback for this opt-in is the per-task flag below - the row that actually carries the "thinking".
+        // The book-level flag stays false: it is a claim about the book default, which is fast and honoured.
+        // This opt-in's visible fallback is the per-task flag, on the row that carries the "thinking".
         Assert.False(dto.FallbackActive);
-        // c2: the per-task form of the same fact, which is what the toggle renders now that the route list is
-        // gone from the wire - this task is set to thinking, it is not running it, and it says so.
         Assert.True(TaskOf(dto, AiTaskType.Proofread).FallbackActive);
         Assert.Equal("routeNotConfigured", TaskOf(dto, AiTaskType.Proofread).ThinkingReadiness);
     }
 }
 
 /// <summary>
-/// STALENESS IS KEYED ON THE TASK THAT BUILT THE PROFILES (tier-ux-rework c1) - the invariant the resolver's
-/// doc comment names as the reason it is shared code at all.
-///
-/// The two freshness consumers (<c>AnalysisContextService</c> for <c>ChapterStyleProfile.BuiltWithModel</c>,
-/// <c>StyleBaselineService</c> for <c>BookStyleBaseline.BuiltWithModel</c>) both ask about
-/// <see cref="AiTaskType.LinguisticAnalysis"/>, because that is the model those stamps name. Before per-task
-/// storage the tier was one value per book, so ANY tier change invalidated everything; now a flip on an
-/// unrelated task must leave these profiles alone, or every proofread setting change costs a book-wide
-/// rebuild - one extra LLM call per chapter, for nothing.
-///
-/// Class named *AiTier* so the standing deterministic filter picks it up.
+/// Staleness is keyed on the task that built the profiles, the invariant <c>BookAiTierResolver</c> is shared
+/// code for. The two freshness consumers (<c>AnalysisContextService</c> for
+/// <c>ChapterStyleProfile.BuiltWithModel</c>, <c>StyleBaselineService</c> for
+/// <c>BookStyleBaseline.BuiltWithModel</c>) both ask about <see cref="AiTaskType.LinguisticAnalysis"/>, the
+/// model those stamps name. A flip on an unrelated task must leave these profiles alone, or every proofread
+/// setting change costs a book-wide rebuild: one extra LLM call per chapter, for nothing.
 /// </summary>
 public class AiTierPerTaskStalenessKeyingTests
 {
@@ -468,11 +433,8 @@ public class AiTierPerTaskStalenessKeyingTests
         await db.SaveChangesAsync();
     }
 
-    /// <summary>
-    /// THE ASSERTION THE PLAN ASKS FOR: flipping PROOFREAD to thinking does not invalidate anything the
-    /// LINGUISTICANALYSIS tier built. Then the same flip ON LinguisticAnalysis does - which is what stops this
-    /// from passing because the gate broke rather than because the keying works.
-    /// </summary>
+    /// <summary>Flipping Proofread to thinking invalidates nothing the LinguisticAnalysis tier built. The same
+    /// flip on LinguisticAnalysis then does, so the test cannot pass because the gate broke.</summary>
     [Fact]
     public async Task AFlipOnOneTask_DoesNotInvalidateAnotherTasksProfiles()
     {
@@ -501,10 +463,9 @@ public class AiTierPerTaskStalenessKeyingTests
     }
 
     /// <summary>
-    /// The SAME keying through the book default, so the two rungs cannot drift apart: a LinguisticAnalysis
-    /// override of "fast" pins these profiles fresh even after the book default moves to thinking. Without
-    /// per-task precedence in the shared lookup this reads stale, which is the freshness gate firing on a tier
-    /// this task never ran at.
+    /// The same keying through the book default: a LinguisticAnalysis override of "fast" keeps these
+    /// profiles fresh after the book default moves to thinking. Without per-task precedence in the shared
+    /// lookup this reads stale, the freshness gate firing on a tier this task never ran at.
     /// </summary>
     [Fact]
     public async Task ATaskOverrideOfFast_KeepsProfilesFresh_AcrossABookDefaultFlip()
@@ -527,21 +488,17 @@ public class AiTierPerTaskStalenessKeyingTests
 }
 
 /// <summary>
-/// THE PRECEDENCE THIS TODO MUST NOT HAVE TOUCHED (tier-ux-rework c1). Per-task storage changes WHERE the
-/// tier comes from and nothing about how it RANKS, so the four-rung order - and specifically
-/// <c>{task}_{lang}</c> outranking <c>{task}_{tier}</c>, which IS the p2-4 <c>Proofread_en</c> NO-GO - is
-/// re-asserted here THROUGH the new storage rather than only through a hand-passed tier.
-///
-/// Class named *AiRouter* so the standing deterministic filter picks it up.
+/// Per-task storage changes where the tier comes from, not how it ranks: <c>{task}_{lang}</c> still
+/// outranks <c>{task}_{tier}</c>, which is the <c>Proofread_en</c> NO-GO. Asserted through the per-task
+/// storage, not only through a hand-passed tier.
 /// </summary>
 public class AiRouterPerTaskTierRegressionTests
 {
     /// <summary>
-    /// THE REGRESSION THE PLAN ASKS FOR, end to end: a per-task override of "thinking" stored DIRECTLY on an
-    /// English book's Proofread - bypassing the endpoint's 409, exactly as a legacy row, a hand edit, or a
-    /// later language change would - resolves as Thinking (the storage is honest) and STILL routes to the
-    /// local English model, because the language rung outranks the tier rung. The per-task override is not a
-    /// second way into the cloud for English proofreading.
+    /// A per-task "thinking" override stored directly on an English book's Proofread, bypassing the
+    /// endpoint's 409 as a legacy row, a hand edit or a later language change would, resolves as Thinking and
+    /// still routes to the local English model, because the language rung outranks the tier rung. The
+    /// override is not a second way into the cloud for English proofreading.
     /// </summary>
     [Theory]
     [InlineData("en")]
@@ -575,10 +532,8 @@ public class AiRouterPerTaskTierRegressionTests
             (selection.Provider, selection.Model));
     }
 
-    /// <summary>
-    /// The symmetric statement, so the test above cannot pass because the tier stopped working: the SAME
-    /// override on a HEBREW book does reach the cloud route.
-    /// </summary>
+    /// <summary>The control for the test above, so it cannot pass because the tier stopped working: the
+    /// same override on a Hebrew book does reach the cloud route.</summary>
     [Fact]
     public async Task TheSameOverrideOnAHebrewBook_DoesReachTheCloudRoute()
     {
@@ -605,10 +560,9 @@ public class AiRouterPerTaskTierRegressionTests
     }
 
     /// <summary>
-    /// A non-allowlisted task with a per-task override stored anyway (again: legacy row / hand edit) resolves
-    /// as Thinking and routes IDENTICALLY to Fast, because <c>AiTierPolicy.TieredTasks</c> is still the only
-    /// thing that decides whether the tier rung exists. Per-task storage is not a back door into the
-    /// allowlist.
+    /// A non-allowlisted task with a per-task override stored anyway (a legacy row or a hand edit) routes
+    /// identically on both tiers, because <c>AiTierPolicy.TieredTasks</c> alone decides whether the tier rung
+    /// exists. Per-task storage is not a back door into the allowlist.
     /// </summary>
     [Fact]
     public void ANonAllowlistedTask_RoutesIdentically_EvenWithAThinkingOverride()

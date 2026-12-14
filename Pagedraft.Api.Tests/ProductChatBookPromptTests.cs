@@ -8,15 +8,13 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The phase-B PROMPT: that phase A's is untouched when no book is in scope, that both scoped
-/// instructions travel when one is, and that the artifacts arrive typed and delimited enough to cite.
+/// The book-aware PROMPT: the book-less one is untouched when no book is in scope, both scoped
+/// instructions travel when one is, and the artifacts arrive typed and delimited enough to cite.
 ///
-/// <para>THE CENTRAL TEST IN THIS FILE IS THE BYTE-IDENTITY ONE, and it is written against a LITERAL
-/// rather than against a helper. Phase A's gate verdict (g4: 0 fabricated product behaviors in 48
-/// adjacent runs, 48 of 48 pivots intact; g5's voice pass on top of it) is a measurement of exactly
-/// those sentences and of nothing else. Phase B splits the string in three to swap the middle, which
-/// is a refactor that CANNOT be trusted to be lossless just because it looks lossless - so the
-/// reassembly is compared with a copy of the shipped text that was taken before the split.</para>
+/// <para>THE CENTRAL TEST IS THE BYTE-IDENTITY ONE, written against a LITERAL rather than a helper. A
+/// gate verdict measured exactly the book-less sentences, and the composer splits the string into pieces
+/// to swap the refusal and citation sentences, which cannot be trusted to be lossless because it looks
+/// lossless.</para>
 ///
 /// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE.</para>
 /// </summary>
@@ -26,15 +24,9 @@ public class ProductChatBookPromptTests
 
     public ProductChatBookPromptTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
 
-    // ─── The shipped book-LESS strings ──────────────────────────────────────────────────────────
-    //
-    // ORIGINALLY COPIED VERBATIM OUT OF THE SHIPPED SOURCE BEFORE THE PHASE-B SPLIT, which is what made
-    // them an INDEPENDENT witness to the split being lossless. g3 re-typed ONE SENTENCE of each of them
-    // BY HAND, out of ProductChatPromptBlocks.BookRefusalEn/He and never out of the composer: the "not
-    // available yet and is coming" refusal had been false since phase B taught Show to read the book, and
-    // g3 measured it reaching a real user on 5 of 102 turns. Everything around that sentence is still the
-    // pre-split copy, character for character, so what these literals witness is unchanged except in the
-    // one place the change was intended.
+    // The book-LESS strings, an INDEPENDENT witness to the composer: literals, never built from it. The
+    // refusal sentence of each is copied by hand from ProductChatPromptBlocks.BookRefusalEn/He, the rest
+    // is the shipped book-less text character for character.
 
     internal const string ShippedGroundingEn =
         "You are Show, the PageDraft product assistant. You write in the first person, warmly and " +
@@ -74,9 +66,9 @@ public class ProductChatBookPromptTests
         "ובלי דבר נוסף באותה שורה. " +
         "השב בעברית, כי השאלה נשאלה בעברית, גם אם מדריך שהשתמשת בו כתוב בשפה אחרת.";
 
-    /// <summary>final-r02's scoped instruction, the sentence that closed phase A's g3 HALT. It must
-    /// survive VERBATIM in BOTH modes: it is the one clause whose exact wording a gate verdict rests
-    /// on, and B's addition is a PARALLEL scope beside it rather than a rewrite of it.</summary>
+    /// <summary>The guides' scoped instruction. It must survive VERBATIM in BOTH modes: a gate
+    /// verdict rests on its exact wording, and the book scope is a PARALLEL clause beside it rather than
+    /// a rewrite of it.</summary>
     private const string FinalR02ScopedInstructionEn =
         "If the guides do not address the question, say so plainly. If another topic they DO cover is " +
         "genuinely relevant, name it and its guide id; if none is, a bare refusal is the whole " +
@@ -87,8 +79,6 @@ public class ProductChatBookPromptTests
         "לשאלה, ציין אותו לפי המזהה שלו; אם אין, די בסירוב בלבד. אל תרכיב ניחוש מתוך חומר שרק חלקית " +
         "רלוונטי.";
 
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
-
     private static GuideDocument Guide(string id = "export", string lang = "en")
         => new(id, "stage", "author", "2026-01-01", lang, $"50-{id}.{lang}.md", 50,
                new[] { "# Export" }, $"Body of {id}.");
@@ -97,12 +87,10 @@ public class ProductChatBookPromptTests
         BookArtifactKind kind, string reference, string text = "text", double rank = 0)
         => new(kind, new[] { reference }, $"=== ARTIFACT ref={reference} ===\n{text}", rank);
 
-    // ─── Absent bookId: phase A, byte for byte ──────────────────────────────────────────────────
-
     /// <summary>
     /// THE REGRESSION THAT MATTERS MOST. With no book in scope the system message is character-for-
-    /// character what phase A shipped, in both languages. A's gate verdict is a measurement of these
-    /// exact sentences, so B is only licensed to change the prompt in the situation A never measured.
+    /// character the book-less text, in both languages. A gate verdict is a measurement of these exact
+    /// sentences, so the prompt may change only where a book is in scope.
     /// </summary>
     [Fact]
     public void WithNoBook_TheSystemMessage_IsPhaseAsByteForByte()
@@ -144,27 +132,24 @@ public class ProductChatBookPromptTests
         Assert.Contains(ProductChatPrompt.BookMarker, withBook);
     }
 
-    // ─── With a book: BOTH scoped instructions ──────────────────────────────────────────────────
-
     /// <summary>
-    /// The book-aware prompt carries BOTH scopes: phase A's product-grounding half survives verbatim
-    /// (final-r02's scoped instruction included), and B's book-content instruction sits beside it in the
-    /// same shape - scoping what may be asserted and from what, rather than stacking another
-    /// prohibition on top.
+    /// The book-aware prompt carries BOTH scopes: the product-grounding half survives verbatim (its
+    /// scoped instruction included), and the book-content instruction sits beside it in the same shape,
+    /// scoping what may be asserted and from what rather than stacking another prohibition on top.
     /// </summary>
     [Fact]
     public void WithABook_TheSystemMessage_CarriesBothScopedInstructions_InEnglish()
     {
         var message = ProductChatPrompt.SystemMessage("en", bookAware: true);
 
-        // A's half, verbatim.
+        // The product half, verbatim.
         Assert.Contains(FinalR02ScopedInstructionEn, message, StringComparison.Ordinal);
         Assert.Contains("Answer ONLY from the guide content provided below.", message, StringComparison.Ordinal);
         Assert.Contains(
             "And do not describe what the guides say about a topic they do not address",
             message, StringComparison.Ordinal);
 
-        // B's half: the parallel scope, and the partial-coverage phrasing the plan names as the whole risk.
+        // The book half: the parallel scope, and the partial-coverage phrasing that carries the risk.
         Assert.Contains(
             "answer it from the BOOK section below and from nothing else; the rule above about the guides " +
             "governs questions about PageDraft itself.",
@@ -186,10 +171,9 @@ public class ProductChatBookPromptTests
     }
 
     /// <summary>
-    /// AND THE PHASE-A BOOK REFUSAL IS GONE when a book IS in scope. Leaving it in would be the g3
-    /// collision all over again: two emphatic rules that contradict each other, resolved by the model
-    /// rather than by the author. Here it would resolve toward refusing to answer about a book the
-    /// prompt is simultaneously carrying.
+    /// AND THE BOOK-LESS REFUSAL IS GONE when a book IS in scope. Leaving it in would put two emphatic,
+    /// contradicting rules in one prompt, resolved by the model rather than by the author, here toward
+    /// refusing to answer about a book the prompt is carrying.
     /// </summary>
     [Theory]
     [InlineData("en", "answer in the first person to this effect: 'I can only see a book while it is open.")]
@@ -206,17 +190,11 @@ public class ProductChatBookPromptTests
     }
 
     /// <summary>
-    /// WHAT THE SYSTEM MESSAGE COSTS, REPORTED SO THE NEXT EDIT STARTS FROM A NUMBER RATHER THAN FROM AN
-    /// INSTINCT. Every sentence in these strings is paid for TWICE - the provider's system slot and the
-    /// head of the user message, which phase A restates on purpose because Ollama truncates from the
-    /// START - and the Hebrew rate is 1.8 chars/token against Latin's 3.5, so the same clause costs
-    /// roughly double in Hebrew. f2's first draft of the B rule measured 40 tokens over what the
-    /// 40-chapter worst case had left and went through a concision pass before landing.
+    /// WHAT THE SYSTEM MESSAGE COSTS, REPORTED SO THE NEXT EDIT STARTS FROM A NUMBER. Every sentence is
+    /// paid TWICE (the provider's system slot and the head of the user message, restated because Ollama
+    /// truncates from the START), and Hebrew runs at 1.8 chars/token against Latin's 3.5.
     ///
-    /// <para>It ASSERTS only a ceiling, deliberately loose: the exact size is a fact to read off the
-    /// output, not a number to freeze, and a test that failed on every wording change would be deleted
-    /// the first time someone was in a hurry. The ceiling is there to catch a doubling, which is the
-    /// failure mode that would quietly eat the grounding on a long book.</para>
+    /// <para>Only a loose ceiling is asserted: the exact size is read off the output, not frozen.</para>
     /// </summary>
     [Fact]
     public void TheSystemMessageSize_IsReported_AndStaysUnderTheCeiling()
@@ -244,8 +222,8 @@ public class ProductChatBookPromptTests
 
     /// <summary>
     /// No em-dash anywhere in either mode of either language. These strings frame the model's output,
-    /// and two live phase-A runs measured the model echoing punctuation from its frame into user-facing
-    /// text that the workspace's no-em-dash rule covers.
+    /// and the model echoes punctuation from its frame into user-facing text, which the workspace's
+    /// no-em-dash rule covers.
     /// </summary>
     [Fact]
     public void NoPromptString_CarriesAnEmDash()
@@ -258,8 +236,6 @@ public class ProductChatBookPromptTests
             }
         }
     }
-
-    // ─── Artifact blocks arrive typed and delimited ─────────────────────────────────────────────
 
     /// <summary>
     /// Every carried block's citation ref appears in the prompt EXACTLY as the model is asked to write
@@ -290,13 +266,8 @@ public class ProductChatBookPromptTests
         }
     }
 
-    // ─── Two titles in one section, each said to be whose it is (be-c03, review finding #7) ──────
-    //
-    // OBSERVED live, 1 of 1: an answer opened 'בפרק שנקרא "צל הירח"' - naming the open CHAPTER by the
-    // BOOK's title. The book's title rendered as a bare "Book: <title>" at the head of the BOOK section
-    // and the chapter's title was juxtaposed to its bracketed label with nothing calling it a title, so
-    // two titles sat in one section with nothing marking which was which. The fix is a RENDERING one, and
-    // these are what makes it checkable by reading: the finding's PROSE half is g4's to measure.
+    // Two titles in one BOOK section: unless every line says whose title it carries, the model can
+    // name the open CHAPTER by the BOOK's title. These tests pin the rendering half.
 
     private const string ABookTitle = "Shadow of the Moon";
     private const string AChapterTitle = "The Dark Harbour";
@@ -311,10 +282,9 @@ public class ProductChatBookPromptTests
             BookArtifactBlocks.BookBrief(
                 new BookBrief { Genre = "Fantasy", Synopsis = "A quest across the salt flats." },
                 ABookTitle, maxTokens: 800)!,
-            // The composition's OWN language is threaded into the block renderers, not hard-coded
-            // (final-r05): the author-facing name line is written in the answer's language, so a helper
-            // that composed the instruction in one language and its blocks in another would be measuring
-            // a prompt this product never builds.
+            // The composition's OWN language is threaded into the block renderers: the author-facing
+            // name line is written in the answer's language, so mixing languages here would measure a
+            // prompt this product never builds.
             BookArtifactBlocks.ChapterBrief(
                 language,
                 new ChapterBrief { Title = AChapterTitle, Order = 0, Summary = "They reach the harbour." },
@@ -340,7 +310,7 @@ public class ProductChatBookPromptTests
     /// EVERY line of the BOOK section that carries the book's title says it is the BOOK's title. Written
     /// as a property over the rendered lines rather than against the two call sites, so a third renderer
     /// that printed the title bare fails HERE instead of shipping: printing it bare is the whole of the
-    /// defect, and it shipped from a call site nobody thought to look at.
+    /// defect.
     /// </summary>
     [Fact]
     public void InTheBookSection_EveryLineCarryingTheBooksTitle_SaysItIsTheBooksTitle()
@@ -363,8 +333,7 @@ public class ProductChatBookPromptTests
     /// <summary>
     /// And the head line goes further than a label: it CONTRASTS the two, which is the thing a label alone
     /// does not do. "Book title:" sitting above "[CHAPTER 0, whole chapter] title: ..." is still two
-    /// titles in one section, and the model that named a chapter with the book's title had a labelled
-    /// chapter heading available to it already.
+    /// titles in one section.
     /// </summary>
     [Fact]
     public void TheBookTitleLine_SaysThatItIsNotAChaptersTitle()
@@ -381,15 +350,13 @@ public class ProductChatBookPromptTests
 
     /// <summary>
     /// The other side of the same contrast: every line carrying the CHAPTER's title names the chapter it
-    /// belongs to, and the escalated chapter's heading says the word "title" of it. Both renderers are
-    /// covered.
+    /// belongs to, and the escalated chapter's heading says the word "title" of it.
     ///
-    /// <para>THE NUMBER SUCH A LINE NAMES IS NOW ONE OF TWO, AND THE TEST SAYS WHICH (final-r02). The two
-    /// DATA renderers keep the wire's 0 (be-c02's seam, unchanged); the two author-facing name lines carry
-    /// the author's 1, because the whole of final-r02 is that the offset is applied by a renderer instead
-    /// of taught to the model. Both satisfy this test's actual property - a title is never rendered on a
-    /// line that does not say which chapter it belongs to - so the property is asserted against the two
-    /// permitted forms rather than loosened to "contains a digit".</para>
+    /// <para>THE NUMBER SUCH A LINE NAMES IS ONE OF TWO. Chapter orders are 0-based on the wire and
+    /// 1-based for the author: the two DATA renderers keep the wire's 0, and the two author-facing name
+    /// lines carry the author's 1, because the offset is applied by a renderer instead of taught to the
+    /// model. The property is asserted against those two forms rather than loosened to "contains a
+    /// digit".</para>
     /// </summary>
     [Fact]
     public void InTheBookSection_EveryLineCarryingTheChaptersTitle_NamesTheChapterItBelongsTo()
@@ -399,7 +366,7 @@ public class ProductChatBookPromptTests
             .ToList();
 
         // VACUITY GUARD: the chapter-text heading, the shared "## Chapter 0:" brief heading, and the
-        // author-facing name line each of those two blocks now carries.
+        // author-facing name line each of those two blocks carries.
         Assert.Equal(4, lines.Count);
 
         Assert.All(lines, line =>
@@ -423,8 +390,8 @@ public class ProductChatBookPromptTests
 
     /// <summary>
     /// PROMPT ORDER IS THE REVERSE OF DROP ORDER, which is what puts the never-droppable statuses
-    /// FIRST. Ollama truncates from the START, so the artifact that must never be lost is placed where a
-    /// runtime truncation reaches last among the book blocks.
+    /// FIRST: the block most likely to be dropped sits last, so the two orders agree instead of being
+    /// maintained separately.
     /// </summary>
     [Fact]
     public void TheStatusBlock_IsOrderedFirstAmongTheBookArtifacts()

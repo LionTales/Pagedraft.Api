@@ -16,30 +16,19 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// The LIVE consumer of the chunked-agreement instrument.
-///
-/// It drives <see cref="ChunkedAgreementHarness.RunAsync"/> with the real
-/// <c>Ollama / gemma4:12b</c> router in the <c>inner</c> slot - the one-argument swap the instrument is designed for -
-/// so the fixtures run through the REAL chunked production path (<c>UnifiedAnalysisService.RunAsync</c>
-/// -> <c>RunProofreadChunkedAsync</c>) with every per-chunk prompt captured.
-///
-/// WHY IT LIVES HERE AND IS SHAPED LIKE THIS.
-///  - Namespace <c>Pagedraft.Api.Tests.LanguageEngine</c> + <c>[Trait("Category","LiveModel")]</c>: the
-///    standing GPU-safe filter (<c>FullyQualifiedName!~Pagedraft.Api.Tests.LanguageEngine</c>) excludes
-///    it, and <c>LiveHarnessNamespaceGuardTests</c> enforces the trait so it can never become a
-///    deterministic test hiding in the excluded namespace.
-///  - Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>) and G1_ARTIFACT_DIR are set,
-///    and skipped when Ollama is unreachable, through the SAME probe the gold harness uses.
-///  - EVERY result is appended to a JSONL artifact the moment it lands, and every composed per-chunk
-///    prompt is written out verbatim. A mid-run death therefore leaves evidence rather than nothing,
-///    and the attribution can be AUDITED instead of trusted.
-///
-/// DRIVEN BY ENV VARS so the parent can batch repetitions without recompiling:
+/// The LIVE consumer of the chunked-agreement instrument: drives <see cref="ChunkedAgreementHarness.RunAsync"/>
+/// with the real Ollama proofread router in the <c>inner</c> slot, so the fixtures run the REAL chunked
+/// production path with every per-chunk prompt captured. In <c>Pagedraft.Api.Tests.LanguageEngine</c> with
+/// <c>[Trait("Category","LiveModel")]</c>, so the standing GPU-safe filter excludes it
+/// (<c>LiveHarnessNamespaceGuardTests</c> enforces the trait). Skips unless <c>PAGEDRAFT_RUN_LIVE_MODEL=1</c>
+/// (<see cref="LiveRunGate"/>) and <c>G1_ARTIFACT_DIR</c> are set, and when Ollama is unreachable (the gold
+/// harness's probe). Every result is appended to a JSONL artifact as it lands and every composed prompt is
+/// written verbatim, so a mid-run death leaves evidence and the attribution can be audited.
+/// Env vars, so repetitions batch without recompiling:
 ///   G1_ARTIFACT_DIR   required; where the JSONL + prompt captures are written.
-///   G1_FIXTURE_IDS    comma-separated fixture ids (default: all four, in the corpus's order).
+///   G1_FIXTURE_IDS    comma-separated fixture ids (default: all, in the corpus's order).
 ///   G1_REPS           repetitions per fixture in THIS invocation (default 1).
-///   G1_REP_OFFSET     first repetition number to stamp (default 1), so batched invocations do not
-///                     collide in the artifact stream.
+///   G1_REP_OFFSET     first repetition number to stamp (default 1), so batched invocations do not collide.
 /// </summary>
 public class ChunkedAgreementLiveTests
 {
@@ -47,7 +36,7 @@ public class ChunkedAgreementLiveTests
 
     public ChunkedAgreementLiveTests(ITestOutputHelper output) => _output = output;
 
-    /// <summary>Hebrew gershayim U+05F4 - the punctuation phenomenon scope (ii) tracks.</summary>
+    /// <summary>Hebrew gershayim U+05F4, tracked as the <c>gershayim-swap</c> phenomenon.</summary>
     private const char Gershayim = '״';
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
@@ -75,18 +64,13 @@ public class ChunkedAgreementLiveTests
 
         Assert.True(fixtures.Count > 0, "G1_FIXTURE_IDS selected no fixture; the run would be vacuous.");
 
-        // ONE binding for the provider/model this run actually uses, read by BOTH the router wiring and
-        // the floor gate below. Restating "Ollama" at the gate would let the two drift, which is the
-        // same failure mode the gold harness avoids by resolving its provider through the parser
-        // CreateRouter uses instead of re-declaring it.
+        // ONE binding for the provider/model this run uses, read by BOTH the router wiring and the floor
+        // gate below, so the two cannot drift.
         var provider = "Ollama";
         var model = ProofreadQualityTests.ProofreadModel;
         var router = ProofreadQualityTests.CreateRouter(provider, model);
-        // THE SAME POSTURE THE HARNESS USES, not a second construction: this diff produces the
-        // per-chunk edit rows while ChunkedAgreementHarness produces the merged-result rows on the SAME
-        // run, so two independently-defaulted services would publish a row whose halves were computed
-        // under different postures. Guard OFF, argued on
-        // ChunkedAgreementHarness.MeasurementDiffService.
+        // The harness's own diff, so this run's per-chunk edit rows and the harness's merged-result rows
+        // are computed under one posture (guard OFF; see ChunkedAgreementHarness.MeasurementDiffService).
         var diff = ChunkedAgreementHarness.MeasurementDiffService();
 
         _output.WriteLine($"=== g1 scope (i): chunked agreement, live {provider}/{model} ===");
@@ -142,8 +126,6 @@ public class ChunkedAgreementLiveTests
         ReportAndGateTheStandingFloor(tallies, provider, model);
     }
 
-    // ── the standing floor gate ──────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// What this invocation measured for one fixture, accumulated from the persisted records.
     /// </summary>
@@ -168,42 +150,14 @@ public class ChunkedAgreementLiveTests
     }
 
     /// <summary>
-    /// THE GATE. c3 turned g1's one-off numbers into <see cref="ProofreadStandingFloor"/>, so this run
-    /// is no longer only a report: every fixture's (hits, runs) is evaluated against the floor and a
-    /// failure FAILS the test.
-    ///
-    /// ORDER MATTERS, and it is the 2026-08-03 lesson. The two instrument tripwires are checked FIRST
-    /// and VOID the agreement verdict rather than being folded into it: a per-chunk transport failure
-    /// merges the ORIGINAL text, which is byte-identical to "the model declined to correct", so a
-    /// concurrency defect would otherwise be scored as a perfectly reproduced known defect. A run with
-    /// a transport failure has not measured agreement at all and must say so instead of reporting a
-    /// verdict it cannot support.
-    ///
-    /// Both directions fail: an ExpectedPass that drops, AND a KnownDefect that starts passing. The
-    /// second is the point - a fix landing must not be indistinguishable from nothing happening.
-    /// Artifacts are already on disk before this runs, so a failure here never costs the evidence.
-    ///
-    /// ONE SOURCE OF TRUTH FOR EACH TRIPWIRE. Both are evaluated by
-    /// <c>ProofreadStandingFloor.EvaluateMetric</c> against their own declared bars
-    /// (<c>ChunkedHarnessEvaluatedMetricIds</c>), not by a local comparison that restates the floor's
-    /// threshold in a second place. The gold-surface bars have their own consumer in
-    /// <c>ProofreadQualityTests</c>; this method owns exactly these two.
-    ///
-    /// MODEL-CONDITIONAL, LIKE THE GOLD-SURFACE HALF - AND SPLIT, BECAUSE NOT EVERYTHING HERE IS A
-    /// MODEL CLAIM. The floor's semantics are that a provider/model swap VOIDS it rather than
-    /// regressing it, and this gate used to ignore that: it asserted unconditionally, so the first run
-    /// on a new model would have reported the swap as "THE STANDING FLOOR DID NOT HOLD" - a regression
-    /// verdict on numbers the floor does not claim to describe. That is latent rather than live today,
-    /// because the model is read from <c>ProofreadQualityTests.ProofreadModel</c> and a deterministic
-    /// test pins that equal to <c>MeasuredOnModel</c>; it would have fired on precisely the event the
-    /// model-conditional design exists to handle.
-    ///
-    /// The split matters and a blanket gate would have been wrong. The per-fixture AGREEMENT verdict is
-    /// a claim about how a MODEL behaves, so it is gated. The two INSTRUMENT TRIPWIRES are not - the
-    /// floor's own owner list calls them that. A per-chunk transport failure or a new asymmetric
-    /// normalization means the run MEASURED NOTHING, which is equally true of any model, so they stay
-    /// hard failures on every run. Voiding them along with the verdict would let a swapped-model
-    /// session pass green on a broken instrument, which is the more expensive of the two mistakes.
+    /// Evaluates every fixture's (hits, runs) against <see cref="ProofreadStandingFloor"/> and fails in BOTH
+    /// directions: an ExpectedPass that drops, and a KnownDefect that starts passing (a fix must not look like
+    /// nothing happened). The artifacts are already on disk. The two INSTRUMENT tripwires
+    /// (<c>ChunkedHarnessEvaluatedMetricIds</c>) run FIRST through <c>EvaluateMetric</c>: a per-chunk
+    /// transport failure VOIDS the fixture's verdict (it merges the ORIGINAL text, which reads exactly like
+    /// "the model declined to correct"), and a whitespace-only suggestion fails the run. The agreement verdict
+    /// is a MODEL claim, so it fails only on the floor's measured provider/model (a swap VOIDS the floor);
+    /// the tripwires measure the instrument, so they fail hard on every model.
     /// </summary>
     private void ReportAndGateTheStandingFloor(
         IReadOnlyDictionary<string, RunTally> tallies, string provider, string model)
@@ -234,12 +188,9 @@ public class ChunkedAgreementLiveTests
             if (tally.Runs == 0) continue;
             var entry = ProofreadStandingFloor.ForFixture(fixtureId);
 
-            // tally.Runs > 0 is guaranteed by the guard immediately above, so both divisions below are
-            // safe. Each rate goes through ProofreadStandingFloor.EvaluateMetric against its OWN bar
-            // rather than being compared to a hand-written "> 0" here: the bars declare Exactly 0 per
-            // run, and a second copy of that comparison living in this file is a gate that can drift
-            // from the floor it claims to enforce (c3/be-c03 - both tripwires used to do exactly that).
-            // The bar supplies the threshold and the unit; this method supplies only the observation.
+            // tally.Runs > 0 (guard above). Each rate goes through EvaluateMetric against its OWN bar, never
+            // a local "> 0" that could drift from the floor: the bar supplies the threshold and the unit,
+            // this method only the observation.
             var transportBar = ProofreadStandingFloor.Metric("chunked.transportFailures");
             var transportFailuresPerRun = tally.TransportFailures / (double)tally.Runs;
             var transportVerdict = ProofreadStandingFloor.EvaluateMetric(transportBar, transportFailuresPerRun);
@@ -304,11 +255,9 @@ public class ChunkedAgreementLiveTests
             "nothing. Either every run was fatal or the tally was never populated.");
     }
 
-    // ── scoring ──────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// One (fixture x repetition) row. Everything the attribution needs, per fixture AND per chunk,
-    /// so the plan's matrix is transcribed from data rather than recalled.
+    /// so the attribution matrix is transcribed from data rather than recalled.
     /// </summary>
     private static Dictionary<string, object?> Score(
         ChunkedAgreementFixture fixture, int rep, string model, ChunkedAgreementRun run,
@@ -335,10 +284,8 @@ public class ChunkedAgreementLiveTests
         var chunks = new List<Dictionary<string, object?>>();
         for (var i = 0; i < run.Chunks.Count; i++)
         {
-            // BY IDENTITY, never by position. A chunk whose call threw leaves no capture, so a positional
-            // read (`i < run.Calls.Count ? run.Calls[i] : null`) does not fail - it silently writes the
-            // NEXT chunk's register / overlap / response into this row and reports the last chunk as
-            // never called. The row is labelled chunkIndex: i, so it has to be chunk i's capture or none.
+            // BY IDENTITY, never by position: a chunk whose call threw leaves no capture, so a positional read
+            // would silently write the NEXT chunk's capture into this row, which is labelled chunkIndex: i.
             var call = run.Calls.FirstOrDefault(c => c.ChunkIndex == i);
             var chunkText = run.Chunks[i].Text;
             var response = call?.ResponseContent ?? "";
@@ -392,12 +339,9 @@ public class ChunkedAgreementLiveTests
             ["expectedChunks"] = fixture.ExpectedChunkCount,
             ["realizedChunks"] = run.Chunks.Count,
             ["modelCalls"] = run.Calls.Count,
-            // Captures whose text matched NO chunk. The per-chunk rows below are keyed on ChunkIndex, so
-            // an unresolved capture appears in none of them - it must be counted here or it would vanish
-            // from the published trail while modelCalls still counted it, which is the same
-            // silently-wrong-audit-trail shape the ChunkIndex correlation was added to close. Always 0
-            // on a healthy run; a non-zero value means the resolver could not tie a call to a chunk and
-            // the per-chunk attribution below is INCOMPLETE, not merely sparse.
+            // Captures whose text matched NO chunk appear in no per-chunk row, so they are counted here or
+            // they vanish from the trail while modelCalls counts them. Non-zero means the per-chunk
+            // attribution is INCOMPLETE, not merely sparse.
             ["unattributedCalls"] =
                 run.Calls.Count(c => c.ChunkIndex == RecordingChunkRouter.UnknownChunkIndex),
             ["transportFailures"] = run.Failures
@@ -438,10 +382,7 @@ public class ChunkedAgreementLiveTests
             ["ms"] = ms
         };
 
-    /// <summary>
-    /// Which phenomenon an edit belongs to. The categories are the ones scope (ii)'s decision rule
-    /// splits on, so both scopes speak one vocabulary.
-    /// </summary>
+    /// <summary>Which phenomenon an edit belongs to.</summary>
     private static string Classify(ChunkedAgreementFixture fixture, string original, string suggested)
     {
         if (string.IsNullOrWhiteSpace(original) && string.IsNullOrWhiteSpace(suggested))
@@ -497,18 +438,12 @@ public class ChunkedAgreementLiveTests
         return result[start..end];
     }
 
-    // ── artifacts ────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Publish the RAW per-chunk composed prompts (and the model's raw response) so the attribution can
-    /// be audited rather than trusted. One file per SURVIVING chunk per repetition.
-    ///
-    /// FILES ARE NAMED BY THE CAPTURE'S OWN <c>ChunkIndex</c>, not by its position in
-    /// <c>run.Calls</c>. A chunk whose call threw produces no capture, so an enumeration over the call
-    /// LIST shifts every later chunk down one and publishes chunk 1's prompt as <c>chunk0.txt</c> - a
-    /// mis-labelled audit trail that reads as authoritative, which is worse than a missing file. With
-    /// this naming <c>chunk0.txt</c> is chunk 0's prompt or it does not exist; an unresolvable capture
-    /// is named for its call ordinal instead so it is visibly not a chunk claim.
+    /// Publish the RAW per-chunk composed prompts and responses so the attribution can be audited, one file
+    /// per SURVIVING chunk per repetition, named by the capture's own <c>ChunkIndex</c>, not its position in
+    /// <c>run.Calls</c>: a thrown chunk leaves no capture, so positional naming would publish chunk 1's
+    /// prompt as <c>chunk0.txt</c>. An unresolvable capture is named for its call ordinal, visibly not a
+    /// chunk claim.
     /// </summary>
     private static void WritePromptArtifacts(
         string promptDir, ChunkedAgreementFixture fixture, int rep, ChunkedAgreementRun run)
@@ -548,8 +483,6 @@ public class ChunkedAgreementLiveTests
                 Path.Combine(promptDir, $"{fixture.Id}.rep{rep}.chunk{label}.txt"), sb.ToString(), enc);
         }
     }
-
-    // ── helpers ──────────────────────────────────────────────────────────────────────────────────
 
     private static IReadOnlyList<ChunkedAgreementFixture> ResolveFixtures(string? raw)
     {

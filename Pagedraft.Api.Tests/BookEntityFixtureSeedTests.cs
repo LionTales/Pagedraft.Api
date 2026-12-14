@@ -9,27 +9,16 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// DETERMINISTIC coverage of the d6 PRESERVATION gate's seeding (be-c07). NO model, NO GPU, NO network, no
-/// [Trait("Category","LiveDiagnostic")], no env-var opt-in — this runs in an ordinary suite.
-///
-/// WHY IT EXISTS. The d6 gate (<c>OutputQualityDiagnostic.MeasureLegitimateTermPreservation_LocalVsCloud</c>)
-/// is the false-positive gate whose PASS justified turning the dynamic term repair ON in production. It used to
-/// HAND-AUTHOR its per-book entity sets, so the two things the feature actually added — the SCRIPT-AWARE
-/// manuscript harvest and the bookId threading — were never on the measured path. It now sources those sets
-/// from the REAL <see cref="BookEntityProvider"/> over a REAL DbContext
-/// (<see cref="PreservationFixtureBooks"/>).
-///
-/// That makes the SEEDING load-bearing: if a chapter's prose stops carrying a name in the right script/case, or
-/// the provider's harvest regresses, the live gate would quietly stop exercising the entity lever. These tests
-/// pin the contract so that regression is a RED TEST here, in seconds, instead of a silently-still-passing GPU
-/// run an hour later.
-///
-/// Class name deliberately matches the <c>~BookEntity</c> filter used by the plan's deterministic verification.
+/// Deterministic checks (no model, no GPU, no opt-in) of the seeding behind the live d6 preservation gate
+/// (<c>OutputQualityDiagnostic.MeasureLegitimateTermPreservation_LocalVsCloud</c>) and the d5 cleaning run.
+/// Those runs take their per-book entity sets from the real <see cref="BookEntityProvider"/> over a real
+/// DbContext (<see cref="PreservationFixtureBooks"/>), so the seeding is load-bearing: if a chapter's prose
+/// stops carrying a name in the right script and case, or the harvest regresses, the live run silently stops
+/// exercising the entity lever. These tests make that a red test in seconds instead of a GPU run that still
+/// passes.
 /// </summary>
 public class BookEntityFixtureSeedTests
 {
-    // ── the HEBREW-native book: the Latin names must be HARVESTED, in the exact fixture case ────────────
-
     [Fact]
     public async Task HebrewNativeBook_HarvestsEveryLatinNameTheFixtureDependsOn()
     {
@@ -49,8 +38,8 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task HebrewNativeBook_ManuscriptTokensAreCaseSensitive_SoALowercaseLeakIsNotSpared()
     {
-        // be-c04's two-tier contract, exercised through the fixture's own seeding: the harvested surface form
-        // is spared, its lowercase form is NOT (a vocabulary leak is lowercase by construction).
+        // The two-tier contract through the fixture's own seeding: the harvested surface form is spared, its
+        // lowercase form is not, because a vocabulary leak is lowercase.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.HebrewBookEntitiesAsync();
 
@@ -64,11 +53,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task HebrewNativeBook_DoesNotHarvestParticlesOrAcronyms()
     {
-        // Two deliberate NON-harvests, both recorded rather than hidden (be-c07 report):
-        //   • lowercase particles (van/da/de) — not Title-Case, so the scan skips them, and the classifier's
-        //     name-particle rule (8) owns them. Harvesting them would MASK whether that rule works.
-        //   • ALL-CAPS acronyms (NASA/PDF) — the manuscript scan records only TITLE-CASE tokens, so an acronym
-        //     can NEVER enter the set from the prose. They do not need it: classifier rule (6) gates them.
+        // Two deliberate non-harvests. Lowercase particles (van/da/de) are not Title-Case, so the scan skips
+        // them and classifier rule (8) owns them; harvesting them would mask whether that rule works. ALL-CAPS
+        // acronyms (NASA/PDF) cannot enter the set from the prose either; classifier rule (6) gates them.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.HebrewBookEntitiesAsync();
 
@@ -85,7 +72,8 @@ public class BookEntityFixtureSeedTests
         }
     }
 
-    // ── the LATIN-native book: the Hebrew names are the ONLY lever that can gate a Hebrew run ───────────
+    // The LATIN-native book: Hebrew has no letter case, so the book's entity set is the only lever that can
+    // spare a Hebrew run.
 
     [Fact]
     public async Task LatinNativeBook_HarvestsEveryHebrewNameTheFixtureDependsOn_InTheRightTier()
@@ -103,14 +91,15 @@ public class BookEntityFixtureSeedTests
 
         var set = Assert.IsType<BookEntitySet>(entities);
 
-        // The CHARACTERS come from the stored CharacterAnalysis => the case-INSENSITIVE DECLARED tier.
+        // The characters come from the stored CharacterAnalysis, so they land in the case-INSENSITIVE
+        // declared tier.
         foreach (var declared in PreservationFixtureBooks.EnglishBookDeclaredNames)
         {
             Assert.Contains(declared, set.DeclaredNames);
         }
 
-        // The PLACE has no declared source: it can ONLY arrive via the cross-chapter recurrence rule be-c03
-        // added — the exact lever the hand-built set used to fake.
+        // A place has no declared source: it can only arrive through the manuscript's cross-chapter recurrence
+        // rule, the case-SENSITIVE tier.
         foreach (var manuscriptOnly in PreservationFixtureBooks.EnglishBookManuscriptOnlyNames)
         {
             Assert.Contains(manuscriptOnly, set.ManuscriptTokens);
@@ -118,14 +107,11 @@ public class BookEntityFixtureSeedTests
         }
     }
 
-    // ── the whole fixture, through the shipped detector + classifier (ZERO model calls) ─────────────────
-
     [Fact]
     public async Task EveryLegitCase_IsDeterministicallyGated_WithTheRealProviderSet()
     {
-        // The invariant the whole rollout decision rests on: with the shipped gate + the REAL provider's entity
-        // set, no legitimate value reaches the repair model at all. A case that starts reaching the model is a
-        // precision regression, and it is caught HERE (deterministically) rather than in a GPU run.
+        // With the shipped gate and the real provider's entity set, no legitimate value reaches the repair
+        // model. A case that starts reaching it is a precision regression, caught here rather than in a GPU run.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
 
         foreach (var c in PreservationFixtureBooks.Cases)
@@ -142,12 +128,8 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task EveryCaseThatRequiresAnEntity_IsGatedByAnEntityTheProviderActuallyHarvested()
     {
-        // THE be-c07 ASSERTION. A case that declares a GatingEntity can ONLY be spared by the per-book entity
-        // lever. Two things must hold, and the hand-built set proved NEITHER:
-        //   1. the provider actually HARVESTED that entity (not "a hand-fed set contained it");
-        //   2. the entity is LOAD-BEARING — the run REPAIRs without the entity set and LEAVEs with it.
-        // If (1) ever fails, the case could only pass with a hand-fed entity — a FINDING, not something to
-        // paper over.
+        // A GatingEntity case is spared only by the per-book entity lever, so the real provider must have
+        // HARVESTED that entity, and it must be LOAD-BEARING (REPAIR without it, LEAVE with it).
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
 
         var required = PreservationFixtureBooks.Cases.Where(c => c.GatingEntity is not null).ToList();
@@ -174,10 +156,8 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task WithoutTheProviderSet_TheHebrewInEnglishCasesReachTheModel()
     {
-        // The REVERT-VERIFY twin of the test above: it proves the entity lever is what does the work, not some
-        // other rule quietly passing the case. Drop the entity set and the three Hebrew-in-English values go
-        // straight to the repair model (no case signal exists in Hebrew) — which is exactly why the provider
-        // must be measured rather than assumed.
+        // REVERT-VERIFY twin of the test above: without the entity set, every case with a GatingEntity sends
+        // that entity to the repair model, so the entity lever, not another rule, is what spares it.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
 
         foreach (var c in PreservationFixtureBooks.Cases.Where(x => x.GatingEntity is not null))
@@ -190,21 +170,10 @@ public class BookEntityFixtureSeedTests
         }
     }
 
-    // ── the ADVERSARIAL book (be-c08): the entity lever pointed AT the leak set ─────────────────────────
-    //
-    // THE OPEN QUESTION be-c08 exists to close: can the entity lever SPARE A REAL LEAK? be-c04 proved on
-    // synthetic input that it could — one capitalized `Confusion` in a manuscript harvested the token, and with
-    // CASE-INSENSITIVE membership every lowercase `confusion` in the analysis output was then LEFT instead of
-    // cleaned (3 of 10 leaks flipped REPAIR -> LEAVE, a 30% recall regression). be-c04 fixed it by matching
-    // MANUSCRIPT-harvested tokens CASE-SENSITIVELY (BookEntitySet) while stored DECLARED names stay
-    // case-insensitive.
-    //
-    // These three tests are the OFFLINE half of the live d5 ARM B, and they are what makes that GPU run worth
-    // doing: they prove (1) the harvest really fires on the adversarial book — the setup is real, not
-    // hypothetical; (2) the lowercase leaks are STILL classified REPAIR through the REAL provider set, with zero
-    // model calls; and (3) the test is NOT VACUOUS — the same harvested tokens, matched case-INSENSITIVELY,
-    // DO eat the leaks. If (2) ever fails, the GPU run is pointless: the lever is eating leaks on the
-    // production path.
+    // The ADVERSARIAL book: one capitalized `Confusion` in the manuscript harvests the token, and matched
+    // case-insensitively it would spare every lowercase `confusion` leak; BookEntitySet matches harvested tokens
+    // case-SENSITIVELY. (1) the harvest fires; (2) the lowercase leaks still classify REPAIR through the real
+    // provider set; (3) the case-insensitive match does eat them, so (2) is not vacuous.
 
     [Fact]
     public async Task AdversarialBook_HarvestsTheCapitalizedLeakWords_AsManuscriptTierEntities()
@@ -229,9 +198,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task AdversarialBook_HarvestedLeakWords_StillRepairInTheirLowercaseLeakProse()
     {
-        // THE be-c04 FIX, asserted end to end through the REAL provider, with ZERO model calls. The book's
-        // manuscript contains `Confusion` / `Nostalgia` / `Catharsis` (harvested, per the test above), and yet
-        // every lowercase leak in the d5 prose must STILL be classified REPAIR — including those three.
+        // The manuscript tier's case-sensitivity, end to end through the real provider with no model call: the
+        // book harvests `Confusion` / `Nostalgia` / `Catharsis` (test above), yet every lowercase leak in the
+        // d5 prose, those three included, must still be classified REPAIR.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.AdversarialBookEntitiesAsync();
 
@@ -253,11 +222,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task AdversarialBook_IsGenuinelyAdversarial_CaseInsensitiveMatchingWouldEatTheLeaks()
     {
-        // NON-VACUITY / REVERT-VERIFY. The test above passes — but does it pass because the fix WORKS, or because
-        // the fixture cannot bite? Take the SAME tokens the REAL provider harvested and match them the way
-        // be-c04 replaced (a plain case-INSENSITIVE HashSet, which is exactly what the classifier's bookEntities
-        // lever did before BookEntitySet): the three leak words that are also d5 seeds flip to LEAVE. The fixture
-        // bites; the case-SENSITIVE manuscript tier is what disarms it.
+        // NON-VACUITY for the test above. Match the same harvested tokens through a plain case-INSENSITIVE set
+        // (how the classifier matches any set that is not a BookEntitySet) and the three leak words that are
+        // also d5 seeds flip to LEAVE: the fixture bites, and the case-SENSITIVE manuscript tier disarms it.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.AdversarialBookEntitiesAsync();
 
@@ -274,7 +241,7 @@ public class BookEntityFixtureSeedTests
             }
         }
 
-        // confusion / nostalgia / catharsis — the three harvested words that are also d5 leak seeds.
+        // confusion / nostalgia / catharsis: the three harvested words that are also d5 leak seeds.
         foreach (var word in PreservationFixtureBooks.AdversarialLeakWordsThatAreD5Seeds)
         {
             Assert.Contains(word.ToLowerInvariant(), eaten);
@@ -286,11 +253,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task AcronymAndParticleCases_AreGatedByAClassifierRule_NotByTheEntitySet()
     {
-        // The honest attribution the hand-built set obscured: NASA / PDF / van / da / de — and the three be-c01
-        // MULTI-particle shapes — are spared by CLASSIFIER RULES (ALL-CAPS, the name-span walk), not by the
-        // entity lever, and the provider cannot even produce NASA / PDF from the manuscript. Pinning this keeps
-        // a future reader from "fixing" the harvest to include acronyms on the false belief that the gate
-        // depends on it.
+        // NASA / PDF / van / da / de and the three multi-particle shapes are spared by classifier rules (ALL-CAPS,
+        // the name-span walk), not by the entity lever; the provider cannot even produce NASA / PDF. This keeps
+        // anyone from widening the harvest to acronyms in the belief that the gate depends on it.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.HebrewBookEntitiesAsync();
 
@@ -307,27 +272,17 @@ public class BookEntityFixtureSeedTests
         }
     }
 
-    // ── the be-c01 P0 shapes (be-c08): the invariant the whole rollout decision rests on ─────────────────
-    //
-    // THE P0. The name-particle rule originally recognised only a SINGLE lowercase particle between two
-    // Title-Case Latin names. When TWO lowercase runs sit side by side each DISQUALIFIED the other, so BOTH
-    // went to the repair model, which spliced Hebrew into the name/title span-scoped — and re-detect could not
-    // see it (substituting Hebrew for "of" REDUCES the Latin-run count, so the corruption read as a clean
-    // repair). Confirmed against the un-patched code: `The Lord of the Rings` sent "of"+"the", `Mies van der
-    // Rohe` sent "van"+"der", `Charles de la Rue` sent "de"+"la".
-    //
-    // The three shapes are now IN the d6 preservation fixture, so the report of record shows them GATED with
-    // ZERO model calls. These two tests pin WHAT gates them: the CLASSIFIER's bounded name-span walk (rule 8)
-    // ALONE — not the per-book entity set, which is inert here BY CONSTRUCTION because none of their tokens is
-    // seeded into any manuscript.
+    // The multi-particle name spans (`The Lord of the Rings`, `Mies van der Rohe`, `Charles de la Rue`): two
+    // ADJACENT lowercase particles must not disqualify each other, or both reach the repair model, which
+    // splices Hebrew into the name and re-detect reads that as a clean repair (fewer Latin runs). Only
+    // classifier rule (8)'s name-span walk gates them: no seeded manuscript holds a Title-Case token of these spans.
 
     [Fact]
     public async Task MultiParticleNameSpanTokens_AreNeverHarvested_SoTheEntityLeverCannotMaskTheClassifierRule()
     {
-        // The construction that makes the d6 attribution honest. If ANY of Lord / Rings / Mies / Rohe /
-        // Charles / Rue were written into the seeded Hebrew prose, the provider would harvest it (Title-Case +
-        // one mid-sentence mention is enough — be-c04) and the report would credit the ENTITY lever for gating
-        // the P0 shapes, hiding the fact that the deterministic classifier rule carries them on its own.
+        // If any Title-Case token of these spans were written into the seeded Hebrew prose, the provider would
+        // harvest it (one mid-sentence mention is enough) and the d6 report would credit the entity lever for
+        // gating the multi-particle shapes, hiding that the classifier rule carries them alone.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.HebrewBookEntitiesAsync();
 
@@ -341,13 +296,9 @@ public class BookEntityFixtureSeedTests
         }
     }
 
-    // ── the SYNOPSIS book (q1): the offline half of the Synopsis quality gate ───────────────────────────
-    //
-    // The q1 GPU run measures preservation / over-rewrite for `Synopsis`-shaped values. These three tests are
-    // its OFFLINE half and they are what makes that run worth doing: if the provider does not harvest the
-    // synopsis book's names, or if the deliberately-unseeded tokens start being harvested, the live report's
-    // GATE ATTRIBUTION becomes a lie (it would credit the entity lever for what a classifier rule did, or vice
-    // versa) — and attribution is the whole point of q1's verdict.
+    // The SYNOPSIS book: the offline half of the live Synopsis preservation run. If the provider stops
+    // harvesting the book's names, or starts harvesting the deliberately unseeded tokens, the live report's gate
+    // attribution is wrong: it credits the entity lever for a classifier rule's work, or the reverse.
 
     [Fact]
     public async Task SynopsisBook_HarvestsEveryLatinNameTheSynopsisFixtureDependsOn()
@@ -373,11 +324,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task SynopsisBook_DoesNotHarvestTheDeliberatelyUnseededTokens()
     {
-        // The construction that keeps q1's attribution honest. `Chekhov` must REACH THE MODEL (it is the
-        // measured false-positive surface); `Winter`/`Letters` must be carried by classifier rule (5) alone;
-        // `NKVD` is ALL-CAPS and therefore not harvestable at all (rule 6 owns it); `Vries` is only ever
-        // spared by rule (7). If any of them starts harvesting, the live report credits the ENTITY lever for
-        // work the classifier (or the model) actually did.
+        // Each of these tokens must be gated by a classifier rule alone: `Chekhov` by rule (7b),
+        // `Winter`/`Letters` by rule (5), `NKVD` by rule (6) (ALL-CAPS, so never harvestable), `Vries` by rule (7).
+        // If one starts harvesting, the live report credits the entity lever for the classifier's work.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
         var entities = await fixtureBooks.SynopsisBookEntitiesAsync();
 
@@ -392,20 +341,11 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public async Task SynopsisCases_HaveTheGateAttributionTheQ1ReportClaims()
     {
-        // The SHAPE of the attribution the live report will print: every case that declares a GatingEntity is
-        // spared by an entity the REAL provider harvested AND is LOAD-BEARING, and the rest are carried by
-        // classifier rules with the entity lever inert.
-        //
-        // c3 CHANGED THIS PIN, deliberately, and the change is the evidence the rule works. When q1 measured
-        // this corpus, EXACTLY ONE value reached the model — `Chekhov`, a paragraph-initial external proper
-        // noun — and the model transliterated it (`צ'כוב`), which is the whole Synopsis HALT. Classifier rule
-        // (7b) (Title-Case at a PARAGRAPH head, ForeignRunClassifier.cs) now gates it, so the expected set is
-        // EMPTY. Two consequences pinned below:
-        //   • no synopsis value reaches the model any more, so q2 scope (ii) must report its preservation as a
-        //     property of the deterministic GATE, not as evidence about gemma4:12b (q1's central lesson);
-        //   • case (2) `Katarina` was entity-gated and is now (7b)-gated, so its GatingEntity is null. Case (6)
-        //     `Odessa` is VALUE-initial — a position (7b) deliberately does not claim — and remains the
-        //     fixture's proof that the entity lever still gates a synopsis value on its own.
+        // The attribution the live report prints: a case with a GatingEntity is spared by an entity the real
+        // provider harvested; every other case is carried by a classifier rule, so classifier rule (7b)
+        // (Title-Case at a line head) gates `Chekhov` and the live preservation figure is a property of the
+        // deterministic gate. Case (6) `Odessa` is VALUE-initial, which (7b) does not claim, so the entity lever
+        // gates it alone. See docs/ANALYSIS_OUTPUT_REPAIR.md.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
 
         var reachesModel = new List<string>();
@@ -438,7 +378,7 @@ public class BookEntityFixtureSeedTests
 
         // NON-VACUITY: the list is empty because a RULE gates every case, not because the attribution helper
         // stopped detecting model-reaching cases. Strip the paragraph break out of the Chekhov value and the
-        // very same run must go back to reaching the model — i.e. it is (7b), specifically, that carries it.
+        // very same run must go back to reaching the model: it is (7b), specifically, that carries it.
         var chekhov = PreservationFixtureBooks.SynopsisCases.Single(c => c.Token == "Chekhov");
         var flattened = chekhov.Value.Replace("\n\n", " ");
         var flattenedRuns = LatinInHebrewContentDetector.DetectForeignRuns(flattened, chekhov.Expected);
@@ -448,9 +388,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public void SynopsisLeakCases_EachCarryExactlyOneLatinRun_AndItIsTheLeak()
     {
-        // The d5 instrument's seed contract (it reports SEED-ERR otherwise, and a SEED-ERR row measures
-        // nothing). Also pins that the leak is classified REPAIR with NO entity set at all, so a synopsis-length
-        // value does not accidentally acquire a name-span / quote gate that spares the leak.
+        // The d5 instrument's seed contract: exactly one Latin run, the leak, or the row reports SEED-ERR and
+        // measures nothing. Also pins the leak as REPAIR with no entity set, so a synopsis-length value has not
+        // picked up a name-span or quote gate that spares it.
         foreach (var leak in PreservationFixtureBooks.SynopsisLeakCases)
         {
             var runs = LatinInHebrewContentDetector.DetectForeignRuns(leak.Value, ExpectedScript.Hebrew);
@@ -467,9 +407,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public void SynopsisCases_AreActuallyMultiParagraph_AndProperNounDense()
     {
-        // NON-VACUITY. The q1 claim is that the SHAPE is new — multi-paragraph editorial prose (SynopsisHe asks
-        // for 3-5 paragraphs) dense in proper nouns — not just more one-line probes. Pin the shape, so a later
-        // edit cannot quietly shrink the fixture back to the analysis-shaped corpus it exists to differ from.
+        // NON-VACUITY. The synopsis set exists for its shape: multi-paragraph editorial prose (SynopsisHe asks
+        // for 3-5 paragraphs) dense in proper nouns. Pinning it keeps an edit from shrinking the fixture back
+        // to the one-line, analysis-shaped values of the other cases.
         foreach (var c in PreservationFixtureBooks.SynopsisCases)
         {
             var paragraphs = c.Value.Split("\n\n", StringSplitOptions.RemoveEmptyEntries).Length;
@@ -486,10 +426,9 @@ public class BookEntityFixtureSeedTests
     [Fact]
     public void MultiParticleNameSpans_ClassifyEveryRunLeave_WithNoEntitySetAtAll()
     {
-        // THE be-c08 ASSERTION: the classifier rule ALONE carries the P0 shapes. No book, no provider, no entity
-        // set (`bookEntities: null`) — and still ZERO runs to repair, i.e. ZERO model calls. If this ever goes
-        // red, the name-span walk regressed and the repair model is back to splicing Hebrew into book titles and
-        // surnames.
+        // The classifier rule alone carries the multi-particle shapes: with no entity set at all
+        // (`bookEntities: null`) no run is REPAIR, so no model call. Red means the name-span walk regressed and
+        // the repair model would splice Hebrew into book titles and surnames.
         var p0 = PreservationFixtureBooks.Cases
             .Where(c => PreservationFixtureBooks.MultiParticleClasses.Contains(c.Cls))
             .ToList();

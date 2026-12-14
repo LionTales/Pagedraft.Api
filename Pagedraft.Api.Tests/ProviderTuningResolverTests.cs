@@ -16,14 +16,10 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Unit-level semantics of <see cref="ProviderTuningResolver"/> — the ONE implementation of the
-/// <c>"{Provider}_{TaskType}"</c> → <c>"{Provider}"</c> → class-default tuning precedence (model-tier
-/// plan, p1-1). Before p1-1 that precedence was written out longhand in seven places and FOUR of them
-/// (the cloud providers) had dropped the per-task rung entirely.
-///
-/// These are pure in-memory assertions: no config file, no network. The companion class
-/// <see cref="ProviderTuningConfigParityTests"/> pins the SHIPPED values, and
-/// <see cref="ProviderTuningWirePayloadTests"/> pins that the resolved values actually reach the wire.
+/// In-memory semantics of <see cref="ProviderTuningResolver"/>, the one implementation of the
+/// <c>"{Provider}_{TaskType}"</c> then <c>"{Provider}"</c> then class-default tuning precedence. No config
+/// file, no network: <see cref="ProviderTuningConfigParityTests"/> pins the SHIPPED values, and
+/// <see cref="ProviderTuningWirePayloadTests"/> pins that the resolved values reach the wire.
 /// </summary>
 public class ProviderTuningResolverTests
 {
@@ -34,8 +30,6 @@ public class ProviderTuningResolverTests
         ["OpenRouter"] = new ProviderTuningOptions { Temperature = 0.2, MaxTokens = 5120 },
         ["OpenRouter_BookReview"] = new ProviderTuningOptions { Temperature = 0.2, MaxTokens = 9999, NumCtx = 32768 }
     };
-
-    // ---- Object-level rungs (what a provider sends) ------------------------------------------------
 
     [Fact]
     public void Resolve_PrefersTheTaskSpecificKeyOverTheFlatProviderKey()
@@ -77,11 +71,7 @@ public class ProviderTuningResolverTests
         Assert.Equal(new ProviderTuningOptions().NumCtx, tuning.NumCtx);
     }
 
-    /// <summary>
-    /// The p1-1 CAPABILITY EXTENSION, stated as a test: a non-Ollama provider now gets its own per-task
-    /// rung. Before p1-1 the cloud providers looked up the FLAT key only, so this would have returned
-    /// MaxTokens 5120 (and there was no way at all to raise a cloud task's limit).
-    /// </summary>
+    /// <summary>A non-Ollama provider gets its own per-task rung too, not only the flat key's 5120.</summary>
     [Fact]
     public void Resolve_HonoursThePerTaskRungForNonOllamaProvidersToo()
     {
@@ -100,11 +90,9 @@ public class ProviderTuningResolverTests
     }
 
     /// <summary>
-    /// THE SILENT-DEFAULT TRAP, pinned so it is documented behaviour rather than a surprise: a provider
-    /// entry that EXISTS but omits a field wins the object-level lookup and supplies that field's CLASS
-    /// default. The flat OpenRouter entry sets no NumCtx, so it hands back 4096 — this is exactly why the
-    /// cloud BookReview budget collapses 16384 → 4096 today, and why p1-3 must add real per-task cloud
-    /// entries rather than assume inheritance.
+    /// THE SILENT-DEFAULT TRAP: an entry that EXISTS but omits a field wins the object-level lookup and
+    /// supplies that field's CLASS default. The flat OpenRouter entry sets no NumCtx, so it hands back
+    /// 4096; a cloud task needs its own per-task entry rather than assuming inheritance.
     /// </summary>
     [Fact]
     public void Resolve_AnEntryThatOmitsAFieldSuppliesTheClassDefaultRatherThanFallingThrough()
@@ -115,8 +103,6 @@ public class ProviderTuningResolverTests
         Assert.Equal(4096, new ProviderTuningOptions().NumCtx);
     }
 
-    // ---- Field-level rungs (what the budget sizers read) --------------------------------------------
-
     [Fact]
     public void ResolvePositiveInt_PrefersTheTaskSpecificKey()
     {
@@ -126,10 +112,10 @@ public class ProviderTuningResolverTests
     }
 
     /// <summary>
-    /// The FIELD-level rung differs from the object-level one: a rung whose selected field is &lt;= 0 falls
-    /// THROUGH to the next rung instead of winning. Only an explicit zero triggers it — at today's class
-    /// defaults (NumCtx 4096, NumPredict 2048) an entry that merely OMITS the field still binds a positive
-    /// value and wins, which is why the shipped Ollama_Proofread resolves 4096 and not the flat entry's 8192.
+    /// Unlike the object-level rung, a field-level rung whose selected field is &lt;= 0 falls THROUGH to the
+    /// next rung. Only an explicit zero does: an entry that merely OMITS the field binds its positive class
+    /// default (NumCtx 4096, NumPredict 2048) and wins, which is why the shipped Ollama_Proofread resolves
+    /// 4096 and not the flat entry's 8192.
     /// </summary>
     [Fact]
     public void ResolvePositiveInt_FallsThroughARungWhoseFieldIsExplicitlyZero()
@@ -154,12 +140,10 @@ public class ProviderTuningResolverTests
     }
 
     /// <summary>
-    /// The refactor's value-preservation premise: every one of the seven pre-p1-1 inline fallbacks
-    /// (<c>{ Temperature = 0.2, NumPredict = 2048 }</c> in OllamaProvider, <c>{ Temperature = 0.2,
-    /// MaxTokens = 2048 }</c> in the four cloud providers) merely RESTATED the class defaults, so
-    /// collapsing them onto <c>new ProviderTuningOptions()</c> changed no value. If a future edit moves a
-    /// class default, this test goes red and forces the question rather than silently shifting every
-    /// provider's unconfigured fallback.
+    /// The class defaults must equal <c>{ Temperature = 0.2, NumPredict = 2048 }</c> (the Ollama
+    /// fallback) and <c>{ Temperature = 0.2, MaxTokens = 2048 }</c> (the cloud fallback). Moving
+    /// <c>Temperature</c>, <c>NumPredict</c> or <c>MaxTokens</c> turns this red; <c>RepeatPenalty</c> and
+    /// <c>NumCtx</c> compare the class default with itself, so this test does not pin them.
     /// </summary>
     [Fact]
     public void ClassDefault_StillEqualsTheInlineFallbacksTheProvidersUsedBeforeP1_1()
@@ -187,44 +171,31 @@ public class ProviderTuningResolverTests
 }
 
 /// <summary>
-/// THE p1-1 REGRESSION PIN. p1-1 is a refactor plus a capability extension and it must not move a single
-/// resolved VALUE on the Ollama path. This binds the REAL <c>Pagedraft.Api/appsettings.json</c> and asserts,
-/// for EVERY <see cref="AiTaskType"/>, the exact num_ctx / num_predict / repeat_penalty the shipped config
-/// resolves to — both through the provider's whole-entry lookup (what OllamaProvider actually sends) and
-/// through <see cref="BookContextAssembler.ResolveNumCtxForTask"/> (what the budget sizers read).
+/// Binds the REAL <c>Pagedraft.Api/appsettings.json</c> and pins, for EVERY <see cref="AiTaskType"/>, the
+/// num_ctx / num_predict / repeat_penalty the shipped config resolves to on the Ollama path, through both
+/// the provider's whole-entry lookup (what OllamaProvider sends) and
+/// <see cref="BookContextAssembler.ResolveNumCtxForTask"/> (what the budget sizers read).
 ///
-/// The expected table is HAND-AUTHORED from appsettings.json as it stood on 2026-07-28, deliberately NOT
-/// derived from the config at test time — a derived table would be a tautology that passes for any config.
-/// Editing Ai:ProviderSettings is therefore expected to turn this red; update the table WITH the config and
-/// state which task's effective window moved.
-///
-/// Class named *ConfigParityTests so the plan's standing
-/// <c>--filter "FullyQualifiedName~ConfigParity"</c> run picks it up alongside the other config guards.
+/// The table is HAND-AUTHORED, not derived from the config at test time, which would pass for any config.
+/// Editing Ai:ProviderSettings turns this red: update the table WITH the config and state which task's
+/// effective window moved. Named *ConfigParityTests so a <c>FullyQualifiedName~ConfigParity</c> filter
+/// picks it up with the other config guards.
 /// </summary>
 public class ProviderTuningConfigParityTests
 {
-    /// <summary>One row of the hand-authored oracle. NumCtx/NumPredict/RepeatPenalty as of 2026-07-28.</summary>
+    /// <summary>One row of the hand-authored oracle.</summary>
     private readonly record struct Expected(int ProviderNumCtx, int ProviderNumPredict, double RepeatPenalty, int BudgetNumCtx, int BudgetNumPredict);
 
     /// <summary>
-    /// The shipped resolution, task by task. Sources:
-    ///   Ollama                     = { NumPredict 2048, NumCtx 8192 }
-    ///   Ollama_Proofread           = { NumPredict 4096 }                                  → NumCtx unset → 4096 (class default)
-    ///   Ollama_LineEdit            = { NumPredict 5120, RepeatPenalty 1.3 }               → NumCtx unset → 4096
-    ///   Ollama_LinguisticAnalysis  = { NumPredict 5120, RepeatPenalty 1.2, NumCtx 16384 }
-    ///   Ollama_BookReview          = { NumPredict 6144, NumCtx 16384 }
-    ///   Ollama_Summarization       = { NumPredict 2048, NumCtx 16384 }
-    ///   Ollama_AnalysisRepair      = { NumPredict 2048, NumCtx 16384 }
-    ///   Ollama_TermRepair          = { NumPredict  256, NumCtx 16384 }
-    ///   Ollama_GenericChat         = { NumPredict 2048, NumCtx 16384 }
-    ///   Ollama_ProductChat         = { NumPredict 2048, NumCtx 16384, Temperature 0.1 }
-    /// Translation has NO per-task entry and no FeatureModels key, so it falls to the flat Ollama entry.
-    ///
-    /// READ THE PROOFREAD/LINEEDIT ROWS: their entries omit NumCtx, so BOTH surfaces resolve the 4096 class
-    /// default, NOT the flat Ollama entry's 8192. That is the silent-default trap in production config, and
-    /// it means the proofread/LineEdit chunk sizer (UnifiedAnalysisService.EffectiveChunkTargetWords, which
-    /// reads ResolveNumCtxForTask) sizes against the same 4096 the provider actually sends — the two agree,
-    /// which is the property that matters here.
+    /// Sources (an unset field binds its class default: NumCtx 4096, RepeatPenalty 1.1):
+    ///   Ollama                    = { NumPredict 2048, NumCtx 8192 }
+    ///   Ollama_Proofread          = { NumPredict 4096 }
+    ///   Ollama_LineEdit           = { NumPredict 5120, RepeatPenalty 1.3 }
+    ///   Ollama_LinguisticAnalysis = { NumPredict 5120, RepeatPenalty 1.2, NumCtx 16384 }
+    ///   Ollama_TermRepair         = { NumPredict 256, NumCtx 16384 }
+    ///   Ollama_BookReview = { NumPredict 6144, NumCtx 16384 }; _Summarization, _AnalysisRepair,
+    ///   _GenericChat and _ProductChat = { NumPredict 2048, NumCtx 16384 }
+    /// Translation falls to the flat entry. Proofread and LineEdit resolve 4096, not 8192, on BOTH surfaces.
     /// </summary>
     private static readonly Dictionary<AiTaskType, Expected> Oracle = new()
     {
@@ -237,10 +208,9 @@ public class ProviderTuningConfigParityTests
         [AiTaskType.BookReview] = new Expected(16384, 6144, 1.1, 16384, 6144),
         [AiTaskType.AnalysisRepair] = new Expected(16384, 2048, 1.1, 16384, 2048),
         [AiTaskType.TermRepair] = new Expected(16384, 256, 1.1, 16384, 256),
-        // Chatbot phase A (c1). The 16384 window is load-bearing rather than decorative: d1's whole-file
-        // retrieval math (top N=4 guides, Hebrew worst case ~8,700 tokens) is computed against exactly
-        // this number, and Ollama truncates an over-long prompt from the START, which is where the guides
-        // sit. Lowering it would silently produce an UNGROUNDED answer that still carries citations.
+        // ProductChat's 16384 is load-bearing: the guide retrieval budget (top 4 guides, Hebrew worst case
+        // ~8,700 tokens) is sized against it, and Ollama truncates an over-long prompt from the START, where
+        // the guides sit. Lowering it yields an UNGROUNDED answer that still carries citations.
         [AiTaskType.ProductChat] = new Expected(16384, 2048, 1.1, 16384, 2048)
     };
 
@@ -282,10 +252,9 @@ public class ProviderTuningConfigParityTests
     }
 
     /// <summary>
-    /// The two surfaces must AGREE on the Ollama path: what the budget sizer assumes the window is and what
-    /// the provider actually sends must be the same number, or the sizer packs a prompt the model then
-    /// truncates. (They can diverge whenever a task entry sets NumCtx to an explicit 0 — see
-    /// ProviderTuningResolverTests' fall-through test — hence this guard.)
+    /// The window the budget sizer assumes and the one the provider sends must be the same number on the
+    /// Ollama path, or the sizer packs a prompt the model then truncates. They diverge when a task entry
+    /// sets NumCtx to an explicit 0 (see ProviderTuningResolverTests' fall-through test).
     /// </summary>
     [Fact]
     public void BudgetSizerAndProvider_AgreeOnNumCtx_ForEveryTask()
@@ -304,19 +273,11 @@ public class ProviderTuningConfigParityTests
     }
 
     /// <summary>
-    /// THE CLOUD ENTRY, pinned as it ships AFTER p1-3. This test was authored by p1-1 as
-    /// <c>ShippedOpenRouterTuning_IsStillFlatKeyOnly_AndBindsTheClassDefaultsForTheOllamaFields</c>, recording
-    /// the PRE-p1-3 state: no per-task OpenRouter key existed, so a cloud BookReview bound NumCtx 4096 purely
-    /// from the class default while the provider went on to request MaxTokens 5120. p1-1 said in as many words
-    /// that it would go red the moment p1-3 added a per-task cloud entry, and that it must then be RESTATED
-    /// rather than deleted. This is that restatement, inverted: the per-task keys now MUST exist, and the
-    /// values they resolve are pinned.
-    ///
-    /// WHAT MOVED (p1-3): a cloud-routed BookReview resolves NumCtx 16384 (was the 4096 class default) and
-    /// MaxTokens 6144 (was the flat entry's one-size 5120). WHAT DID NOT: the flat <c>OpenRouter</c> entry is
-    /// still there and still governs any task with no per-task key, which the Translation assertion below
-    /// keeps honest - Translation has no Ollama_* entry either, so it is deliberately outside the mirror set
-    /// and still binds 4096. Coverage of the mirror itself lives in <c>CloudTuningCoverageConfigParityTests</c>.
+    /// The shipped per-task OpenRouter keys MUST exist: a cloud-routed BookReview resolves NumCtx 16384 and
+    /// MaxTokens 6144 from its own entry rather than the 4096 class default and the flat entry's 5120. The
+    /// flat <c>OpenRouter</c> entry still governs any task with no per-task key: Translation has no Ollama_*
+    /// entry either, so it sits outside the mirror set and binds 4096. Coverage of the mirror itself is
+    /// <c>CloudTuningCoverageConfigParityTests</c>.
     /// </summary>
     [Fact]
     public void ShippedOpenRouterTuning_HasPerTaskEntries_AndNoLongerBindsTheClassDefaultWindow()
@@ -338,32 +299,29 @@ public class ProviderTuningConfigParityTests
             "task binds the ProviderTuningOptions class default NumCtx (4096) and the book budget collapses " +
             "16384 -> 4096, which fails silently: prompt truncated, every dimension null, job reports Succeeded.");
 
-        // The route the tier would actually take, through the OBJECT rung the provider uses.
+        // The route the tier would take, through the OBJECT rung the provider uses.
         var bookReview = ProviderTuningResolver.Resolve(settings, "OpenRouter", AiTaskType.BookReview);
-        Assert.Equal(6144, bookReview.MaxTokens);   // p1-3: was the flat entry's 5120
-        Assert.Equal(16384, bookReview.NumCtx);     // p1-3: was the 4096 class default
+        Assert.Equal(6144, bookReview.MaxTokens);   // not the flat entry's 5120
+        Assert.Equal(16384, bookReview.NumCtx);     // not the 4096 class default
         Assert.NotEqual(new ProviderTuningOptions().NumCtx, bookReview.NumCtx);
 
-        // The flat entry still governs a task with no per-task key. Translation is that task, on purpose: it
-        // has no Ollama_* entry either, so it is outside the mirror set p1-3 defined. Stated rather than left
-        // implicit, so nobody reads "p1-3 fixed the cloud path" as "every cloud task is now sized".
+        // Translation, outside the mirror set, still binds the flat entry: not every cloud task is sized.
         Assert.False(settings.ContainsKey(ProviderTuningResolver.TaskKey("OpenRouter", AiTaskType.Translation)));
         var translation = ProviderTuningResolver.Resolve(settings, "OpenRouter", AiTaskType.Translation);
         Assert.Equal(5120, translation.MaxTokens);
         Assert.Equal(new ProviderTuningOptions().NumCtx, translation.NumCtx);
     }
 
-    /// <summary>Loads the REAL shipped appsettings.json as raw configuration. internal so a caller that
-    /// needs to see whether a key is ABSENT (rather than bound to its class default) can ask the
-    /// configuration directly - <c>HarnessConfigParityTests</c> does exactly that for the RepeatPenalty the
-    /// cloud entries deliberately omit, which binding alone cannot distinguish from an explicit 1.1.</summary>
+    /// <summary>The REAL shipped appsettings.json as raw configuration, for a caller that must see whether
+    /// a key is ABSENT: binding alone cannot tell an omitted RepeatPenalty from an explicit 1.1
+    /// (<c>HarnessConfigParityTests</c> checks the cloud entries omit it).</summary>
     internal static IConfigurationRoot LoadShippedConfiguration()
         => new ConfigurationBuilder()
             .AddJsonFile(FindUpward(Path.Combine("Pagedraft.Api", "appsettings.json")), optional: false)
             .Build();
 
-    /// <summary>Binds the REAL shipped appsettings.json. internal so ProviderTuningOutputKnobTests (p1-2)
-    /// reads the same file through the same loader rather than keeping a second copy of this walk.</summary>
+    /// <summary>Binds the REAL shipped appsettings.json. Internal so other test classes read the same file
+    /// through this loader rather than a second copy of the walk.</summary>
     internal static AiOptions LoadShippedAiOptions()
     {
         var config = LoadShippedConfiguration();
@@ -388,18 +346,14 @@ public class ProviderTuningConfigParityTests
 }
 
 /// <summary>
-/// RULE 0 for p1-1: the resolved tuning is only really provider-agnostic if it reaches the WIRE. These drive
-/// the real provider classes through a stubbed <see cref="IHttpClientFactory"/> and assert the captured
-/// request body carries the per-task value — the assertion the seven longhand copies never had, and the one
-/// that would have caught the cloud providers' missing task rung.
-///
-/// Class named *ProviderTuning* so it is picked up by a <c>FullyQualifiedName~ProviderTuning</c> filter
-/// alongside the other two classes in this file.
+/// The resolved tuning counts only if it reaches the WIRE: these drive the real provider classes through a
+/// stubbed <see cref="IHttpClientFactory"/> and assert the captured request body carries the per-task
+/// value. Named *ProviderTuning* so a <c>FullyQualifiedName~ProviderTuning</c> filter picks up every class
+/// in this file.
 /// </summary>
 public class ProviderTuningWirePayloadTests
 {
-    // internal (not private) so ProviderTuningOutputKnobTests below drives the SAME stubs rather than
-    // maintaining a second copy of them.
+    // Internal so other test classes drive the SAME stubs rather than a second copy.
     internal sealed class CapturingHandler : HttpMessageHandler
     {
         private readonly string _body;
@@ -455,9 +409,8 @@ public class ProviderTuningWirePayloadTests
     }
 
     /// <summary>
-    /// THE p1-1 DEFECT, as a failing-before/passing-after test: with an OpenRouter_BookReview entry present,
-    /// the OpenRouter path must send THAT entry's max_tokens. Before p1-1 it looked up the flat "OpenRouter"
-    /// key only and would have sent 5120 no matter what the task entry said.
+    /// With an OpenRouter_BookReview entry present, the OpenRouter path sends THAT entry's max_tokens, not
+    /// the flat "OpenRouter" key's 5120.
     /// </summary>
     [Fact]
     public async Task OpenAiCompatible_SendsThePerTaskMaxTokens_NotJustTheFlatProviderEntry()
@@ -488,7 +441,7 @@ public class ProviderTuningWirePayloadTests
         Assert.DoesNotContain("\"max_tokens\":5120", body, StringComparison.Ordinal);
     }
 
-    /// <summary>A task with no per-task cloud entry must still use the flat provider entry (no regression).</summary>
+    /// <summary>A task with no per-task cloud entry still uses the flat provider entry.</summary>
     [Fact]
     public async Task OpenAiCompatible_FallsBackToTheFlatProviderEntryForAnUnkeyedTask()
     {
@@ -599,18 +552,12 @@ public class ProviderTuningWirePayloadTests
 }
 
 /// <summary>
-/// p1-2: THE OUTPUT-RESERVATION CONTRACT. <see cref="ProviderTuningOptions"/> carries two independent
-/// properties that mean the same thing — <c>NumPredict</c> (Ollama's <c>num_predict</c>) and <c>MaxTokens</c>
-/// (the cloud families' <c>max_tokens</c>) — and every appsettings entry sets only its own family's field.
-/// Before p1-2 the whole-book budget sizer read <c>NumPredict</c> unconditionally, so for the shipped
-/// <c>OpenRouter</c> entry (<c>MaxTokens 5120</c>, no NumPredict) it reserved the 2048 CLASS DEFAULT while the
-/// provider went on to request 5120: a silent 3072-token under-reservation of output headroom on EVERY cloud
-/// call, independent of the NumCtx collapse p1-3 fixes. Under-reserving is the dangerous direction — the input
-/// claims room the model then needs for its answer, and the answer truncates.
-///
-/// The invariant these pin: RESERVED OUTPUT == WHAT THE PROVIDER ACTUALLY REQUESTS, end to end, for every
-/// registered provider. Class named *ProviderTuning* so the plan's <c>FullyQualifiedName~ProviderTuning</c>
-/// filter picks it up with the rest of the file.
+/// RESERVED OUTPUT == WHAT THE PROVIDER REQUESTS, end to end, for every registered provider.
+/// <see cref="ProviderTuningOptions"/> carries two properties that mean the same thing, <c>NumPredict</c>
+/// (Ollama's <c>num_predict</c>) and <c>MaxTokens</c> (the cloud families' <c>max_tokens</c>), and each
+/// appsettings entry sets only its own family's field. Reading the wrong one reserves a class default
+/// instead (2048 against the shipped OpenRouter entry's 5120). Under-reserving is the dangerous direction:
+/// the input claims room the model needs for its answer, and the answer truncates.
 /// </summary>
 public class ProviderTuningOutputKnobTests
 {
@@ -637,9 +584,9 @@ public class ProviderTuningOutputKnobTests
         .Build();
 
     /// <summary>
-    /// BookReview routed to <paramref name="providerName"/>, with a per-task entry that sets BOTH knobs to
-    /// DIFFERENT values (NumPredict 6144 / MaxTokens 9999). Reading the wrong one is therefore a visible wrong
-    /// number rather than a coincidence — the pre-p1-2 bug hid precisely because 2048 == 2048 in the defaults.
+    /// BookReview routed to <paramref name="providerName"/>, with a per-task entry that sets the two knobs to
+    /// DIFFERENT values (NumPredict 6144, MaxTokens 9999), so reading the wrong one is a visible wrong number;
+    /// the class defaults are both 2048 and would hide it.
     /// </summary>
     private static AiOptions OptionsRoutedTo(string providerName) => new()
     {
@@ -647,8 +594,8 @@ public class ProviderTuningOutputKnobTests
         DefaultModel = "default-model",
         FeatureModels = new Dictionary<string, FeatureModelOptions>
         {
-            // "some-model": deliberately NOT a gpt-5* or claude-opus-4-7* id, so no provider takes its
-            // alternate payload shape (max_completion_tokens / temperature-omitted) in this test.
+            // "some-model": deliberately not an id (gpt-5*, claude-opus-4-7* and kin) for which a provider
+            // takes its alternate payload shape (max_completion_tokens, temperature omitted).
             [nameof(AiTaskType.BookReview)] = new FeatureModelOptions { Provider = providerName, Model = "some-model" }
         },
         ProviderSettings = new Dictionary<string, ProviderTuningOptions>
@@ -658,11 +605,9 @@ public class ProviderTuningOutputKnobTests
         }
     };
 
-    // ---- Field selection --------------------------------------------------------------------------
-
     /// <summary>
-    /// THE p1-2 DEFECT as a test, on the SHIPPED cloud entry shape. The second assertion is the contrast that
-    /// documents it: the pre-p1-2 NumPredict read returns 2048 against a provider that will request 5120.
+    /// On the SHIPPED cloud entry shape. The second assertion is the contrast: a NumPredict read returns 2048
+    /// against a provider that requests 5120.
     /// </summary>
     [Fact]
     public void ResolveOutputTokens_CloudProvider_ReadsMaxTokens_NotTheNumPredictClassDefault()
@@ -677,7 +622,7 @@ public class ProviderTuningOutputKnobTests
             settings, "OpenRouter", AiTaskType.BookReview, t => t.NumPredict));
     }
 
-    /// <summary>The Ollama path must be UNMOVED: NumPredict wins even with a decoy MaxTokens present.</summary>
+    /// <summary>On the Ollama path NumPredict wins even with a decoy MaxTokens present.</summary>
     [Fact]
     public void ResolveOutputTokens_Ollama_ReadsNumPredict_EvenWhenMaxTokensIsAlsoSet()
     {
@@ -708,9 +653,9 @@ public class ProviderTuningOutputKnobTests
     }
 
     /// <summary>
-    /// An UNCLASSIFIED provider reserves the LARGER of the two knobs. Over-reserving only shrinks the input
-    /// budget (safe); under-reserving truncates generated output (the failure this phase exists to prevent).
-    /// This is a safety net, not a substitute for classifying — the completeness test below is the loud part.
+    /// An UNCLASSIFIED provider reserves the LARGER of the two knobs: over-reserving only shrinks the input
+    /// budget, under-reserving truncates generated output. A safety net, not a substitute for classifying;
+    /// the completeness test below is the loud part.
     /// </summary>
     [Fact]
     public void ResolveOutputTokens_UnknownProvider_ReservesTheLargerKnob()
@@ -731,12 +676,9 @@ public class ProviderTuningOutputKnobTests
         Assert.Equal(ProviderOutputTokenKnob.MaxTokens, ProviderTuningResolver.OutputKnobFor("openrouter"));
     }
 
-    // ---- Completeness: no provider may ship unclassified --------------------------------------------
-
     /// <summary>
-    /// The guard that keeps this fix from decaying: EVERY provider in the real registry must carry an explicit
-    /// output-knob classification. Adding a provider to <see cref="AiProviderRegistry"/> without one would fall
-    /// into the conservative unknown branch silently.
+    /// A provider added to <see cref="AiProviderRegistry"/> without an explicit output-knob classification
+    /// would fall into the conservative unknown branch silently.
     /// </summary>
     [Fact]
     public void EveryRegisteredProvider_HasAnExplicitOutputKnobClassification()
@@ -751,14 +693,11 @@ public class ProviderTuningOutputKnobTests
             "max_tokens, or the budget sizer reserves output headroom by guesswork.");
     }
 
-    // ---- The end-to-end invariant -------------------------------------------------------------------
-
     /// <summary>
-    /// THE p1-2 ACCEPTANCE TEST: for EVERY registered provider, the output the budget sizer RESERVES
-    /// (<see cref="BookContextAssembler.ResolveOutputReserveForTask"/>, routed through FeatureModels exactly as
-    /// the router routes it) equals the number that provider actually PUTS ON THE WIRE. Driven through the real
-    /// registry rather than a hand-listed set, so a newly registered provider is covered automatically.
-    /// The per-task entry sets NumPredict 6144 and MaxTokens 9999, so reading the wrong knob is a mismatch.
+    /// For EVERY registered provider, the output the budget sizer RESERVES
+    /// (<see cref="BookContextAssembler.ResolveOutputReserveForTask"/>, routed through FeatureModels) equals
+    /// the number that provider PUTS ON THE WIRE. Driven through the real registry, so a newly registered
+    /// provider is covered without a hand-listed set.
     /// </summary>
     [Fact]
     public async Task ReservedOutput_EqualsWhatEachRegisteredProviderActuallyRequests()
@@ -792,17 +731,10 @@ public class ProviderTuningOutputKnobTests
     }
 
     /// <summary>
-    /// The same invariant against the SHIPPED appsettings, on the exact route the tier would take: BookReview
-    /// pointed at OpenRouter. The reservation must come from the cloud family's MaxTokens, NOT the 2048
-    /// NumPredict class default the sizer read before p1-2.
-    ///
-    /// UPDATED BY p1-3, and the two numbers that moved are why. At p1-2 there was no per-task cloud entry, so
-    /// this route resolved the FLAT OpenRouter entry: reserve 5120, and NumCtx still the 4096 class default,
-    /// which this test asserted on purpose so it would not imply the cloud route was safe. p1-3 added
-    /// <c>OpenRouter_BookReview</c> { MaxTokens 6144, NumCtx 16384 }, so the reserve is now 6144 and the window
-    /// is no longer the class default. The p1-2 invariant is UNCHANGED and still the point of this test: the
-    /// reserved number comes from MaxTokens (6144), never from NumPredict, whose class default (2048) is
-    /// asserted alongside as the contrast so a regression to the wrong knob is a visible wrong number.
+    /// The same invariant against the SHIPPED appsettings, on the route the tier would take: BookReview
+    /// pointed at OpenRouter. <c>OpenRouter_BookReview</c> is { MaxTokens 6144, NumCtx 16384 }, so the
+    /// reserve comes from MaxTokens (6144), never from NumPredict, whose 2048 class default is asserted
+    /// alongside so a regression to the wrong knob is a visible wrong number.
     /// </summary>
     [Fact]
     public void ShippedCloudEntry_ReservesItsMaxTokens_NotTheNumPredictClassDefault()
@@ -814,25 +746,20 @@ public class ProviderTuningOutputKnobTests
         Assert.Equal(2048, ProviderTuningResolver.ResolvePositiveInt(
             opt.ProviderSettings, "OpenRouter", AiTaskType.BookReview, t => t.NumPredict));
 
-        // p1-3: the window on that route is no longer the class default, which is the collapse this plan exists
-        // to fix. Full coverage of the cloud entries lives in CloudTuningCoverageConfigParityTests.
+        // The window on that route is not the 4096 class default. Full coverage of the cloud entries is
+        // CloudTuningCoverageConfigParityTests.
         Assert.Equal(16384, BookContextAssembler.ResolveNumCtxForTask(opt, AiTaskType.BookReview));
         Assert.NotEqual(new ProviderTuningOptions().NumCtx,
             BookContextAssembler.ResolveNumCtxForTask(opt, AiTaskType.BookReview));
     }
 
     /// <summary>
-    /// PREMISE CORRECTION, pinned so nobody re-derives it wrong (p1-2). The plan says the budget "under-reserves
-    /// by 3072 tokens on every cloud call". The RESERVED NUMBER was indeed 3072 short — that part is real and is
-    /// what the fix above corrects — but at today's values that error does NOT change the derived budget, because
-    /// <see cref="AiOptions.EffectiveBookContextTokenBudget"/> takes the MINIMUM of the output-reserve bound and
-    /// the <c>BookContextBudgetFraction</c> (0.5) bound, and one of the other two bounds dominates:
-    ///   • at the cloud route's collapsed num_ctx 4096 BOTH reservations bottom out on the 256 FLOOR;
-    ///   • at a post-p1-3 num_ctx 16384 both land on the 8192 fraction bound, since the reserve bound only binds
-    ///     once the output cap exceeds ~ctx*(1-fraction) - promptReserve - safetyMargin (~6144 there).
-    /// So the wrong knob becomes MATERIAL only above that crossover — where it hands out input room the model
-    /// then needs for its answer. It is a latent defect made correct now rather than a live one, and p1-3 raising
-    /// num_ctx does not by itself make it bite; a cloud entry with a large MaxTokens does.
+    /// A wrong output reserve does not always move the derived budget:
+    /// <see cref="AiOptions.EffectiveBookContextTokenBudget"/> takes the MINIMUM of the output-reserve bound
+    /// and the <c>BookContextBudgetFraction</c> (0.5) bound, with a 256 floor. At num_ctx 4096 a 2048 and a
+    /// 5120 reserve both hit the floor; at 16384 both land on the 8192 fraction bound, because the reserve
+    /// bound binds only once the output cap exceeds ctx*(1-fraction) - promptReserve - safetyMargin (6144
+    /// there). Above that crossover the wrong knob hands out input room the model needs for its answer.
     /// </summary>
     [Fact]
     public void OutputReserve_ChangesTheDerivedBudget_OnlyOnceTheCapBindsTheFormula()
@@ -844,23 +771,23 @@ public class ProviderTuningOutputKnobTests
             BookContextSafetyMarginTokens = 512
         };
 
-        // (1) The cloud route as it stands (num_ctx collapsed to 4096): both reservations hit the floor.
+        // (1) A 4096 window (the NumCtx class default): both reservations hit the floor.
         Assert.Equal(256, opt.EffectiveBookContextTokenBudget(4096, 2048));
         Assert.Equal(256, opt.EffectiveBookContextTokenBudget(4096, 5120));
 
-        // (2) A post-p1-3 window (16384): the 0.5 fraction bound dominates, so 2048-vs-5120 is invisible here too.
+        // (2) A 16384 window: the 0.5 fraction bound dominates, so 2048-vs-5120 is invisible here too.
         Assert.Equal(8192, opt.EffectiveBookContextTokenBudget(16384, 2048));
         Assert.Equal(8192, opt.EffectiveBookContextTokenBudget(16384, 5120));
 
-        // (3) Above the crossover the knob is load-bearing: reading 2048 instead of 10240 would have handed the
-        //     input 4096 tokens the model needs for its output.
+        // (3) Above the crossover the knob is load-bearing: reading 2048 instead of 10240 hands the input
+        //     4096 tokens the model needs for its output.
         Assert.Equal(4096, opt.EffectiveBookContextTokenBudget(16384, 10240));
         Assert.True(opt.EffectiveBookContextTokenBudget(16384, 10240) < opt.EffectiveBookContextTokenBudget(16384, 2048));
     }
 
     /// <summary>
-    /// NO SHIPPED VALUE MOVED on the local path. Every task routes to Ollama today, so the provider-aware
-    /// accessor must return exactly the NumPredict the pre-p1-2 code returned, for EVERY task.
+    /// Every shipped task routes to Ollama, so the provider-aware reserve accessor returns exactly the
+    /// task's NumPredict, for EVERY task.
     /// </summary>
     [Fact]
     public void ShippedOllamaRoutes_ReserveExactlyTheirNumPredict_UnchangedByP1_2()
@@ -870,15 +797,15 @@ public class ProviderTuningOutputKnobTests
         foreach (var task in Enum.GetValues<AiTaskType>())
         {
             var (provider, _) = LinguisticModelResolver.ResolveForTask(opt, task);
-            Assert.Equal("Ollama", provider); // premise of this pin: nothing ships cloud-routed yet
+            Assert.Equal("Ollama", provider); // premise of this pin: nothing ships cloud-routed
             var preP1_2 = ProviderTuningResolver.ResolvePositiveInt(opt.ProviderSettings, provider, task, t => t.NumPredict);
             Assert.True(preP1_2 == BookContextAssembler.ResolveOutputReserveForTask(opt, task),
                 $"{task}: p1-2 moved the reserved output from {preP1_2}.");
         }
     }
 
-    /// <summary>The REAL registry's provider names. internal so the p1-3 cloud-coverage guards sweep the same
-    /// set rather than hand-listing providers (a hand list is exactly how a new provider ships unguarded).</summary>
+    /// <summary>The REAL registry's provider names. Internal so the cloud-coverage guards sweep the same set:
+    /// a hand-listed set is how a new provider ships unguarded.</summary>
     internal static List<string> RegisteredProviderNames()
     {
         var handler = new ProviderTuningWirePayloadTests.CapturingHandler(AnyProviderResponseBody);

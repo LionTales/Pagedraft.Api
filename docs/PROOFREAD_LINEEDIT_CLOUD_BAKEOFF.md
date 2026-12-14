@@ -8,7 +8,7 @@ model intended to replace the local-first default today.
 
 > **[2026-07-29] RESOLVED - THE LOCAL HEBREW PROOFREAD MODEL IS NOW `gemma4:12b`, NOT `DictaLM-3.0`.**
 > The 2026-07-27 banner (kept below for history) left the question OPEN pending an n>=3 re-run. That
-> re-run is done at **n=5 per candidate**, all 93 gold cases, 0 errors, nothing capped, under
+> re-run is done at **n=5 per candidate**, all 93 gold cases (the count at that date), 0 errors, nothing capped, under
 > production-faithful tuning (`Ollama_Proofread` NumPredict 4096). Results (min/median/max):
 >
 > | model | F0.5 | precision | recall | fp-rate | overreach |
@@ -20,8 +20,8 @@ model intended to replace the local-first default today.
 > DISJOINT in Dicta's favour. F0.5 - the pre-registered precision-weighted ranking metric - favours
 > `gemma4:12b` 24/25 pairwise. Stability also favours it: recall spread 0 vs Dicta's 15 points.
 > **VERDICT: SWITCHED to `gemma4:12b` for Hebrew Proofread.** Honest limits, the recall regression and
-> the chunking caveat are recorded in `Ai:FeatureModels:_comment_ProofreadModel`
-> (`Pagedraft.Api/appsettings.json`) and in the `## p2 measurement results` -> `p2-3` section of
+> the chunking caveat are recorded in the section "Limits of the 2026-07-29 switch to
+> gemma4:12b" of this document and in the `## p2 measurement results` -> `p2-3` section of
 > `src/.cursor/plans/_todo/model-tier-fast-thinking-2026-07-28.plan.md`. **LineEdit routed to
 > DictaLM-3.0 at the time and is NOT covered by this gold** - it needs its own bake-off. It has run on
 > `gemma4:12b` since 2026-10-13 (owner-authorized after the 2026-09-10 spot-check, where the owner kept 0 of
@@ -33,7 +33,7 @@ model intended to replace the local-first default today.
 > 0.361, recall 65% both) but the then-wired local `DictaLM-3.0` a WIDE swing (F0.5 0.262 -> 0.360,
 > recall 65% -> 85%, precision 23% -> 31%). Run 1 alone reads "gemma4 beats Dicta by 35% on F0.5"; run
 > 2 reads a dead tie with Dicta 20 points BETTER on recall. Full methodology warning:
-> `Ai:FeatureModels:_comment_ProofreadModel` in `Pagedraft.Api/appsettings.json`.
+> the section "Limits of the 2026-07-29 switch to gemma4:12b" of this document.
 >
 > VERDICT AT THE TIME: KEEP DictaLM-3.0 for Hebrew Proofread pending an n>=3 re-run of both candidates.
 > That re-run has now happened and reversed this - see the 2026-07-29 banner above.
@@ -155,7 +155,7 @@ justify changing the local default.
 ### Wiring done (config + test only, reversible)
 
 Mirrors the `_comment_LinguisticAnalysis` pattern: the **active** Proofread value stayed
-`Ollama / DictaLM-3.0-Nemotron-12B` at the time (it is `gemma4:12b` since 2026-07-29); a breadcrumb in `appsettings.json` documents the cloud
+`Ollama / DictaLM-3.0-Nemotron-12B` at the time (it is `gemma4:12b` since 2026-07-29); the breadcrumb `Ai:FeatureModels:_comment_ProofreadCloud` in `appsettings.json` documents the cloud
 max-quality target. **No model was switched**, so `ProofreadQualityTests.ProofreadModel` (the
 keep-in-sync const) is unchanged. To ship the cloud winner later, set
 `Ai:FeatureModels:Proofread = { Provider: "OpenRouter", Model: "google/gemma-4-31b-it" }` and update
@@ -189,4 +189,67 @@ Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL
 
 Both are **skip-by-default** and report Skipped, which CI counts as skipped: without
 `PAGEDRAFT_RUN_LIVE_MODEL=1` they skip on the opt-in, and with it but no `AI_OPENROUTER_APIKEY` they skip
-with that reason. The LineEdit spot-check needs the same opt-in. `PROOFREAD_BAKEOFF_MAX_CASES=<n>` is an extra numeric cap on top of the id subset.
+with that reason. The LineEdit spot-check needs the same opt-in.
+`PROOFREAD_BAKEOFF_MAX_CASES=<n>` is an extra numeric cap on top of the id subset.
+
+## Limits of the 2026-07-29 switch to gemma4:12b
+
+Read with the n=5 table in the banner at the top.
+
+- The F0.5 median gap (0.066) is smaller than Dicta's own within-model spread (0.076), so F0.5 alone does not
+  settle it. What settles it is the false-positive rate, the only metric whose worst-case margin (9 points)
+  exceeds both within-model spreads, plus fully disjoint precision.
+- Model-only recall regresses from 70-85% to 65%. Production merges the deterministic `KtivMaleChecker`, which
+  this gold harness does not run, so part of Hebrew spelling recall is supplied without the model (inferred,
+  not measured).
+- The gold harness drives `IAiRouter` single-shot and bypasses chunking, so the result does not automatically
+  transfer to the chunked path of a long chapter.
+
+**Methodology rule.** A single bake-off run cannot decide a model swap: two identical runs read "gemma4 beats
+Dicta by 35%" and "a dead tie, Dicta 20 points better on recall". Run n>=5 per candidate and compare
+distributions and spreads before changing any wired model. Most other model figures in these documents are
+single-run point estimates.
+
+## Cloud on the full gold and the tier decision (2026-07-29)
+
+OpenRouter `google/gemma-4-31b-it` on the full `proofread-gold.json` (93 cases at that date), n=3 (min/median/max): F0.5
+0.521/0.602/0.625, precision 48/59/61%, recall 65/70/75%, fp-rate 7/7/8%, overreach 0/4, $0.022 for the sweep.
+This supersedes the 2026-06-20 subset figure above (precision 88%, recall 100%, overreach 0/2), which was a
+small subset, not the full gold.
+
+Against the local incumbent `gemma4:12b` (F0.5 0.332/0.353/0.387, precision 30/32/35%, recall 65/65/65%,
+fp-rate 15/18/22%), F0.5, precision and false-positive rate each clear the bar (the margin matches or exceeds the
+larger within-model spread) and recall is no loss. **Verdict: GO for a cloud tier on HEBREW Proofread**, shipped as
+`Ai:FeatureModels:Proofread_thinking` for books that opt in; the bare `Proofread` key stays local for every
+book. Caveats: the single-shot harness bypasses chunking and the `KtivMaleChecker` merge; cloud ran at the
+harness's MaxTokens 2048 and local at NumPredict 4096, judged inert because realized cloud output was 24-61
+tokens per case.
+
+`Proofread_en` was never measured against cloud: NO-GO. That is why `Ai:FeatureModels:Proofread_en` must stay
+fully configured even though it now equals the bare `Proofread` value: the language key outranks the tier key,
+so it keeps English books local on the thinking tier.
+
+## LineEdit RepeatPenalty 1.3 on gemma4:12b (2026-10-13)
+
+1.3 was set for DictaLM-3.0, which looped for 335 s emitting ~10 identical suggestions plus `'לא,'` -> `'לא'`
+punctuation noise before the JSON truncated mid-object. Re-measured on `gemma4:12b` through
+`UnifiedAnalysisService.RunAsync` (shipped prompt, parse and anchoring, real router and Ollama), 1.3 vs 1.1,
+n=16 runs each (4 passages x 4 reps: clean-he-01..03 from `linguistic-gold.json` plus one 142-word manuscript
+excerpt), sequential on the 8 GB GPU: 0 repetition loops, 0 truncations (done_reason stop every run) and 0
+wrapped-string replies at either value. Medians 1.3 vs 1.1: wall clock 13.6 s vs 13.4 s, generated tokens 142
+vs 138, persisted suggestions 1 vs 1 (sums 32 vs 24), dropped by anchoring 0 vs 0 (sums 2 vs 1). The one
+difference: at 1.1 the model emitted 7 echo suggestions (suggested equal to original, stripped by
+`NormalizeLineEditSuggestions`) in 6 of 16 runs, against 0 at 1.3, and on the longest passage it persisted a
+median 4.5 vs 5.5. So 1.3 stays, on modest evidence (n=4 per passage, counts not quality: no LineEdit gold
+exists).
+
+## Open question: the measured prompts are the CRLF form, Linux sends the LF form
+
+The standing gold and gate numbers in this document and in `ANALYSIS_OUTPUT_REPAIR.md` were all measured on
+Windows, against the CRLF form of the prompt templates, while a Linux build sends the LF form. A composed
+prompt is mixed (the template contributes the source file's endings, the context preamble contributes bare
+"\n"), so neither form is "the" prompt. `PromptFactoryByteIdentityPinTests` normalizes line endings before it
+measures, so it cannot see a change that is purely line endings, and that is deliberate: git decides the
+endings, not the prompt author. Whether the composed prompt should be normalized AT THE SOURCE, so the
+deployed bytes match the measured ones, is unanswered. It is a behavior change that needs its own
+re-measurement of the gold, not a cleanup edit.

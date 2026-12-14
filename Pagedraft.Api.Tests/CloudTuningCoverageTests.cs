@@ -16,49 +16,35 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// p1-3: THE CLOUD TUNING COVERAGE GUARD (model-tier-fast-thinking plan).
+/// Every task Ollama tunes needs a per-task entry on every registered, non-waived provider. A provider entry
+/// that omits NumCtx binds <see cref="ProviderTuningOptions.NumCtx"/>'s class default 4096, which is
+/// <c>&gt; 0</c> and so WINS the lookup instead of falling through: a cloud-routed BookReview then collapses
+/// its whole-book budget 16384 -> 4096, the failure <c>_comment_Ollama_BookReview</c> describes (prompt
+/// truncated, the model returns a lone <c>{</c>, every dimension null, the job reports Succeeded with 0
+/// findings).
 ///
-/// THE BUG THIS EXISTS TO STOP RETURNING. <c>Ai:ProviderSettings</c> used to carry <c>Ollama_*</c> per-task
-/// entries and a single FLAT <c>OpenRouter</c> entry that set no NumCtx. That is not a neutral omission:
-/// <see cref="ProviderTuningOptions.NumCtx"/> defaults to 4096, 4096 is <c>&gt; 0</c>, so the flat entry WON the
-/// lookup and supplied 4096 rather than falling through to anything larger. Routing BookReview at a cloud
-/// provider therefore collapsed the whole-book context budget 16384 -> 4096, which is precisely the failure
-/// <c>_comment_Ollama_BookReview</c> was written to prevent: the input overflows the window, the prompt is
-/// truncated, the model returns a lone <c>{</c>, ExtractJson fails, EVERY dimension returns null, and the job
-/// reports Succeeded with 0 findings. A silent, total, green-looking failure.
-///
-/// THE TEST IS THE POINT, not the config edit. Adding the entries fixes today; this class is what stops the
-/// hole reopening the next time a provider or a task is added. It is driven off the REAL
-/// <see cref="AiProviderRegistry"/> and the REAL appsettings.json, never a hand-listed set.
-///
-/// Class named *ConfigParityTests so the standing <c>--filter "FullyQualifiedName~ConfigParity"</c> run picks
-/// it up with the other config guards.
+/// Providers and tuning keys come from the REAL <see cref="AiProviderRegistry"/> and the REAL
+/// appsettings.json (the oracle and waiver tables are hand-authored), so the hole cannot reopen when a
+/// provider is added. Class named *ConfigParityTests so the
+/// standing <c>--filter "FullyQualifiedName~ConfigParity"</c> run picks it up with the other config guards.
 /// </summary>
 public class CloudTuningCoverageConfigParityTests
 {
     /// <summary>
-    /// The context window every WHOLE-BOOK task must have on every provider. Mirrors the shipped
+    /// The context window BookReview must have on every provider. Mirrors the shipped
     /// <c>Ollama_BookReview</c> / <c>Ollama_LinguisticAnalysis</c> / <c>Ollama_Summarization</c> value ON
-    /// PURPOSE: routing a task to the cloud tier must change exactly ONE variable, the MODEL, or phase 2's
-    /// local-vs-cloud measurement is confounded by a different input budget.
+    /// PURPOSE: routing a task to the cloud tier must change only the MODEL, or a local-vs-cloud measurement
+    /// is confounded by a different input budget.
     /// </summary>
     private const int WholeBookNumCtx = 16384;
 
     /// <summary>
-    /// PROVIDERS WAIVED FROM THE FULL PER-TASK MIRROR, each with the reason written down. A name may only be
-    /// added here together with its justification - the whole value of the guard is that skipping a provider
-    /// is a recorded decision rather than an oversight.
-    ///
-    /// OpenAI / Azure / Anthropic: not wired tier targets. The plan's "Deferred / out of scope" section says
-    /// so explicitly ("Non-OpenRouter cloud providers (Azure/OpenAI/Anthropic) as tier targets - p1-1 fixes
-    /// their tuning lookup, but wiring them as tiers is separate"), their <c>Ai:Providers</c> API keys are
-    /// uninterpolated placeholders, and no <c>_comment_*</c> block names any of them as a cloud counterpart.
-    /// Tuning a task for a provider nothing routes to would be config asserting a decision nobody made.
-    ///
-    /// THE WAIVER DOES NOT COVER BookReview - see
-    /// <see cref="BookReviewWindow_IsNeverTheClassDefault_UnderAnyRegisteredProvider"/>. BookReview's
-    /// under-sizing failure is total AND silent, so it gets an explicit window on EVERY registered provider,
-    /// waived or not.
+    /// PROVIDERS WAIVED FROM THE FULL PER-TASK MIRROR. A name is added only with its reason, so skipping a
+    /// provider is a recorded decision rather than an oversight. OpenAI / Azure / Anthropic are not wired as
+    /// tier targets and their <c>Ai:Providers</c> API keys are placeholders: tuning a task for a provider
+    /// nothing routes to would be config asserting a decision nobody made.
+    /// The waiver does NOT cover BookReview, whose under-sizing failure is total AND silent: it gets an
+    /// explicit window on EVERY registered provider (<see cref="BookReviewWindow_IsNeverTheClassDefault_UnderAnyRegisteredProvider"/>).
     /// </summary>
     private static readonly IReadOnlySet<string> ProvidersWaivedFromTheFullMirror =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "OpenAI", "Azure", "Anthropic" };
@@ -66,16 +52,12 @@ public class CloudTuningCoverageConfigParityTests
     /// <summary>Tasks BookReview-floored on every provider regardless of the waiver above.</summary>
     private static readonly IReadOnlyList<AiTaskType> TasksFlooredOnEveryProvider = new[] { AiTaskType.BookReview };
 
-    // ─── The mirror check, extracted so the guard itself can be tested ──────────────────────────────────
-
     /// <summary>
     /// Returns the <c>{Provider}_{Task}</c> keys that SHOULD exist and do not: for every non-Ollama provider
     /// that is not waived, one per task that Ollama has bothered to tune. "Ollama has a per-task entry" is the
     /// right trigger because that entry is itself the recorded statement that this task's defaults are wrong
-    /// for it; a provider that inherits the flat entry inherits the class default with it.
-    ///
-    /// Extracted (rather than inlined into the [Fact]) so <see cref="MirrorCheck_ReportsAMissingCounterpart"/>
-    /// and <see cref="MirrorCheck_HonoursTheWaiver"/> can prove the check is not vacuous.
+    /// for it; a provider that inherits the flat entry inherits the class default with it. Extracted so the
+    /// <c>MirrorCheck_*</c> tests can prove the check is not vacuous.
     /// </summary>
     internal static List<string> MissingCloudCounterparts(
         IReadOnlyDictionary<string, ProviderTuningOptions> settings,
@@ -96,11 +78,9 @@ public class CloudTuningCoverageConfigParityTests
             .ToList();
     }
 
-    // ─── The shipped guards ─────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
     /// THE GUARD. Every task Ollama tunes must have a counterpart on every registered, non-waived provider.
-    /// Driven off <see cref="AiProviderRegistry"/>, so registering a sixth provider fails here until someone
+    /// Driven off <see cref="AiProviderRegistry"/>, so registering a new provider fails here until someone
     /// either tunes it or writes down why it does not need tuning.
     /// </summary>
     [Fact]
@@ -121,11 +101,10 @@ public class CloudTuningCoverageConfigParityTests
     }
 
     /// <summary>
-    /// THE NON-WAIVABLE FLOOR the todo asks for in as many words: BookReview must never resolve the class
-    /// default window under ANY registered provider. Asserted on the resolved BUDGET too, because that is the
-    /// number the failure is actually made of: at num_ctx 4096 the derived budget bottoms out on
-    /// <see cref="AiOptions.EffectiveBookContextTokenBudget"/>'s 256-token floor, i.e. essentially no book at
-    /// all reaches the model while the job still reports success.
+    /// THE NON-WAIVABLE FLOOR: BookReview must never resolve the class default window under ANY registered
+    /// provider. Asserted on the resolved BUDGET too, the number the failure is made of: at num_ctx 4096 the
+    /// derived budget bottoms out on <see cref="AiOptions.EffectiveBookContextTokenBudget"/>'s 256-token floor,
+    /// so essentially no book reaches the model while the job still reports success.
     /// </summary>
     [Fact]
     public void BookReviewWindow_IsNeverTheClassDefault_UnderAnyRegisteredProvider()
@@ -162,25 +141,13 @@ public class CloudTuningCoverageConfigParityTests
     }
 
     /// <summary>
-    /// A HAND-AUTHORED oracle for the CLOUD surface, the counterpart to
-    /// <c>ProviderTuningConfigParityTests.Oracle</c> (which covers Ollama only, and which p1-3 therefore did
-    /// NOT move - every Ai:FeatureModels entry still routes to Ollama). Deliberately not derived from the
-    /// config: a derived table is a tautology that passes for any config.
-    ///
-    /// THE VALUES AND WHY THEY ARE THESE VALUES:
-    ///   NumCtx  = the LOCAL window for the same task (16384 for whole-book/whole-chapter tasks; 4096 for
-    ///             Proofread/LineEdit, whose Ollama entries omit NumCtx and therefore resolve 4096). Mirrored
-    ///             on purpose so a tier switch changes only the model. Verified to sit far inside the wired
-    ///             cloud candidate's real window: google/gemma-4-31b-it advertises context_length 262144 on
-    ///             OpenRouter (catalog read 2026-07-28), so 16384 has 16x headroom and cannot overflow it or a
-    ///             smaller-window backend that model id may be routed to.
-    ///   MaxTokens = the MEASURED Ollama NumPredict for the same task, because the output SIZE is a property
-    ///             of the prompt (same prompt, same JSON schema) rather than of the provider. This lowers
-    ///             Summarization/GenericChat/AnalysisRepair to 2048 and TermRepair to 256 versus the flat
-    ///             entry's one-size 5120 - deliberate, since on a PAID provider an oversized output cap is
-    ///             direct cost exposure rather than the free headroom it is locally.
-    /// Editing an Ai:ProviderSettings cloud entry is expected to turn this red; update the row WITH the config
-    /// and say which task's cloud window or cap moved.
+    /// HAND-AUTHORED oracle for the CLOUD surface (<c>ProviderTuningConfigParityTests.Oracle</c> covers Ollama);
+    /// not derived from the config, since a derived table passes for any config.
+    ///   NumCtx    = the LOCAL window for the same task (16384 whole-book/whole-chapter; 4096 for Proofread and
+    ///               LineEdit, whose Ollama entries omit NumCtx), so a tier switch changes only the model.
+    ///   MaxTokens = the measured Ollama NumPredict for the same task: output size is a property of the prompt,
+    ///               and on a PAID provider an oversized cap is direct cost exposure.
+    /// Editing a cloud entry turns this red; update the row WITH the config.
     /// </summary>
     private static readonly Dictionary<string, (int NumCtx, int MaxTokens)> CloudOracle = new(StringComparer.Ordinal)
     {
@@ -192,10 +159,8 @@ public class CloudTuningCoverageConfigParityTests
         ["OpenRouter_AnalysisRepair"] = (16384, 2048),
         ["OpenRouter_TermRepair"] = (16384, 256),
         ["OpenRouter_GenericChat"] = (16384, 2048),
-        // Chatbot phase A (c1). MaxTokens 2048 = the measured output size of a chat answer, deliberately
-        // below the flat entry's 5120 because on a paid provider an oversized cap is cost exposure;
-        // NumCtx 16384 mirrors Ollama_ProductChat because d1's whole-file retrieval math is against that
-        // window and a tier switch must change the MODEL, not the input budget.
+        // MaxTokens 2048 = the measured output size of a chat answer; NumCtx 16384 mirrors Ollama_ProductChat,
+        // the window the whole-file retrieval math is computed against.
         ["OpenRouter_ProductChat"] = (16384, 2048),
         ["OpenAI_BookReview"] = (16384, 6144),
         ["Azure_BookReview"] = (16384, 6144),
@@ -216,8 +181,8 @@ public class CloudTuningCoverageConfigParityTests
     }
 
     /// <summary>
-    /// A cloud entry must set <c>MaxTokens</c>, never <c>NumPredict</c> - the p1-2 hand-off, pinned. The cloud
-    /// families put <c>max_tokens</c> on the wire and <c>BookContextAssembler.ResolveOutputReserveForTask</c>
+    /// A cloud entry must set <c>MaxTokens</c>, never <c>NumPredict</c>. The cloud families put
+    /// <c>max_tokens</c> on the wire and <c>BookContextAssembler.ResolveOutputReserveForTask</c>
     /// reads the field that family actually sends, so a cloud entry that set NumPredict would be sent nothing
     /// and reserved wrongly, silently, at the class default.
     /// </summary>
@@ -234,8 +199,8 @@ public class CloudTuningCoverageConfigParityTests
             Assert.True(defaults.NumPredict == tuning.NumPredict,
                 $"{key}: sets NumPredict ({tuning.NumPredict}). NumPredict is Ollama's knob; a cloud provider never sends it, " +
                 "so this value is invisible on the wire while looking like it was configured. Use MaxTokens.");
-            // RepeatPenalty likewise has no field in the OpenAI-compatible payload (OpenAiProvider.BuildPayload
-            // sends model/messages/temperature/max_tokens only), so a cloud entry that set it would be dead config.
+            // RepeatPenalty likewise has no field in the cloud payloads (OpenAiProvider.BuildPayload sends no
+            // repeat penalty), so a cloud entry that set it would be dead config.
             Assert.True(Math.Abs(defaults.RepeatPenalty - tuning.RepeatPenalty) < 1e-9,
                 $"{key}: sets RepeatPenalty ({tuning.RepeatPenalty}), which no cloud payload carries - dead config.");
         }
@@ -253,8 +218,6 @@ public class CloudTuningCoverageConfigParityTests
         Assert.True(stale.Count == 0,
             $"Waived provider(s) no longer in AiProviderRegistry: [{string.Join(", ", stale)}]. Remove the waiver.");
     }
-
-    // ─── The guard's own guards: prove the mirror check is not vacuous ──────────────────────────────────
 
     [Fact]
     public void MirrorCheck_ReportsAMissingCounterpart()
@@ -321,12 +284,10 @@ public class CloudTuningCoverageConfigParityTests
 }
 
 /// <summary>
-/// p1-3 RUNTIME OBSERVABILITY. The guard class above catches a missing cloud entry at BUILD time; it cannot
-/// catch a MISCONFIGURED DEPLOYMENT - an appsettings.Production override, an environment variable, or a
-/// provider wired at runtime - and the plan's own analysis of this bug notes that "nothing logs a warning".
-/// <see cref="BookContextAssembler.ResolveBudgetTokens"/> now warns when a WHOLE-BOOK task resolves a context
-/// window at or below the <see cref="ProviderTuningOptions"/> class default, naming the provider, the task,
-/// the resolved window, the collapsed budget, and the exact config key to add.
+/// The guard class above cannot catch a MISCONFIGURED DEPLOYMENT (an appsettings.Production override, an
+/// environment variable, a provider wired at runtime), so <see cref="BookContextAssembler.ResolveBudgetTokens"/>
+/// warns when a WHOLE-BOOK task resolves a context window at or below the <see cref="ProviderTuningOptions"/>
+/// class default, naming the provider, the task, the resolved window and the config key to add.
 ///
 /// Class named *ProviderTuning* so the standing <c>FullyQualifiedName~ProviderTuning</c> filter picks it up.
 /// </summary>
@@ -393,8 +354,8 @@ public class ProviderTuningUnsizedWindowWarningTests
     }
 
     /// <summary>
-    /// THE DEFECT AS A LOG ASSERTION: BookReview routed at a cloud provider whose entry omits NumCtx. The
-    /// budget collapses to the 256 floor and, before p1-3, absolutely nothing said so.
+    /// BookReview routed at a cloud provider whose entry omits NumCtx: the budget collapses to the 256 floor,
+    /// and the warning must say so.
     /// </summary>
     [Fact]
     public void WholeBookTask_OnAProviderWithNoSizedWindow_LogsAWarningNamingProviderTaskAndValue()
@@ -402,7 +363,7 @@ public class ProviderTuningUnsizedWindowWarningTests
         var (sp, logs) = BuildAssembler(
             new Dictionary<string, ProviderTuningOptions>
             {
-                // The pre-p1-3 shipped shape: a flat cloud entry with a cap but no window.
+                // A flat cloud entry with a cap but no window.
                 ["OpenRouter"] = new ProviderTuningOptions { Temperature = 0.2, MaxTokens = 5120 }
             },
             new Dictionary<string, FeatureModelOptions>
@@ -474,19 +435,12 @@ public class ProviderTuningUnsizedWindowWarningTests
     }
 
     /// <summary>
-    /// THE EMITTER-REACHABILITY PIN (review P2-5, fix be-c04). The warning exists to make the silent
-    /// 4096-collapse loud on a MISCONFIGURED DEPLOYMENT, and every caller of
-    /// <see cref="BookContextAssembler.ResolveBudgetTokens"/> sizes at <see cref="AiTier.Fast"/> - deliberately,
-    /// and pinned inert by <c>TheWholeBookBudget_IsUnmovedByTheTier_AtTheShippedValues</c>. If the emitter
-    /// checked only the tier it was HANDED, the day a whole-book task joins <see cref="AiTierPolicy.TieredTasks"/>
-    /// it would resolve the FAST provider and stay silent about a THINKING route with no sized window - missing
-    /// precisely the misconfiguration it was added for.
-    ///
-    /// So this drives the reachable shape of exactly that: <see cref="AiTaskType.LinguisticAnalysis"/> IS both a
-    /// whole-book task and an allowlisted tiered task today, its FAST route is properly sized (16384), and its
-    /// THINKING route lands on a flat cloud entry that sets no NumCtx. The call sizes at Fast (unchanged, and
-    /// asserted, so this test also proves the fix did NOT move the budget), and the warning must still name the
-    /// Thinking route, the cloud provider and the exact key to add.
+    /// Every caller of <see cref="BookContextAssembler.ResolveBudgetTokens"/> sizes at <see cref="AiTier.Fast"/>
+    /// (pinned by <c>TheWholeBookBudget_IsUnmovedByTheTier_AtTheShippedValues</c>), so an emitter that checked
+    /// only the tier it was HANDED would stay silent about a THINKING route with no sized window.
+    /// <see cref="AiTaskType.LinguisticAnalysis"/> is both a whole-book task and a tiered task: its FAST route is
+    /// sized (16384) and its THINKING route lands on a flat cloud entry with no NumCtx. The budget stays the Fast
+    /// route's, and the warning must name the Thinking route, the cloud provider and the key to add.
     /// </summary>
     [Fact]
     public void AWholeBookTask_UnsizedOnTheThinkingRoute_WarnsEvenThoughTheBudgetIsSizedOnTheFastRoute()
@@ -497,7 +451,7 @@ public class ProviderTuningUnsizedWindowWarningTests
                 // FAST route: properly sized, so a tier-blind emitter sees nothing wrong.
                 ["Ollama"] = new ProviderTuningOptions { NumCtx = 8192, NumPredict = 2048 },
                 ["Ollama_LinguisticAnalysis"] = new ProviderTuningOptions { NumCtx = 16384, NumPredict = 5120 },
-                // THINKING route: the pre-p1-3 shape - a cap but no window, so NumCtx binds the class default.
+                // THINKING route: a cap but no window, so NumCtx binds the class default.
                 ["OpenRouter"] = new ProviderTuningOptions { Temperature = 0.2, MaxTokens = 5120 }
             },
             new Dictionary<string, FeatureModelOptions>
@@ -511,8 +465,8 @@ public class ProviderTuningUnsizedWindowWarningTests
         var asm = sp.GetRequiredService<BookContextAssembler>();
         var budget = asm.ResolveBudgetTokens(new[] { AiTaskType.LinguisticAnalysis });
 
-        // The budget is still the FAST route's (min(16384*0.5, 16384-5120-1536-512) = 8192): this fix is
-        // observability only and must not move the deliberately-Fast sizing p3-3 correction 4 recorded.
+        // The budget is still the FAST route's (min(16384*0.5, 16384-5120-1536-512) = 8192): the warning is
+        // observability only and must not move the deliberately-Fast sizing.
         Assert.Equal(8192, budget);
 
         var warning = Assert.Single(logs.Warnings);
@@ -552,11 +506,9 @@ public class ProviderTuningUnsizedWindowWarningTests
     }
 
     /// <summary>
-    /// And the shipped config is silent on EVERY whole-book route, local or cloud - the end-to-end statement
-    /// that p1-3 actually closed the hole rather than merely instrumenting it. Since be-c04 made the emitter
-    /// tier-INDEPENDENT this also covers every tier: the shipped <c>LinguisticAnalysis_thinking</c> route
-    /// (OpenRouter, 16384) is checked here too, so the guarantee is "silent on every whole-book route on every
-    /// tier", and it must STAY silent.
+    /// The shipped config is silent on the BookReview route under every registered provider, and on the
+    /// LinguisticAnalysis, Summarization and GenericChat routes under Ollama and OpenRouter (the emitter is
+    /// tier-independent, so <c>LinguisticAnalysis_thinking</c>, OpenRouter at 16384, is covered), and must STAY silent.
     /// </summary>
     [Fact]
     public void TheShippedConfig_WarnsForNoWholeBookTask_OnAnyRegisteredProvider()
@@ -572,7 +524,7 @@ public class ProviderTuningUnsizedWindowWarningTests
             foreach (var task in wholeBookTasks)
             {
                 // Only BookReview is floored on the waived providers, by decision; the others are asserted on
-                // the routes that actually exist (Ollama today, OpenRouter as the wired cloud tier target).
+                // the routes that actually exist (Ollama, and OpenRouter as the wired cloud tier target).
                 if (task != AiTaskType.BookReview
                     && !provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase)
                     && !provider.Equals("OpenRouter", StringComparison.OrdinalIgnoreCase))

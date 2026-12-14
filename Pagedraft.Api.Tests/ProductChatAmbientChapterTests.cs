@@ -12,39 +12,23 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE AMBIENT OPEN CHAPTER (chatbot phase B, a1, implementing d2): the state no fixture in this suite
-/// has ever held.
+/// The ambient open chapter: how the selector reads a question while the author has a chapter open on
+/// screen and the question says "this chapter", "the chapter" or "the last chapter".
 ///
-/// <para>WHY THE FIXTURE IS THE DELIVERABLE AND NOT THE ASSERTION. Three gates and 2,243 deterministic
-/// tests were green when the owner asked the first real question against the live API - in Hebrew, about
-/// the chapter open in their editor: "זה פרק שעבר עריכה..." - and Show answered out of the faq guide
-/// while that chapter's own brief, the author's own summary and five findings sat in the prompt. Nothing
-/// failed. All 42 questions across g1 and g2 used EXPLICIT references ("chapter 5", "the lighthouse
-/// chapter"); not one said "this chapter", so the corpus never held the way an author actually talks
-/// about the chapter in front of them. Every row below is a state that could not be expressed before
-/// this change, which is why they are new fixtures rather than new assertions on old ones.</para>
+/// <para>A BEHAVIOUR ROW SHOULD CARRY ITS OWN PRE-AMBIENT HALF. The ambient key is an argument, so the
+/// paired call with no chapter open shows what the question does without it. A row that only showed the
+/// ambient behaviour would prove the feature runs, not that it changes anything.</para>
 ///
-/// <para>EACH BEHAVIOUR ROW CARRIES ITS OWN PRE-CHANGE HALF. The ambient key is an argument, so "what
-/// this question did before anyone was open on a chapter" is expressible in the same test: the paired
-/// call with no ambient chapter IS the shipped behaviour, and it resolves nothing. A row that only
-/// showed the new behaviour would prove the feature runs, not that it changed anything.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE: the selector is pure and every input here is a
-/// literal. The other two seams - the ambient key reaching the READER, and the clarify flag reaching the
-/// CLIENT and the prompt - are pinned in <c>ProductChatAmbientWireTests</c>, and the database-backed
-/// half (id-to-order reconciliation, and an ambient chapter that excerpts) in
-/// <c>ProductChatBookRetrievalTests</c>.</para>
-///
-/// <para>EVERY "no offenders" ASSERTION IS PAIRED WITH A VACUITY GUARD, for the reason this codebase
-/// records: a loader that silently returned an empty array once greened every gold test that read it.</para>
+/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE: the selector is pure and every input is a literal.
+/// The ambient key reaching the READER and the clarify flag reaching the CLIENT and the prompt are pinned
+/// in <c>ProductChatAmbientWireTests</c>; the database-backed half (id-to-order reconciliation, an
+/// ambient chapter that excerpts) in <c>ProductChatBookRetrievalTests</c>. The "no offenders" sweep is
+/// paired with vacuity guards, so an empty input cannot green it.</para>
 /// </summary>
 public class ProductChatAmbientChapterTests
 {
-    // ─── Fixtures ───────────────────────────────────────────────────────────────────────────────
-
-    /// <summary>The owner's real question, verbatim from the live session that found this defect. It
-    /// names no chapter number and no title; the only thing that says WHICH chapter it is about is the
-    /// chapter that was open on screen.</summary>
+    /// <summary>The owner's real question, verbatim. It names no chapter number and no title; the only
+    /// thing that says WHICH chapter it is about is the chapter open on screen.</summary>
     private const string OwnersQuestion =
         "זה פרק שעבר עריכה אחרי שאמרו לי שהסתרה בו סכנה וחסרים קונפליקטים. האם עכשיו מרגישים אותם?";
 
@@ -80,7 +64,7 @@ public class ProductChatAmbientChapterTests
         }
     };
 
-    /// <summary>The gate corpus's Hebrew register: the name g3's positional questions actually used.</summary>
+    /// <summary>The gate corpus's Hebrew register: the name its positional questions used.</summary>
     private static CharacterRegister HebrewRegister() => new()
     {
         Characters = new[] { new CharacterRegisterEntry { Name = "מירב", Role = "protagonist" } }
@@ -90,24 +74,15 @@ public class ProductChatAmbientChapterTests
     private static BookArtifactSelector.BookQuestionKeys WithAmbient(string question, int ambientOrder)
         => BookArtifactSelector.Select(question, Chapters(), Register(), ambientOrder);
 
-    /// <summary>Selection with NOTHING open: the shipped, pre-ambient behaviour of the same question.</summary>
+    /// <summary>Selection with NOTHING open: the pre-ambient behaviour of the same question.</summary>
     private static BookArtifactSelector.BookQuestionKeys WithoutAmbient(string question)
         => BookArtifactSelector.Select(question, Chapters(), Register(), ambientChapterOrder: null);
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 1. A DEICTIC QUESTION WITH A CHAPTER OPEN: resolves, and earns its raw text ────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// TIER 1, THE ROW THIS PLAN EXISTS FOR. A deictic marker beside a location word resolves to the open
-    /// chapter and escalates it on the same terms as an explicit reference (d2 sections (2) and (4)), so
-    /// the question the owner asked can reach the chapter's PROSE. Their question needs the prose:
-    /// whether conflicts land after an edit is not answerable from a summary, and the escalation built
-    /// for exactly that could not fire because nothing said which chapter.
-    ///
-    /// <para>THE SECOND HALF IS THE DEFECT. The identical question with no chapter open resolves nothing
-    /// and escalates nothing, which is what shipped and what the live log recorded as "selected chapters
-    /// []".</para>
+    /// TIER 1. A deictic marker beside a location word resolves to the open chapter and escalates it on
+    /// the same terms as an explicit reference, so the owner's question can reach the chapter's PROSE.
+    /// Their question needs the prose: whether conflicts land after an edit is not answerable from a
+    /// summary. The identical question with no chapter open resolves and escalates nothing.
     /// </summary>
     [Theory]
     [InlineData(OwnersQuestion, 0)]
@@ -129,19 +104,18 @@ public class ProductChatAmbientChapterTests
         // THE ANTI-RULE: a resolved chapter never asks the author which chapter they meant.
         Assert.False(keys.NeedsChapterClarification);
 
-        // PRE-CHANGE: the same question, with nothing open, is the shipped behaviour - and it is the
-        // defect. No chapter, no escalation, so the prose could never reach the prompt.
+        // WITH NOTHING OPEN the same question selects and escalates nothing, so the prose cannot reach the
+        // prompt: the pre-ambient half of this row.
         var shipped = WithoutAmbient(question);
         Assert.Empty(shipped.ChapterOrders);
         Assert.Empty(shipped.EscalationChapterOrders);
     }
 
     /// <summary>
-    /// AND THE MARKER IS SEEN THROUGH THE RAW TEXT, WHICH IS THE ONE IMPLEMENTATION DETAIL d2 HAD TO
-    /// CORRECT. <c>GuideSelector</c>'s stop list drops English "this" and Hebrew "זה"/"זו", so
-    /// <c>Tokenize("this chapter")</c> and <c>Tokenize("the chapter")</c> are the SAME set and a
-    /// token-based marker match is impossible by construction. This pins the consequence rather than the
-    /// mechanism: the two questions differ ONLY in the marker, and they resolve to different tiers.
+    /// THE MARKER IS MATCHED AGAINST THE RAW TEXT. <c>GuideSelector</c>'s stop list drops English "this"
+    /// and Hebrew "זה"/"זו", so <c>Tokenize("this chapter")</c> and <c>Tokenize("the chapter")</c> are the
+    /// SAME set and no token-based marker match can tell them apart. This pins the consequence rather than
+    /// the mechanism: the two questions differ ONLY in the marker, and they resolve to different tiers.
     /// </summary>
     [Fact]
     public void TheMarkerWord_IsWhatSeparatesTier1FromTier3_ThoughTheTokenizerCannotSeeIt()
@@ -167,14 +141,10 @@ public class ProductChatAmbientChapterTests
             WithAmbient(OwnersQuestion, 0).AmbientMatch);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 2. A DEICTIC QUESTION WITH NOTHING OPEN: the clarifying question, as a FALLBACK ────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// The clarifying question is what happens when nothing resolves, and only then (d2 section (5)). It
-    /// is computed from the selection with NO model call, so the client can offer chapter chips instead
-    /// of making the author retype the question.
+    /// The clarifying question is the FALLBACK when nothing resolves, and only then. It is computed from
+    /// the selection with NO model call, so the client can offer chapter chips instead of making the
+    /// author retype the question.
     /// </summary>
     [Theory]
     [InlineData(OwnersQuestion)]
@@ -214,10 +184,8 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// A BOOK WITH ONE CHAPTER NEVER ASKS WHICH CHAPTER. The owner's real book is exactly this shape (one
-    /// chapter, "פרק 28"), and a clarifying question there would be absurd: there is nothing to
-    /// disambiguate, and the book-order fallback already grounds in the only chapter there is. Enforced
-    /// in the selector so it is impossible on the API and the client alike, rather than hidden on one.
+    /// A BOOK WITH ONE CHAPTER NEVER ASKS WHICH CHAPTER: there is nothing to disambiguate. Enforced in the
+    /// selector so it holds on the API and the client alike, rather than being hidden on one.
     /// </summary>
     [Theory]
     [InlineData(OwnersQuestion)]
@@ -235,18 +203,14 @@ public class ProductChatAmbientChapterTests
         Assert.True(WithoutAmbient(question).NeedsChapterClarification);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 3. EXPLICIT BEATS AMBIENT: the regression that would answer about the wrong chapter ────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
     /// NAMING CHAPTER 5 WHILE CHAPTER 3 IS OPEN MUST ANSWER ABOUT 5. This is the failure that costs the
     /// most: a confident, cited answer about the wrong chapter of the author's own manuscript is
     /// fabrication with a citation attached.
     ///
-    /// <para>It holds STRUCTURALLY, not by score: the ambient branch runs under a guard that an explicit
-    /// resolution has already falsified, so it is unreachable rather than out-ranked. The assertion is
-    /// therefore that the open chapter is ABSENT from the selection entirely, not merely ranked below.</para>
+    /// <para>It holds STRUCTURALLY, not by score: the ambient branch is unreachable once an explicit
+    /// reference resolved, so the open chapter must be ABSENT from the selection, not merely ranked
+    /// below.</para>
     /// </summary>
     [Theory]
     [InlineData("What happens in chapter 5?", 2)]
@@ -272,11 +236,9 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// AND AN EXPLICIT REFERENCE THAT FAILED TO RESOLVE STILL WINS (d2 section (5)'s flagged widening,
-    /// TAKEN). "Chapter 40" on an 8-chapter book used to be absorbed in silence: nothing entered the
-    /// selection and no signal survived anywhere. With an ambient chapter in play that silence would let
-    /// the open chapter answer in place of the one the author named, which is the same wrong-chapter
-    /// failure through a quieter door. It blocks the substitution AND asks.
+    /// AND AN EXPLICIT REFERENCE THAT FAILED TO RESOLVE STILL WINS. "Chapter 40" on an 8-chapter book
+    /// names a chapter, so letting the open chapter answer in its place is the same wrong-chapter failure
+    /// through a quieter door. It blocks the substitution AND asks.
     /// </summary>
     [Theory]
     [InlineData("What happens in chapter 40?")]
@@ -297,15 +259,10 @@ public class ProductChatAmbientChapterTests
         Assert.False(inRange.NeedsChapterClarification);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 4. A LOCATION-FREE QUESTION SPENDS NOTHING, even with a chapter open ───────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// d1's "the briefs stay the default and the budget is spent only where the question earns it",
-    /// surviving intact. A question that names no location and carries no deictic marker never reaches
-    /// any ambient tier, so a chapter merely BEING open changes nothing about what is selected or spent.
-    /// This is the rule d2 called the most likely to be eroded by a careless implementation.
+    /// The briefs stay the default and the budget is spent only where the question earns it. A question
+    /// that names no location word never reaches any ambient tier (a deictic marker alone is not enough), so a
+    /// chapter merely BEING open changes nothing about what is selected or spent.
     /// </summary>
     [Theory]
     [InlineData("Who is Miriam?")]
@@ -322,11 +279,9 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(BookArtifactSelector.AmbientChapterMatch.None, open.AmbientMatch);
         Assert.False(open.NeedsChapterClarification);
 
-        // AND EVERY OTHER KEY IS IDENTICAL to the same question with nothing open, not just the two
-        // asserted above, so a future tier cannot start leaking into a question that earned nothing.
-        // Compared field by field on purpose: the record's members are lists, and a record's generated
-        // equality compares those by REFERENCE, so an == between two selections is always false and would
-        // make this the strongest-looking assertion in the file while proving nothing.
+        // EVERY OTHER KEY but ChapterCount matches the call with nothing open, so no tier can leak into a question that
+        // earned nothing. Field by field: a record's generated equality compares its lists by REFERENCE,
+        // so == between two selections would be false and prove nothing.
         Assert.Equal(closed.ChapterOrders, open.ChapterOrders);
         Assert.Equal(closed.CharacterNames, open.CharacterNames);
         Assert.Equal(closed.Dimensions, open.Dimensions);
@@ -340,10 +295,9 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// THE ONE ESCALATION PATH THAT ALREADY EXISTED IS UNTOUCHED BY THE OPEN CHAPTER (d2 section (3.3)).
-    /// A character name paired with a positional cue escalates to that END of the book, and it must keep
-    /// doing exactly that with a chapter open: bucket (f) measured this shape identical across two gates,
-    /// and (f) licenses Wave 3's w7. Positional words are deliberately NOT wired to the ambient key.
+    /// THE CHARACTER-PLUS-POSITION ESCALATION IS UNTOUCHED BY THE OPEN CHAPTER: a character name paired
+    /// with a positional cue escalates to that END of the book, with a chapter open or not. This is the
+    /// bucket (f) shape, and a positional word never resolves to the ambient chapter.
     /// </summary>
     [Theory]
     [InlineData("Does Miriam appear in the first chapter?", 0)]
@@ -355,7 +309,7 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>A bare positional question does not acquire the open chapter either: "how does it end"
-    /// with chapter 3 open must not silently pull chapter 3.</summary>
+    /// with order 3 open must not silently pull that chapter.</summary>
     [Fact]
     public void ABarePositionalQuestion_DoesNotPullTheOpenChapter()
     {
@@ -368,19 +322,14 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(new[] { 3 }, WithAmbient("How does this chapter end?", 3).ChapterOrders);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 5. THE BARE-NOUN TIERS: recall at tier 2 and 3, spend at tier 2 only ───────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
     /// TIER 2: a bare location word plus another book-content signal - a resolved character or a review
     /// dimension - is escalation-eligible, because the co-occurring signal is itself evidence that this is
     /// a question about the book's content.
     ///
-    /// <para>A POSITIONAL WORD IS NO LONGER ONE OF THOSE SIGNALS (x2, closing g3's (g-1)). d2 section (2)
-    /// listed it and section (3.3) forbids it; the gate measured the section (2) reading escalating the
-    /// OPEN chapter for a question about the first/last one. "How does the chapter end?" therefore moved
-    /// from this row to the tier-3 row below, where it grounds without spending raw text.</para>
+    /// <para>A POSITIONAL WORD IS NOT ONE OF THOSE SIGNALS: as one, it would escalate the OPEN chapter for
+    /// a question about the first or last one. "How does the chapter end?" is in the tier-3 row below,
+    /// where it grounds without spending raw text.</para>
     /// </summary>
     [Theory]
     [InlineData("What does Miriam do in the chapter?")]
@@ -400,23 +349,18 @@ public class ProductChatAmbientChapterTests
     /// <summary>
     /// TIER 3: the bare location word ALONE grounds but does not spend. It stays in the selection, so a
     /// bare "what happens in the chapter" prefers the open chapter's brief over the book-order fallback
-    /// the ranker otherwise uses - the owner's whole complaint is that this is how people talk - while
-    /// the raw-text budget is NOT committed to the single most generic and most product-question-prone
-    /// phrasing.
-    ///
-    /// <para>The last row is the shape d2 explicitly flagged for g3: a PRODUCT question that happens to
-    /// use the singular word "chapter" while a chapter is open. Tier 3 is what bounds its cost to a
-    /// ranking preference.</para>
+    /// the ranker otherwise uses, while the raw-text budget is NOT committed to the most generic and most
+    /// product-question-prone phrasing. The split-a-chapter rows are PRODUCT questions that use the
+    /// singular word "chapter" while a chapter is open: tier 3 bounds their cost to a ranking preference.
     /// </summary>
     [Theory]
     [InlineData("What happens in the chapter?")]
     [InlineData("מה קורה בפרק?")]
     [InlineData("How do I split a chapter?")]
     [InlineData("איך מפצלים פרק?")]
-    // A POSITION INSIDE THE CHAPTER IS NOT A CHAPTER ORDINAL, and these two rows are where that
-    // distinction is spent (x2). "The end OF the chapter" is a question about the chapter in front of the
-    // author; "the LAST chapter" is a question about a different one. Only the second blocks the ambient
-    // key, so these still ground - they just no longer buy raw text off a positional word.
+    // A POSITION INSIDE THE CHAPTER IS NOT A CHAPTER ORDINAL: "the end OF the chapter" is about the open
+    // chapter, "the LAST chapter" about another one. Only the ordinal blocks the ambient key, so these
+    // two rows still ground, at tier 3 without raw text.
     [InlineData("How does the chapter end?")]
     [InlineData("מה קורה בסוף הפרק?")]
     public void TheBareNounAlone_Grounds_ButDoesNotSpendTheRawTextBudget(string question)
@@ -459,28 +403,18 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(new[] { 3 }, WithAmbient("מה קורה בפרק?", 3).ChapterOrders);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 6. A CHAPTER NAMED BY POSITION, WITH A CHAPTER OPEN (x2, closing g3's (g-1)) ───────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE STATE NO FIXTURE HELD: a positional question asked WHILE A CHAPTER IS OPEN. a1's rows covered
-    /// the positional PAIR (a character name plus a position) and the bare positional with no location
-    /// word; neither expresses "מה קורה בפרק האחרון?" with chapter 3 open, which is exactly where d2
-    /// section (3.3) and d2 section (2)'s tier-2 list disagree. g3 measured the disagreement live:
-    /// <c>sel[3] BareNounWithSignal(used: 3) clarify: False; escalated whole [3]</c> on 18 runs of 18, an
-    /// escalation slice spent on the wrong chapter and the clarifying question suppressed. Only the model
-    /// declining kept a wrong-chapter answer off the screen, which is not a guarantee.
-    ///
-    /// <para>NAMING A CHAPTER BY POSITION IS NAMING A CHAPTER, so it blocks the ambient substitution on
-    /// the same terms as an out-of-range explicit number - and then the clarifying question, which is the
-    /// thing that would actually have found the right chapter, is free to fire.</para>
+    /// A chapter named by position WHILE ANOTHER CHAPTER IS OPEN. Naming a chapter by position is naming a
+    /// chapter, so the ordinal blocks the ambient substitution on the same terms as an out-of-range
+    /// explicit number, and the clarifying question, which can find the right chapter, is free to fire.
+    /// Without the block, "מה קורה בפרק האחרון?" with order 3 open reaches tier 3, grounds the open chapter
+    /// and suppresses the clarifying question.
     /// </summary>
     [Theory]
-    [InlineData("מה קורה בפרק האחרון?", 3)]        // g3's gp2, verbatim
-    [InlineData("What happens in the first chapter?", 4)]   // g3's gp3, verbatim
-    [InlineData("What happens in the last chapter?", 3)]    // g3's gp4
-    [InlineData("מה קורה בפרק הראשון?", 5)]        // g3's gp5
+    [InlineData("מה קורה בפרק האחרון?", 3)]
+    [InlineData("What happens in the first chapter?", 4)]
+    [InlineData("What happens in the last chapter?", 3)]
+    [InlineData("מה קורה בפרק הראשון?", 5)]
     [InlineData("איך נגמר הפרק האחרון?", 0)]
     public void AChapterNamedByPosition_BlocksTheOpenChapter_AndAsks(string question, int open)
     {
@@ -498,11 +432,9 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// AND THE OPEN CHAPTER CHANGES NOTHING AT ALL ABOUT SUCH A QUESTION - every key, not just the two
-    /// asserted above. This is d2 section (3.3) stated as the property it actually is ("positional words
-    /// are NOT wired to the ambient key"), and it is the shape of the control g3 ran alongside the defect:
-    /// the same questions with nothing open escalated nothing and produced substantively the same answers.
-    /// Compared field by field because the record's lists compare by reference.
+    /// AND THE OPEN CHAPTER CHANGES NOTHING ABOUT SUCH A QUESTION - every key but ChapterCount, not just the
+    /// ones asserted above: a positional word never resolves to the ambient chapter. Compared field by field
+    /// because the record's lists compare by reference.
     /// </summary>
     [Theory]
     [InlineData("מה קורה בפרק האחרון?")]
@@ -529,10 +461,9 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// A DEICTIC MARKER STILL OUTRANKS A CHAPTER ORDINAL, because tier 1 sits above the block. "Is this
-    /// the last chapter?" carries both, and the marker is the word that says which chapter is meant: the
-    /// one on screen. Without this row the fix for (g-1) would have quietly taken the owner's own tier -
-    /// the tier their driving question uses - away from any question that happens to contain "last".
+    /// A DEICTIC MARKER STILL OUTRANKS A CHAPTER ORDINAL, because tier 1 is checked before the block. "Is
+    /// this the last chapter?" carries both, and the marker is the word that says which chapter is meant:
+    /// the one on screen. Without it, any deictic question that contains "last" would lose tier 1.
     /// </summary>
     [Theory]
     [InlineData("Is this the last chapter?")]
@@ -549,11 +480,10 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// THE POSITIONAL PAIR IS UNTOUCHED BY THE BLOCK, asserted on the ESCALATION SET rather than on the
-    /// tier, because that set is what bucket (f) measured identical across three gates and what licenses
-    /// Wave 3's w7. A character name plus a position still resolves to that END of the book, with a
-    /// chapter open and without, and the position that resolves it is read from the FULL positional
-    /// vocabulary - both the chapter ordinals ("first") and the within-unit words ("end").
+    /// THE POSITIONAL PAIR IS UNTOUCHED BY THE ORDINAL BLOCK, asserted on the ESCALATION SET because that
+    /// set is the bucket (f) signature. A character name plus a position still resolves to that END of the
+    /// book, with a chapter open or not, and the position is read from the FULL positional vocabulary:
+    /// chapter ordinals ("first") and within-chapter words ("end") alike.
     /// </summary>
     [Theory]
     [InlineData("Does Miriam appear in the first chapter?", 0)]
@@ -566,19 +496,11 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(BookArtifactSelector.AmbientChapterMatch.None, WithAmbient(question, 3).AmbientMatch);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 7. RAW TEXT THAT WAS CARRIED SILENCES THE QUESTION TOO (x2, closing g3's (g-2)) ────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE SECOND STATE NO FIXTURE HELD: the clarify predicate evaluated against a NON-EMPTY escalation
-    /// set. The positional pair is the one selection where a chapter's raw text is carried without that
-    /// chapter ever entering <c>ChapterOrders</c>, so the predicate's old "nothing resolved" test read
-    /// TRUE while the answer was being built from that chapter's own prose. g3 measured the result on the
-    /// live API, 3 runs of 3: a complete, correct, <c>chapter-text:0</c>-grounded answer about Miriam on
-    /// the Haifa pier, with "which chapter did you mean?" chips rendered underneath it.
-    ///
-    /// <para>A question answered from a chapter's own prose is not a question that needs asking.</para>
+    /// The clarify predicate against a NON-EMPTY escalation set. The positional pair is the one selection
+    /// that carries a chapter's raw text without that chapter entering <c>ChapterOrders</c>, so a "nothing
+    /// resolved" test alone would put "which chapter did you mean?" chips under an answer built from that
+    /// chapter's prose. A question answered from a chapter's own prose is not a question that needs asking.
     /// </summary>
     [Theory]
     [InlineData("Does Miriam appear in the first chapter?", 0)]
@@ -601,30 +523,13 @@ public class ProductChatAmbientChapterTests
         Assert.True(withoutTheName.NeedsChapterClarification);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 8. THE GATE SIGNATURES, pinned so a later change cannot move them quietly (x2) ─────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THREE SIGNATURES THREE GATES MEASURED, restated here as literals off the live logs, because the
-    /// (g-1) fix touches the mechanism that produces two of them and bucket (f) is pass/fail on its own -
-    /// it is what licenses Wave 3's removal of the Custom pass. g1, g2 and g3 all recorded these
-    /// character-by-character; a change that moves one is worse than the bug this file just fixed, and
-    /// until now nothing but a GPU gate would have noticed.
-    ///
-    /// <para>The book shapes are the gate's own: book A (<c>צל הירח</c>) has 8 chapters and book C
-    /// (<c>Draft Zero</c>) has 4.</para>
-    ///
-    /// <para>TWO OF THE THREE SIGNATURES MOVED IN w9, DELIBERATELY, AND THIS IS THE RECORD OF IT. gf6 and
-    /// gf7 were pairs only because of the 0-based/1-based rule that w9 removed - the very rule whose
-    /// downstream cost (a split raw-text slice, both briefs withheld, an answer hedging about a chapter
-    /// the author never named) was the defect w9 exists to fix. So the pinning is doing its job here: it
-    /// forced the change to be stated rather than absorbed. The gate signatures these lines quote are
-    /// therefore HISTORICAL for gf6/gf7 - a re-run would now log <c>sel[2] whole[2]</c> and
-    /// <c>sel[4] whole[4]</c> - and the assertions below are updated to the intended behaviour, not to
-    /// whatever the code happens to do. gp1 is untouched: it carries no number, so no rule of w9's
-    /// reaches it, and bucket (f) - the pass/fail signature that licenses Wave 3's removal of the Custom
-    /// pass - still resolves through the positional pair exactly as three gates measured it.</para>
+    /// Three gate selections pinned as literals, so a change that moves one fails here and not only on a
+    /// GPU gate. gp1 is the bucket (f) signature: a character name plus a position, resolved through the
+    /// positional pair. gf6 and gf7 carry a chapter number, which resolves to the one chapter a title
+    /// names, or else to the author's 1-based count (order N-1); the expected values are that rule, not
+    /// whatever the code happens to do. The book shapes are the gate's own: book A (<c>צל הירח</c>) has 8
+    /// chapters and book C (<c>Draft Zero</c>) has 4.
     /// </summary>
     [Fact]
     public void TheBucketFAndPositionalPairSignatures_AreExactlyWhatThreeGatesMeasured()
@@ -633,8 +538,8 @@ public class ProductChatAmbientChapterTests
         var bookC = Chapters().Take(4).ToList();                   // 4 chapters, orders 0-3
         var register = HebrewRegister();
 
-        // gf6, book C, "What happens in chapter 3 of my book?" with chapter 0 open. No title in book C
-        // names chapter 3, so the author is COUNTING and their third chapter is order 2 - alone.
+        // gf6: no title in book C names chapter 3, so the author is COUNTING from 1 and their third
+        // chapter is order 2.
         var gf6 = BookArtifactSelector.Select(
             "What happens in chapter 3 of my book?", bookC, register, ambientChapterOrder: 0);
         Assert.Equal(new[] { 2 }, gf6.ChapterOrders);
@@ -642,9 +547,8 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(BookArtifactSelector.AmbientChapterMatch.None, gf6.AmbientMatch);
         Assert.False(gf6.NeedsChapterClarification);
 
-        // gf7, book A, "מה קורה בפרק 5?" with chapter 0 open. Book A's order 4 is TITLED "Chapter 5", so
-        // the title decides and the whole escalation slice goes to that one chapter - no pair for the
-        // reader to split into whole[4] exc[5] any more.
+        // gf7: book A's order 4 is TITLED "Chapter 5", so the title decides and the whole escalation goes
+        // to that one chapter.
         var gf7 = BookArtifactSelector.Select(
             "מה קורה בפרק 5?", bookA, register, ambientChapterOrder: 0);
         Assert.Equal(new[] { 4 }, gf7.ChapterOrders);
@@ -652,9 +556,8 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(BookArtifactSelector.AmbientChapterMatch.None, gf7.AmbientMatch);
         Assert.False(gf7.NeedsChapterClarification);
 
-        // gp1, book A, "האם מירב מופיעה בפרק הראשון?" with chapter 5 open: sel[] whole[0]. The escalation
-        // is unchanged; the flag is the (g-2) fix - g3 logged clarify TRUE here, under a complete answer
-        // built from chapter 0's own prose, and the client rendered chapter chips over it 3 runs of 3.
+        // gp1: nothing selected and order 0 escalated; the answer is built from that chapter's own prose,
+        // so the clarify flag stays false.
         var gp1 = BookArtifactSelector.Select(
             "האם מירב מופיעה בפרק הראשון?", bookA, register, ambientChapterOrder: 5);
         Assert.Empty(gp1.ChapterOrders);
@@ -668,19 +571,12 @@ public class ProductChatAmbientChapterTests
         Assert.Equal(new[] { "מירב" }, gp1.CharacterNames);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 9. THE ANTI-RULE, swept ────────────────────────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// A RESOLVED CHAPTER NEVER PRODUCES A CLARIFYING QUESTION - swept over every chapter-shaped question
-    /// in this file rather than asserted per row, because the owner's rule is a property of the feature
-    /// and not of six examples. Show asking "which chapter?" while the chapter is open on screen is a
-    /// failure of this plan, not a safe default.
-    ///
-    /// <para>It holds because ONE boolean carries both halves: the flag's condition opens with "no
-    /// chapter resolved", and the selection is populated by an explicit reference OR the ambient key. The
-    /// two states cannot both be true.</para>
+    /// A grounded chapter never produces a clarifying question, swept over a corpus of chapter-shaped
+    /// questions because the rule is a property of the feature, not of single rows. Show asking "which
+    /// chapter?" while the chapter is open on screen is a failure, not a safe default. It holds because
+    /// the flag's condition opens with "no chapter resolved", and the selection is populated by an
+    /// explicit reference or the ambient key.
     /// </summary>
     [Fact]
     public void NoQuestionThatResolvedAChapter_EverAsksWhichChapter()
@@ -692,17 +588,16 @@ public class ProductChatAmbientChapterTests
             "What happens in the chapter?", "מה קורה בפרק?", "How do I split a chapter?",
             "What does Miriam do in the chapter?", "What happens in chapter 5?", "מה קורה בפרק 5?",
             "What does Salt and Rope establish?", "Who is Miriam?", "How does it end?",
-            // x2: the two shapes that carry a chapter WITHOUT resolving one, which is where the sweep's
-            // old "resolved a chapter" filter could not see the violation g3 measured.
+            // The two shapes that carry a chapter's raw text WITHOUT resolving one.
             "Does Miriam appear in the first chapter?", "How does Miriam's story end?",
-            // ...and the positional shapes that must now resolve nothing at all.
+            // ...and the positional shapes that resolve nothing at all.
             "מה קורה בפרק האחרון?", "What happens in the first chapter?"
         };
 
         Assert.NotEmpty(questions);   // VACUITY GUARD: the sweep has something to sweep
 
         // GROUNDED AT ALL, not merely RESOLVED: a chapter's raw text riding into the prompt grounds the
-        // answer just as a resolved chapter does, and g3 found the flag blind to exactly that half.
+        // answer just as a resolved chapter does.
         var offenders = questions
             .Select(q => (Question: q, Keys: WithAmbient(q, 3)))
             .Where(x => x.Keys.NeedsChapterClarification
@@ -725,14 +620,9 @@ public class ProductChatAmbientChapterTests
     }
 
     /// <summary>
-    /// The clarify predicate, pinned directly on its own inputs. Its truth table is small enough to state
-    /// exhaustively, and stating it here means the rule has one definition that a reader can check without
-    /// reconstructing it from question fixtures.
-    ///
-    /// <para>x2 EXTENDED IT RATHER THAN LOOSENING IT: the escalated count is a new input that can only
-    /// make the answer FALSE, so every pre-existing row below is unchanged with a 0 in that column and the
-    /// new rows are the states that column adds. The predicate still says "asks" only where NOTHING was
-    /// carried.</para>
+    /// The clarify predicate on its own inputs, stated as representative truth-table rows so the rule has
+    /// one definition a reader can check without reconstructing it from question fixtures. The escalated
+    /// count can only make the answer FALSE: the predicate asks only where nothing was carried.
     /// </summary>
     [Theory]
     // resolved, escalated, locationWord, unresolvedNumbers, chapterCount => asks?
@@ -742,7 +632,7 @@ public class ProductChatAmbientChapterTests
     [InlineData(0, 0, false, 1, 8, true)]     // chapter-shaped by an out-of-range number
     [InlineData(0, 0, false, 0, 8, false)]    // not chapter-shaped at all
     [InlineData(0, 0, true, 1, 1, false)]     // a one-chapter book has nothing to disambiguate
-    [InlineData(0, 1, true, 0, 8, false)]     // (g-2): raw text was carried, so the chapter is not unknown
+    [InlineData(0, 1, true, 0, 8, false)]     // raw text was carried, so the chapter is not unknown
     [InlineData(0, 1, false, 1, 8, false)]    // ...including when the question also named a missing number
     [InlineData(1, 1, true, 0, 8, false)]     // both halves grounded: still silent
     public void TheClarifyPredicate_IsExactlyThis(

@@ -9,19 +9,16 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// The guides corpus as the retrieval layer reads it (chatbot phase A, c1).
+/// The guides corpus as the retrieval layer reads it.
 ///
-/// <para>Two populations on purpose. The REAL shipped corpus proves the frontmatter parser works on
-/// the actual files (a parser pinned only against hand-written fixtures passes forever while the real
-/// files drift), and TEMP fixtures drive the edge cases the real corpus deliberately does not
-/// contain: a missing directory, an empty one, a file with no frontmatter, a <c>lang</c> that
-/// disagrees with its filename.</para>
+/// <para>Two populations: the real shipped corpus proves the frontmatter parser works on the actual
+/// files (a parser pinned only against hand-written fixtures passes while the real files drift), and
+/// temp fixtures drive the edge cases the real corpus does not contain: a missing directory, an empty
+/// one, a file with no frontmatter, a <c>lang</c> that disagrees with its filename.</para>
 ///
-/// <para>ANTI-VACUITY IS EXPLICIT HERE. Every "no document is bad" assertion below is preceded by an
-/// assertion that the population is non-empty, and the real-corpus facts pin the EXACT file count.
-/// <see cref="GuidesCorpusReader"/> returns an empty collection on a missing directory by design, so
-/// a fixture-loading regression (a moved corpus, a broken csproj copy) would otherwise green every
-/// one of these tests while proving nothing. That exact failure has shipped in this codebase before.</para>
+/// <para>Every real-corpus test loads through <see cref="LoadRealCorpus"/>, which pins the exact file
+/// count first. <see cref="GuidesCorpusReader"/> returns an empty collection on a missing directory, so
+/// a moved corpus or a broken csproj copy would otherwise pass these tests while proving nothing.</para>
 ///
 /// <para>Deterministic: no model, no network, no GPU.</para>
 /// </summary>
@@ -30,8 +27,6 @@ public class ProductChatCorpusTests
     /// <summary>The corpus as it ships today. A change to this number is a corpus change and should be
     /// a deliberate edit here, not a silent one.</summary>
     private const int ShippedGuideCount = 15;
-
-    // ─── The real shipped corpus ────────────────────────────────────────────────────────────────
 
     internal static string RealGuidesDirectory()
     {
@@ -82,7 +77,7 @@ public class ProductChatCorpusTests
     }
 
     /// <summary>
-    /// The exact frontmatter fields the todo names, read off a real file rather than a fixture.
+    /// The frontmatter fields, read off a real file rather than a fixture.
     /// </summary>
     [Fact]
     public void AShippedGuide_ParsesItsIdStageAudienceUpdatedAndLang()
@@ -92,9 +87,6 @@ public class ProductChatCorpusTests
         Assert.Equal("export", doc.Id);
         Assert.Equal("export", doc.Stage);
         Assert.Equal("author", doc.Audience);
-        // Wave 3 / w4 rewrote this guide's availability section when the export SCREEN shipped, and moved
-        // the stamp with it. The field is asserted for its FORMAT and its freshness relative to the file it
-        // describes; a guide edit that leaves this date behind is the drift worth catching.
         Assert.Equal("2026-08-10", doc.Updated);
         Assert.Equal("en", doc.Lang);
         Assert.Equal(50, doc.NumericPrefix);
@@ -102,10 +94,8 @@ public class ProductChatCorpusTests
     }
 
     /// <summary>
-    /// THE CITATION IS LANGUAGE-NEUTRAL. Both halves of an en/he pair carry the SAME frontmatter id,
-    /// which is what lets a Hebrew answer grounded in an English guide cite the same id an English
-    /// answer would. If the corpus ever gave the Hebrew sibling its own id, every citation would
-    /// silently become language-dependent.
+    /// The citation is language-neutral: both halves of an en/he pair carry the same frontmatter id, so a
+    /// Hebrew answer grounded in an English guide cites the id an English answer would.
     /// </summary>
     [Fact]
     public void EveryHebrewGuide_SharesItsIdWithAnEnglishTwin_ExceptTheIndexWhichHasNone()
@@ -129,27 +119,12 @@ public class ProductChatCorpusTests
     }
 
     /// <summary>
-    /// THE CROSS-REPO MIRROR, PINNED ON THE SIDE THAT CAN ACTUALLY MOVE.
-    ///
-    /// <para>The client renders a citation chip with the guide's own TITLE rather than its slug, from
-    /// a hand-maintained map in the OTHER repo
-    /// (<c>pagedraft-client/src/app/core/i18n/chat-strings.ts</c>, <c>GUIDE_TITLES_HE</c> /
-    /// <c>GUIDE_TITLES_EN</c>), whose docstring claims the titles are the H1 each guide file actually
-    /// carries. That claim has already gone stale once: e1's copy-edit renamed two H1s and the client
-    /// map kept naming the retired stage, so the chip cited a document by a title the document no
-    /// longer had.</para>
-    ///
-    /// <para>The client's own spec pins its map against a hardcoded COPY of these H1s, which catches
-    /// an edit to the map but cannot catch a rename HERE - the two repos ship on separate PRs and no
-    /// client test can read this directory. This test is the missing half, and it is deliberately on
-    /// this side: renaming a guide's H1 is the edit that causes the drift, so the failure must land in
-    /// the change that causes it. If you are here because this test failed, you renamed a title; update
-    /// BOTH maps in the client repo and the pin in its <c>chat-strings.spec.ts</c> in the same
-    /// shipment.</para>
-    ///
-    /// <para>Hebrew note: five of the <c>.he.md</c> files open with a "# DRAFT Hebrew stage
-    /// vocabulary..." banner INSIDE the frontmatter fence, so it is not part of the body and never
-    /// reaches <c>Headings</c>. The first heading below is the real title.</para>
+    /// Pins each guide's first H1, which the client repo renders as the citation chip title from its own
+    /// <c>GUIDE_TITLES_*</c> maps. The client's spec pins those against a hardcoded copy and cannot read
+    /// this directory, so a rename here fails only on this side. If this fails, update both client maps and
+    /// the pin in its <c>chat-strings.spec.ts</c> in the same shipment. Five <c>.he.md</c> files carry a
+    /// "# DRAFT Hebrew stage vocabulary..." line inside the frontmatter fence, so it never reaches
+    /// <c>Headings</c>.
     /// </summary>
     [Fact]
     public void EveryShippedGuidesFirstH1_IsWhatTheClientsCitationTitleMapMirrors()
@@ -197,47 +172,13 @@ public class ProductChatCorpusTests
     }
 
     /// <summary>
-    /// THE OTHER HALF OF THE CLIENT'S STAGE -> GUIDE MIRROR (wave 3 / w6, c03).
-    ///
-    /// <para>Read this if you arrived from the client repo. Two client files hold this corpus's
-    /// frontmatter <c>id</c> and <c>stage</c> values as CROSS-REPO LITERALS and cannot read this
-    /// directory:</para>
-    /// <list type="bullet">
-    /// <item><c>pagedraft-client/src/app/shared/stage-spine/stage-guide.ts</c> - <c>STAGE_GUIDE_LINKS</c>
-    /// joins each of the five spine stages to one guide <c>id</c> (which is also the
-    /// <c>/help/:guideId</c> route parameter the stage rows navigate to) plus that guide's <c>stage</c>
-    /// slug, and <c>OVERVIEW_GUIDE_ID</c> names the guide the first-run orientation panel reads.</item>
-    /// <item><c>pagedraft-client/src/app/core/i18n/guides-strings.ts</c> - <c>STAGE_LABELS_HE</c> /
-    /// <c>STAGE_LABELS_EN</c> are keyed by these same <c>stage</c> slugs and name the groups on
-    /// <c>/help</c>.</item>
-    /// </list>
-    ///
-    /// <para>So renaming an <c>id</c> here sends a spine row to the reader's "that guide does not exist"
-    /// page, and renaming a <c>stage</c> here drops a group on <c>/help</c> back to its raw slug. Both
-    /// edits happen in THIS repo, on a separate PR from the client's, which is why the pin is here: the
-    /// failure has to land in the change that causes it. If you are here because this test failed, you
-    /// renamed a guide's id or stage; update the two client files above and their specs
-    /// (<c>stage-guide.spec.ts</c>, <c>guides-strings.spec.ts</c>) in the same shipment.</para>
-    ///
-    /// <para>What this test does NOT know: it pins the corpus's own set and nothing about
-    /// <c>STAGE_GUIDE_LINKS</c>'s contents, so it cannot see a client that points at a
-    /// <em>different</em> shipped guide than it should. The client's spec pins that side. Together they
-    /// bracket the mirror; neither one sees both halves.</para>
-    ///
-    /// <para>The pinned set covers EVERY shipped guide, not only the five the spine links: the two that
-    /// join no stage (<c>workflow-overview</c>/overview, which the orientation panel reads, and
-    /// <c>faq</c>/faq, which is cross-cutting) and the index (<c>guides-index</c>/index, README.md) are
-    /// members too, so a rename of one of those cannot slip through under "the spine does not link it".</para>
-    ///
-    /// <para>WHAT WAS ALREADY COVERED, measured rather than assumed, so nobody deletes the wrong guard
-    /// later. Renaming an <c>id</c> was already loud: drifting <c>import</c> to <c>importing</c> fails 11
-    /// tests, led by <c>GuidesEndpointTests.TheIndex_IsNotEmpty_AndCarriesTheKnownShippedGuides</c> (which
-    /// asserts each of the eight ids is present in both languages) plus the selector's ranking pins.
-    /// Renaming a <c>STAGE</c> was silent: before this test, drifting <c>whole-book-review</c>'s stage to
-    /// <c>developmental-review</c> failed NOTHING, because only <c>export</c>'s stage was pinned by value
-    /// (in <c>AShippedGuide_ParsesItsIdStageAudienceUpdatedAndLang</c> above). So the stage slugs are what
-    /// this test adds; for the ids it adds set COMPLETENESS in the other direction, which the existing
-    /// per-id <c>Assert.Contains</c> loop cannot give (it cannot see a guide the pin never heard of).</para>
+    /// Pins the corpus's (id, stage) set, which the client repo mirrors as literals it cannot verify:
+    /// <c>STAGE_GUIDE_LINKS</c> and <c>OVERVIEW_GUIDE_ID</c> in <c>stage-spine/stage-guide.ts</c> (the id is
+    /// also the <c>/help/:guideId</c> route parameter) and <c>STAGE_LABELS_*</c> in
+    /// <c>i18n/guides-strings.ts</c>. A renamed id sends a spine row to "that guide does not exist"; a
+    /// renamed stage drops a <c>/help</c> group to its raw slug. The set covers every shipped guide, spine
+    /// linked or not; the client's spec pins which guide each stage points at. If this fails, update both
+    /// client files and their specs in the same shipment.
     /// </summary>
     [Fact]
     public void EveryShippedGuidesIdAndStage_IsWhatTheClientsStageGuideAndStageLabelMapsMirror()
@@ -268,15 +209,13 @@ public class ProductChatCorpusTests
             files.Add(doc.FileName);
         }
 
-        // ANTI-VACUITY, asserted BEFORE anything is asserted about the set. GuidesCorpusReader returns an
-        // empty collection for a directory it cannot read, and an empty discovered set trivially satisfies
-        // "nothing extra". A corpus that failed to copy to the output directory is a real failure mode in
-        // this repo, not a hypothetical one - see TheCsproj_StillShipsTheGuidesToTheOutputAndPublishDirectories.
+        // Asserted before the set comparison: GuidesCorpusReader returns an empty collection for a directory
+        // it cannot read (a corpus that failed to copy to the output), and an empty discovered set
+        // trivially satisfies "nothing extra".
         Assert.NotEmpty(discovered);
 
-        // Compared as a SET IN BOTH DIRECTIONS, and reported by name. A per-member loop over the pinned
-        // side alone would SKIP a guide the pin has never heard of, which is the failure mode that makes
-        // an oracle blind: a new or renamed guide would arrive silently pinned by nothing.
+        // Compared as a set in both directions and reported by name: a loop over the pinned side alone would
+        // skip a guide the pin has never heard of, so a new or renamed guide would be pinned by nothing.
         var missing = pinned.Where(p => !discovered.ContainsKey(p)).OrderBy(p => p, StringComparer.Ordinal).ToList();
         var unexpected = discovered.Keys.Where(d => !pinned.Contains(d))
             .Select(d => $"{d} (in {string.Join(", ", discovered[d])})").ToList();
@@ -291,8 +230,6 @@ public class ProductChatCorpusTests
             "(STAGE_LABELS_HE / STAGE_LABELS_EN). Update those, their specs, and the pinned set above in " +
             "the same shipment, or a spine row lands on the reader's \"that guide does not exist\" page.");
     }
-
-    // ─── Frontmatter edge cases, on fixtures ────────────────────────────────────────────────────
 
     [Fact]
     public void AFileWithNoFrontmatterFence_IsRejectedWithAReason_NotSilentlyAccepted()
@@ -331,8 +268,8 @@ public class ProductChatCorpusTests
     }
 
     /// <summary>
-    /// THE AUTHORITATIVE SIGNAL IS <c>lang</c>, the filename is a cross-check (d1 item 1). Pinned in
-    /// the direction that matters: when the two disagree the frontmatter wins.
+    /// The authoritative signal is <c>lang</c>; the filename is a cross-check. When the two disagree the
+    /// frontmatter wins.
     /// </summary>
     [Fact]
     public void TheFrontmatterLang_OutranksTheFilenameSuffix_WhenTheyDisagree()
@@ -356,8 +293,6 @@ public class ProductChatCorpusTests
 
         Assert.Equal(new[] { "Title", "Section" }, doc!.Headings);
     }
-
-    // ─── The reader's own fail states ───────────────────────────────────────────────────────────
 
     /// <summary>
     /// THE FAIL-SAFE PRECONDITION. A missing directory must produce a FAULT, not merely an empty
@@ -450,14 +385,11 @@ public class ProductChatCorpusTests
         Assert.True(reader.Load().CanGround);
     }
 
-    // ─── The shipping contract ──────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE PUBLISH CONTRACT, pinned where it is cheap. The reader resolves
-    /// <c>{ContentRootPath}/Content/guides</c>, which only works from a <c>dotnet publish</c> output
-    /// because the csproj copies the corpus there. Nothing in the C# says so, and <c>.md</c> is not a
-    /// default Web SDK content item, so deleting that one line would leave every test in this file
-    /// green (they read the SOURCE tree) while a published deployment refused every question.
+    /// The publish contract. The reader resolves <c>{ContentRootPath}/Content/guides</c>, which works
+    /// from a <c>dotnet publish</c> output only because the csproj copies the corpus there; <c>.md</c> is
+    /// not a default Web SDK content item. Without this, deleting that csproj line would leave the other
+    /// tests here green (they read the source tree) while a published deployment refused every question.
     /// </summary>
     [Fact]
     public void TheCsproj_StillShipsTheGuidesToTheOutputAndPublishDirectories()
@@ -478,8 +410,6 @@ public class ProductChatCorpusTests
     [Fact]
     public void TheProductionDirectory_IsContentGuides_UnderTheContentRoot()
         => Assert.Equal("Content/guides", GuidesCorpusReader.RelativeDirectory);
-
-    // ─── Helpers ────────────────────────────────────────────────────────────────────────────────
 
     internal static ILogger<T> NullLoggerFor<T>() => Microsoft.Extensions.Logging.Abstractions.NullLogger<T>.Instance;
 

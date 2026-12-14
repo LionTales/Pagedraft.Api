@@ -44,3 +44,30 @@ Keeping the row's key makes the book-wide copy miss both key tiers again, so the
 and the anchors survive every rebuild. It cannot collide on the unique index (BookId, Language, DedupKey)
 because matching is tier-major: the exact tier has already run over every incoming finding, so a row still
 unclaimed at the fuzzy tier carries a key no incoming finding writes.
+
+## Every provider carries an explicit BookReview window
+
+`Ai:ProviderSettings:Ollama_BookReview` is NumCtx 16384 / NumPredict 6144, and OpenRouter, OpenAI, Azure and
+Anthropic each carry a `{Provider}_BookReview` entry with NumCtx 16384. An entry that omits NumCtx binds the
+`ProviderTuningOptions` class default 4096 and wins the lookup. Measured live (gemma4:12b, a 16-chapter
+synthetic book): at 4096 the prompt was truncated and the model returned a one-character `{` in 6 of 6 calls,
+so every dimension parsed to null and the job reported Succeeded with 0 findings; at 16384/6144 it returned
+complete JSON whose findings parse. A cloud-routed BookReview reaching this through the flat
+`OpenRouter` entry logs no warning from the entry itself, so `BookContextAssembler` warns on an unsized whole-book
+window, and `CloudTuningCoverageConfigParityTests` fails for a registered provider without the entry.
+
+## One combined call per window, not a per-dimension fan-out
+
+`Ai:BookReviewSingleCombined` ships true. Measured: the per-dimension fan-out (six calls per book) tied a
+single combined call on quality (same planted recall, same 0 clean false positives, identical composite) at
+six times the model calls and more noise, and its parallel calls then crashed the 8 GB dev GPU on big books
+while the combined call completed. The fan-out is kept behind the toggle only for a re-measure on a larger GPU.
+
+## No cloud tier for BookReview until it is measured
+
+The 2026-07-29 tier decision gave BookReview NO-GO because it is unmeasured, not because it lost:
+`BookReviewQualityTests.CreateRouter` routes Ollama only, so no cloud-routed review has ever run. Do not borrow
+the LinguisticAnalysis or Proofread GO: those measured different tasks. BookReview is not in
+`AiTierPolicy.TieredTasks`, so `Provider=OpenRouter` on `Ai:FeatureModels:BookReview` would move every book's
+review to the cloud with no consent step. Closing it: add a cloud provider to the harness, run at least one
+cloud-routed review end to end, then add BookReview to the tier allowlist with its own thinking key.

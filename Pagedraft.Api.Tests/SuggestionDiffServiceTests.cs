@@ -17,9 +17,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_StraySpaceBeforePeriod_ProducesWhitespaceCorrection()
     {
-        // Regression: removing a stray space before sentence-final punctuation is a real correction.
-        // The trim-equality "meaningful" filter used to drop it because the only change was trailing
-        // whitespace on the word span.
+        // Removing a stray space before sentence-final punctuation is a real correction, though the only
+        // change is trailing whitespace on the word span, which a trim-equality filter would drop.
         const string original = "דרך המראה ראיתי שהיא מסמיקה .";
         const string result = "דרך המראה ראיתי שהיא מסמיקה.";
 
@@ -33,9 +32,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_WordJoin_KeptAsOneSuggestion()
     {
-        // Regression: a space deleted between two words ("ל הראות" → "להראות") joins them into one.
-        // The oversized-range splitter used to break the merged range into two single words, each of
-        // which mapped to an unchanged word, losing the join entirely.
+        // A space deleted between two words ("ל הראות" → "להראות") joins them into one. Split into two
+        // single words, each maps to an unchanged word and the join is lost, so the range stays whole.
         const string original = "שירה התחילה ל הראות סימני לחץ.";
         const string result = "שירה התחילה להראות סימני לחץ.";
 
@@ -47,10 +45,9 @@ public class SuggestionDiffServiceTests
     }
 
     /// <summary>
-    /// Apply every suggestion back onto the normalized original (highest offset first so earlier
-    /// offsets stay valid). This is the invariant that matters in production: the editor applies
-    /// suggestions INDIVIDUALLY by offset, so the suggestion set - not just resultText - must be
-    /// able to reproduce the corrected text. A suggestion set that cannot is actively corrupting.
+    /// Applies every suggestion back onto the normalized original, highest offset first so earlier
+    /// offsets stay valid. The editor applies suggestions INDIVIDUALLY by offset, so on these fixtures
+    /// the suggestion set itself must reproduce the corrected text; a set that cannot corrupts it.
     /// </summary>
     private static string ApplyAllSuggestions(string original, IEnumerable<AnalysisSuggestion> suggestions)
     {
@@ -67,10 +64,9 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_DuplicatedWordRemoved_SuggestionsReconstructResult()
     {
-        // Live leak (proofread fixture): the model removed a duplicated "היא". DiffPlex's minimal
-        // character diff does not align on a word boundary for a repeated token, and the forced
-        // one-word split then emitted "היא"→"י" plus "ידעה"→"דעה" - applying those individually
-        // produced "י דעה", corrupting the sentence. The suggestion set must reconstruct the result.
+        // DiffPlex's minimal character diff does not align on a word boundary for a repeated token, so a
+        // forced one-word split of this removal yields "היא"→"י" plus "ידעה"→"דעה", which applied one at a
+        // time produce "י דעה". The suggestion set must reconstruct the result.
         const string original = "היא היא ידעה שהיום הזה יהיה ארוך.";
         const string result = "היא ידעה שהיום הזה יהיה ארוך.";
 
@@ -84,10 +80,9 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_BracketedNoteRemoved_SuggestionsReconstructResult()
     {
-        // Live leak (proofread fixture): removing a leftover editorial note "[לבדוק את התאריך]"
-        // fragmented into "לכתוב"→"לכתו", "לבדוק"→"ב", "את"→"", "התאריך"→"", which mangles the
-        // adjacent word when applied. A whole-word deletion is not a whitespace-only join, so the
-        // splitter's existing join special-case did not protect it.
+        // Removing the editorial note "[לבדוק את התאריך]" is a whole-word deletion, not a whitespace-only
+        // join, so the splitter's join special case does not keep it whole. Split per word it fragments into
+        // "לכתוב"→"לכתו", "לבדוק"→"ב", "את"→"", "התאריך"→"", which mangles the adjacent word when applied.
         const string original = "התיישבה ליד השולחן והתחילה לכתוב [לבדוק את התאריך]. המילים באו לאט.";
         const string result = "התיישבה ליד השולחן והתחילה לכתוב. המילים באו לאט.";
 
@@ -99,25 +94,17 @@ public class SuggestionDiffServiceTests
     }
 
     /// <summary>
-    /// Every emitted suggestion must be APPLICABLE, not merely arithmetically consistent. A zero-width
-    /// span (StartOffset == EndOffset, OriginalText "") is inert in production: the client anchors a
-    /// suggestion by searching the document for OriginalText, and suggestion-anchor.service.ts marks an
-    /// empty needle stale, after which editor-page.component.ts computes idx = -1, warns, and returns -
-    /// so the Apply button silently does nothing.
-    ///
-    /// WHY THE EXISTING TESTS WERE BLIND to this: both of the invariants they pin are SATISFIED by a
-    /// degenerate suggestion. ApplyAllSuggestions reconstructs the result correctly, because splicing
-    /// the suggested text into a zero-width range (inserting at [4,4)) is arithmetically the right
-    /// answer; and the offset-integrity check compares normOrig[4..4] ("") to OriginalText ("") and
-    /// passes trivially. Reconstruction is NECESSARY but NOT SUFFICIENT - the set must additionally
-    /// consist of spans the editor can actually locate.
+    /// Every emitted suggestion must be APPLICABLE, not merely arithmetically consistent. A zero-width span
+    /// (StartOffset == EndOffset, OriginalText "") is inert: the client anchors by searching for OriginalText,
+    /// suggestion-anchor.service.ts marks an empty needle stale, and the editor's apply path then finds no
+    /// match, warns and returns, so Apply silently does nothing. ApplyAllSuggestions and the offset-integrity
+    /// check both PASS on such a span (splicing into [4,4) is the right arithmetic; normOrig[4..4] equals ""),
+    /// so reconstruction is NECESSARY but NOT SUFFICIENT.
     /// </summary>
     private static void AssertNoDegenerateSuggestions(IEnumerable<AnalysisSuggestion> suggestions)
     {
-        // Assert.All over an EMPTY collection passes, so a caller whose input stopped producing
-        // suggestions would silently turn this whole check into a no-op. Every current caller already
-        // asserts non-emptiness itself; this makes the helper carry that requirement so a future one
-        // cannot forget it.
+        // Assert.All over an EMPTY collection passes, so input that stopped producing suggestions would
+        // turn this check into a no-op. The helper carries the requirement so no caller can forget it.
         Assert.NotEmpty(suggestions);
 
         Assert.All(suggestions, s =>
@@ -139,8 +126,8 @@ public class SuggestionDiffServiceTests
                 "התיישבה ליד השולחן והתחילה לכתוב. המילים באו לאט.")]
     [InlineData("שירה התחילה ל הראות סימני לחץ.", "שירה התחילה להראות סימני לחץ.")]
     // Pure INSERTIONS: the added word's span expands to the following word, whose entire content is
-    // also the shared trailing run, so the affix trim used to consume the original side completely and
-    // emit [4,4) "" => "xyz ". These rows pin the non-degeneracy back-off (be-c01).
+    // also the shared trailing run, so an unchecked affix trim would empty the original side and emit
+    // [4,4) "" => "xyz ". These rows pin the trim's non-degeneracy back-off.
     [InlineData("abc def", "abc xyz def")]
     [InlineData("hello world", "hello brave world")]
     [InlineData("שלום עולם", "שלום גדול עולם")]
@@ -172,8 +159,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_InsertedWord_AnchorsOnTheFollowingWordNotAZeroWidthSpan()
     {
-        // be-c01: "abc def" -> "abc xyz def" emitted [4,4) "" => "xyz ", an un-appliable suggestion.
-        // The correct output anchors on the whole following word so the client can find it.
+        // A zero-width [4,4) "" => "xyz " cannot be applied; the insertion anchors on the whole
+        // following word so the client can find it.
         const string original = "abc def";
         const string result = "abc xyz def";
 
@@ -193,11 +180,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeProofreadSuggestions_LiveHebrewProofreadFixture_SuggestionSetReconstructsResult()
     {
-        // The full live case this fix came from: a planted-error Hebrew proofread fixture and the
-        // model's actual returned text. Every correction the model made must be individually
-        // applicable, because the editor applies suggestions one at a time. Before the fix this set
-        // contained "היא"→"י", "ידעה"→"דעה" and a four-way fragmentation of the "[לבדוק את התאריך]"
-        // removal, none of which reconstruct the corrected chapter.
+        // A planted-error Hebrew proofread fixture and a model's actual returned text. Every correction
+        // must be individually applicable, because the editor applies suggestions one at a time.
         const string original =
             "הבוקר בקיסריה התחיל באפור. נעמי הסתלכה מבעד לחלון וראתה את הים נבלע בערפל. היא היא ידעה שהיום הזה יהיה ארוך\n" +
             "על השולחן חיכה עתון ישן ,ולידו כוס תה שהתקררה. סבסטיאן השאיר פתק: \"אני חוזר בשמונה\". נעמי קרא אותו פעמיים ולא הבינה מדוע דווקא בשמונה..\n" +
@@ -242,11 +226,10 @@ public class SuggestionDiffServiceTests
     }
 
     /// <summary>
-    /// Inputs that stress the merge step from every direction the be-c03 investigation probed:
-    /// repeated tokens, independent edits close enough to merge across the 1-character gap, edits
-    /// pinned to the very first/last character (including leading/trailing whitespace), a diff block
-    /// straddling what would otherwise be a merged boundary, insertions, whitespace-run collapse and
-    /// expansion, whole-clause deletion, and punctuation-adjacent insertion.
+    /// Inputs that stress the merge step: repeated tokens, independent edits close enough to merge across
+    /// the 1-character gap, edits pinned to the very first/last character (including leading/trailing
+    /// whitespace), a diff block straddling what would otherwise be a merged boundary, insertions,
+    /// whitespace-run collapse and expansion, whole-clause deletion, and punctuation-adjacent insertion.
     /// </summary>
     private static readonly (string Original, string Result)[] MergeBoundaryCorpus =
     {
@@ -364,20 +347,13 @@ public class SuggestionDiffServiceTests
     }
 
     /// <summary>
-    /// be-c03. `ComputeProofreadSuggestions` exempts WHOLE merged ranges from the two pathological
-    /// guards (origLen > 40 && sugLen &lt;= 8, origLen > 25 && sugLen == 0) because a whole range's
-    /// mapping into the result text is exact - so a giant-original/tiny-suggestion shape is a real
-    /// large deletion there, not a misalignment to be suppressed. Nothing else verifies a whole range
-    /// (SubRangesReproduceResult only decides SPLIT vs WHOLE), so if that exemption rested on a comment
-    /// the safety net and the verification would not overlap at all. This test IS the verification.
-    ///
-    /// It asserts, over the corpus plus a seeded randomized sweep:
-    ///   (a) no merged boundary falls STRICTLY inside a diff block's deleted range, and
-    ///   (b) OrigToResultPos at those boundaries agrees with an independent alignment oracle,
-    /// which together mean the whole-range mapping is exact. The investigation behind this (see the
-    /// plan's `## Investigation findings`) found no counterexample in ~679k input pairs, including
-    /// exhaustive sweeps over 3-4 character alphabets; this pins the property so a future change to
-    /// the expansion or the merge cannot quietly invalidate the exemption.
+    /// `ComputeProofreadSuggestions` exempts WHOLE merged ranges from the two pathological guards (origLen > 40
+    /// with sugLen &lt;= 8; origLen > 25 with sugLen == 0) because a whole range maps into the result exactly,
+    /// so a giant-original/tiny-suggestion shape there is a real large deletion. No other test checks the
+    /// boundary invariant of a whole range (SubRangesReproduceResult only decides SPLIT vs WHOLE). Over the
+    /// corpus plus a seeded randomized sweep it asserts (a) no merged boundary falls STRICTLY inside a diff
+    /// block's deleted range and (b) OrigToResultPos at those boundaries agrees with an independent alignment
+    /// oracle, so a change to the expansion or the merge cannot quietly invalidate the exemption.
     /// </summary>
     [Fact]
     public void MergedRangeBoundaries_NeverFallInsideADiffBlock()
@@ -597,8 +573,8 @@ public class SuggestionDiffServiceTests
 
         Assert.Contains(suggestions, s => string.IsNullOrEmpty(s.SuggestedText?.Trim()));
 
-        // The old per-word split satisfied the assertion above while leaving the spaces BETWEEN the
-        // deleted words behind ("First sentence.    Third sentence."), so also pin the reconstruction.
+        // A per-word split satisfies the assertion above while leaving the spaces BETWEEN the deleted
+        // words behind ("First sentence.    Third sentence."), so also pin the reconstruction.
         Assert.Equal(
             TextNormalization.NormalizeTextForAnalysis(result),
             ApplyAllSuggestions(original, suggestions));
@@ -816,10 +792,6 @@ public class SuggestionDiffServiceTests
         Assert.True(suggestion.ContextAfter.Length <= 50, "ContextAfter should be at most 50 characters");
     }
 
-    // -----------------------------------------------------------------------
-    // ComputeConsistencyIssueSuggestions tests
-    // -----------------------------------------------------------------------
-
     [Fact]
     public void ComputeConsistencyIssueSuggestions_VerbatimSpan_CorrectOffsetsInNormalizedSpace()
     {
@@ -901,10 +873,8 @@ public class SuggestionDiffServiceTests
     public void ComputeConsistencyIssueSuggestions_IssuesOutOfDocumentOrder_AllMatchedNoneDropped()
     {
         // Issues arrive in SIGNIFICANCE order, not document order: issues[0]'s span sits LATER in the
-        // document than issues[1]'s span. The old monotonic-searchStart code advanced the cursor past
-        // issues[0]'s (later) match, so IndexOf for issues[1]'s (earlier) span returned -1 and the
-        // issue was silently dropped. The fix locates each issue independently from offset 0, so both
-        // are matched and issues[1] maps to its REAL earlier offset.
+        // document than issues[1]'s. A search cursor advanced past issues[0]'s match would never find
+        // issues[1], so each issue is located from offset 0 and issues[1] maps to its REAL earlier offset.
         const string inputText = "The tense slip is here near the start. Much later the POV shift appears.";
         const string laterSpan = "POV shift appears";   // sits later in the document
         const string earlierSpan = "tense slip is here"; // sits earlier in the document
@@ -923,7 +893,6 @@ public class SuggestionDiffServiceTests
 
         var suggestions = _sut.ComputeConsistencyIssueSuggestions(issues, inputText);
 
-        // Both must survive (this is what fails against the old monotonic-cursor code).
         Assert.Equal(2, suggestions.Count);
 
         var firstEmitted = suggestions[0];  // the later span
@@ -949,9 +918,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_DistinctIssuesShareSingleOccurrenceSpan_BothAnchoredNotDropped()
     {
-        // Two DIFFERENT issue types quote the SAME passage, which appears exactly once in the text.
-        // The old overlap-dedup dropped the second issue (no other occurrence to claim); but distinct
-        // issues legitimately share an anchor, so BOTH must survive and anchor to that one occurrence.
+        // Two DIFFERENT issue types quote the SAME passage, which appears exactly once in the text. With
+        // no other occurrence to claim, distinct issues share the anchor: BOTH survive on that occurrence.
         const string inputText = "She walks to the door and opened it slowly, then she leaves the room.";
         const string sharedSpan = "She walks to the door and opened it slowly";
 
@@ -963,7 +931,6 @@ public class SuggestionDiffServiceTests
 
         var suggestions = _sut.ComputeConsistencyIssueSuggestions(issues, inputText);
 
-        // Both issues survive (the bug surfaced only the first in significance order).
         Assert.Equal(2, suggestions.Count);
         Assert.Contains(suggestions, s => s.Category == "consistency-tense");
         Assert.Contains(suggestions, s => s.Category == "consistency-pov");
@@ -1035,10 +1002,9 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_SpanFromContextNotInTarget_IsDropped()
     {
-        // Mimics the cross-chapter bug: the model detected a register/POV shift relative to the
-        // surrounding chapters and quoted a sentence from that NEIGHBORING context. The span is a
-        // verbatim sentence that exists only in some OTHER text, NOT in the analyzed target chapter.
-        // Because it cannot be located in the analyzed unit, it is not navigable and must be dropped.
+        // A register/POV shift detected against the surrounding chapters can quote a sentence from that
+        // NEIGHBORING context, absent from the analyzed chapter. It cannot be located in the analyzed unit,
+        // so it is not navigable and must be dropped.
         const string targetChapter =
             "The morning was quiet. Sarah opened the shutters and let the light spill across the floor.";
         // This sentence exists only in the PRECEDING_CONTEXT (the previous chapter), never in the target.
@@ -1103,8 +1069,8 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_SuggestedTextIsAlwaysEmpty()
     {
-        // SuggestedText must be "" for every produced suggestion (navigate-only v1).
-        // Both spans are present in the analyzed text so both are surfaced (matched spans only).
+        // Consistency suggestions are navigate-only, so SuggestedText is always "". Both spans are present
+        // in the analyzed text, so both are surfaced.
         const string inputText = "He walked. She ran.";
 
         var issues = new List<ConsistencyIssue>
@@ -1122,15 +1088,11 @@ public class SuggestionDiffServiceTests
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Near-match anchoring fallback tests
-    // -----------------------------------------------------------------------
-
     [Fact]
     public void ComputeConsistencyIssueSuggestions_ExactSpan_AnchorsAtRightOffset_OriginalTextUnchanged()
     {
-        // Regression: an exactly-quoted span still anchors at its real offset and keeps the model's
-        // verbatim text - the near-match fallback must not interfere with the exact-match path.
+        // An exactly-quoted span anchors at its real offset and keeps the model's verbatim text: the
+        // near-match fallback must not interfere with the exact-match path.
         const string inputText = "Now the highway stretches ahead of us and the fields slide past the window.";
         const string spanRaw = "the highway stretches ahead of us";
 
@@ -1155,9 +1117,9 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_HebrewMorphologicalNearMiss_AnchorsToRealDocumentText()
     {
-        // The measured leak: the document has the present-tense "ועוצר" but the model mis-quoted it as
-        // the past-tense "ועצר" (one character shorter). The exact-substring anchor failed and the tense
-        // card was dropped. The near-match fallback must anchor to the REAL document text "ועוצר".
+        // The document has the present-tense "ועוצר"; the span mis-quotes it as the past-tense "ועצר" (one
+        // character shorter), so the exact anchor fails. The near-match fallback must anchor to the REAL
+        // document text "ועוצר".
         const string inputText = "הוא רץ אל הדלת ועוצר ליד הסף, מביט החוצה אל הרחוב השקט.";
         const string misquotedSpan = "הוא רץ אל הדלת ועצר ליד הסף"; // "ועצר" (past) vs document "ועוצר" (present)
 
@@ -1264,11 +1226,9 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_DeletionNearMiss_SnapsToWholeWordsNotMidWord()
     {
-        // The exact live leak: the model dropped a letter in its span ("ועצר" for the document's
-        // "ועוצר", a DELETION). Because the near-match fallback uses a FIXED-LENGTH window and the
-        // mis-quote is one char shorter than the real text, the window anchored one char late and shaved
-        // the leading "ה" - the card highlighted "וא מגיע ... פעמיים" instead of "הוא מגיע ... פעמיים".
-        // The word-boundary snap must restore the full leading word "הוא" and end on a whole word.
+        // The span drops a letter ("ועצר" for the document's "ועוצר"). A near-match window one char off at
+        // an end would shave the leading "ה" and highlight "וא מגיע ... פעמיים"; the word-boundary snap must
+        // restore the whole leading word "הוא" and end on a whole word.
         const string inputText =
             "הוא מגיע אל קצה החומה ועוצר. המגדלור מהבהב פעם, פעמיים, והמים שוטפים את הסלעים.";
         // Span has "ועצר" (dropped vav) - a 1-char deletion vs the document's "ועוצר".
@@ -1321,7 +1281,7 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_EnglishDeletionNearMiss_SnapsToWholeWords()
     {
-        // English analog of the deletion leak: the document reads "stops" but the model quoted "stps"
+        // English analog of the deletion near-miss: the document reads "stops" but the model quoted "stps"
         // (a 1-char deletion). A fixed-length window would clip a neighbouring word; the word-boundary
         // snap must keep both ends on whole words (no mid-word start/end).
         const string inputText = "She walks to the shore and he stops there quietly before the tide turns.";
@@ -1388,19 +1348,12 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_ContextBleedSpan_ProseSimilarToBodyWindow_IsDropped()
     {
-        // The reopened-risk regression: at Scene scope the model is still handed PRECEDING/FOLLOWING
-        // context it can quote from, so a detected issue's span can be a sentence from that neighboring
-        // context that is genuinely ABSENT from the analyzed body - yet PROSE-SIMILAR to a body window.
-        //
-        // This span ("the old harbof walt was bold and the gray wager ruse") differs from the body window
-        // "the old harbor wall was cold and the grey water rose" by SIX scattered single-char edits - well
-        // inside the old percentage budget (ceil(0.12 * 52) = 7) - while sharing only the short stopword run
-        // "the old" (~13% of the span), NOT a multi-word content run. Before the fix the near-match fallback
-        // (generous 7-edit budget + full-offset scan) uniquely anchored it onto the body window, re-opening
-        // exactly the out-of-unit false-anchor the be-c01 decision closed. After the fix it is dropped: the
-        // shared exact word-run is too short (< 25% of the span) AND the real distance (6) exceeds the hard
-        // 4-edit cap. The morphological near-misses (one word differs by 1 char) keep a LONG exact run, so
-        // they still anchor - this only sheds prose-similar context bleed.
+        // At Scene scope the model still sees PRECEDING/FOLLOWING context, so a span can be quoted from it:
+        // ABSENT from the body yet PROSE-SIMILAR to a body window. This span is 6 single-char edits from
+        // "the old harbor wall was cold and the grey water rose", inside the percentage budget
+        // (ceil(0.12 * 52) = 7), and shares only the stopword run "the old" (~13% of the span). Dropped: the
+        // word run is under 25% and 6 is over the 4-edit cap. A one-word morphological slip keeps a LONG
+        // exact run, so it still anchors.
         const string inputText =
             "Near the shore the old harbor wall was cold and the grey water rose at noon.";
         const string contextBleedSpan =
@@ -1424,13 +1377,10 @@ public class SuggestionDiffServiceTests
     [Fact]
     public void ComputeConsistencyIssueSuggestions_HebrewContextBleedSpan_ProseSimilarToBodyWindow_IsDropped()
     {
-        // Hebrew analog of the context-bleed regression. The span reads like a sentence quoted from the
-        // preceding scene/chapter that is absent from the analyzed body but prose-similar to a body window:
-        // many content words are perturbed by a single character each (הנהר->הנחר, הקר->הקור, סגריר->סגרירי,
-        // רחש->רחשי, המים->המימ, הסלעים->הסלאים), so it lands inside the old percentage budget while sharing
-        // only the short connective run "ושמענו את" (~15% of the span). Before the fix it falsely anchored
-        // onto the body; after the fix it is dropped (short word-run + over the 4-edit cap). A true
-        // morphological slip, where only ONE word differs, keeps a long exact run and still anchors.
+        // Hebrew analog of the context-bleed case above. Six content words are each one character off
+        // (הנהר->הנחר, הקר->הקור, סגריר->סגרירי, רחש->רחשי, המים->המימ, הסלעים->הסלאים): 6 edits on 61 chars,
+        // inside the percentage budget (ceil(0.12 * 61) = 8), while sharing only the short run "ושמענו את"
+        // (~15% of the span). Dropped: the word run is under 25% and 6 is over the 4-edit cap.
         const string inputText =
             "ירדנו אל הנהר הקר ביום סגריר ושמענו את רחש המים בין הסלעים החלקלקים.";
         const string contextBleedSpan =
