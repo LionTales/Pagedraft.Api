@@ -130,9 +130,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
 
     private static StructuredChunkSummaryData BuildL0(int order)
     {
-        // Sized (10 plot events, up to 4 character states, 5 themes, 4 open threads) so the REAL
-        // FormatChapterBrief renders ~700-800 tokens/chapter, the density of a real structured brief -
-        // verified, not assumed, by TheFixture_HitsRealStructuredDensity_ThroughTheRealFormatChapterBrief.
+        // Sized (10 plot events, up to 4 character states, 5 themes, 4 open threads) toward the ~700-800
+        // tokens/chapter a real structured brief formats to. TheFixture_HitsRealStructuredDensity_
+        // ThroughTheRealFormatChapterBrief holds the average to 550-950 through the REAL FormatChapterBrief.
         var plotStart = (order * 3) % PlotEventBank.Length;
         var plotEvents = Enumerable.Range(0, 10)
             .Select(k => PlotEventBank[(plotStart + k) % PlotEventBank.Length])
@@ -479,9 +479,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
             TurnLanguage, guides, history ?? Array.Empty<ProductChatTurn>(), question, budget, blocks, BookTitle);
     }
 
-    /// <summary>A full 8-turn Hebrew history at the per-turn character cap - the measured
-    /// worst case, reused here to see whether COMBINING it with a book-scoped turn is what it
-    /// takes to trip the cascade at 40 chapters, since none of the five shapes alone did.</summary>
+    /// <summary>A full 8-turn Hebrew history at the per-turn character cap, the largest history a turn
+    /// carries, combined with a book-scoped turn to test whether the two together trip the cascade at
+    /// 40 chapters.</summary>
     private static IReadOnlyList<ProductChatTurn> FullHebrewHistory()
         => ProductChatService.CapHistory(
             Enumerable.Range(1, ProductChatService.MaxHistoryTurns)
