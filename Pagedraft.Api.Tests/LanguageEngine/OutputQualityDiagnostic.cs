@@ -30,13 +30,14 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// PRODUCTION routing (the API's appsettings.json), scans the sanitized output for Latin leakage, and
 /// prototypes a second-pass repair. Each request is built as UnifiedAnalysisService.RunWithInputAsync
 /// builds it and goes through the real IAiRouter and SanitizeResponse.
-/// Every [Fact] here is a multi-minute local-GPU (optionally cloud) run, gated two ways so a bare
+/// Every test here is a multi-minute local-GPU (optionally cloud) run, gated two ways so a bare
 /// `dotnet test` never launches one: [Trait("Category", "LiveDiagnostic")] for
-/// `--filter "Category!=LiveDiagnostic"`, and an opt-in env var checked before the Ollama probe.
-/// Run one on demand:
-///   PAGEDRAFT_RUN_LIVE_DIAGNOSTICS=1 dotnet test --filter "FullyQualifiedName~MeasureDynamicTermRepair_LocalVsCloud"
-/// Opted in but Ollama unreachable, it returns (passes). Output goes to ITestOutputHelper and a UTF-8
-/// markdown file in DIAG_OUT_DIR (default: temp).
+/// `--filter "Category!=LiveDiagnostic"`, and the opt-in PAGEDRAFT_RUN_LIVE_DIAGNOSTICS
+/// (<see cref="LiveRunGate"/>), checked before the Ollama probe. Run one on demand:
+///   $env:PAGEDRAFT_RUN_LIVE_DIAGNOSTICS = "1"; dotnet test --filter "FullyQualifiedName~MeasureDynamicTermRepair_LocalVsCloud"
+/// Without the opt-in, with Ollama unreachable, or with a dead LOCAL tier, a test reports Skipped with the
+/// reason; a dead LOCAL tier skips after its BLOCKED report (in the two LocalVsCloud measures, also after their
+/// deterministic assertion), and a dead CLOUD tier with a live LOCAL one still passes. Output goes to ITestOutputHelper and a UTF-8 markdown file in DIAG_OUT_DIR (default: temp).
 /// </summary>
 public class OutputQualityDiagnostic
 {
@@ -51,35 +52,19 @@ public class OutputQualityDiagnostic
     private const string DictaModel = "hf.co/dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF:latest";
     private const string GemmaModel = "gemma4:12b";
 
-    // Opt-in for the live diagnostics: set to 1 (or true). Checked before the Ollama probe, so a bare run
-    // short-circuits without touching the network even when a name filter such as `~DynamicTermRepair`
-    // substring-matches a live method.
-    private const string RunLiveDiagnosticsEnvVar = "PAGEDRAFT_RUN_LIVE_DIAGNOSTICS";
-
-    // Returns true (and logs a skip message) when the live-diagnostic opt-in env var is NOT set to 1/true.
-    // Callers early-return on true, mirroring the existing IsOllamaReachableAsync early-return style
-    // (dependency-free; this project does not reference SkippableFact).
-    private bool LiveDiagnosticsOptedOut()
+    // Every test checks the opt-in before the Ollama probe, so a bare run skips without touching the network
+    // even when a name filter such as `~DynamicTermRepair` substring-matches a live method.
+    private static async Task SkipUnlessOptedInAndOllamaReachableAsync()
     {
-        var v = Environment.GetEnvironmentVariable(RunLiveDiagnosticsEnvVar);
-        var optedIn = string.Equals(v, "1", StringComparison.OrdinalIgnoreCase)
-                   || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
-        if (optedIn) return false;
-        _output.WriteLine($"SKIP: live diagnostic (set {RunLiveDiagnosticsEnvVar}=1 to run this live diagnostic).");
-        return true;
+        LiveRunGate.SkipUnlessLiveDiagnosticsOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(), "Ollama not reachable at " + OllamaBaseUrl);
     }
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task DumpRealAnalysisOutputs_AndPrototypeRepairPass()
     {
-        if (LiveDiagnosticsOptedOut()) return;
-
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIP: Ollama not reachable at " + OllamaBaseUrl);
-            return;
-        }
+        await SkipUnlessOptedInAndOllamaReachableAsync();
 
         var report = new StringBuilder();
         void Emit(string s) { _output.WriteLine(s); report.AppendLine(s); }
@@ -404,16 +389,11 @@ public class OutputQualityDiagnostic
     // (detector re-run), over-rewrite (any change outside the repair spans; bar 0), model calls (zero on a leak
     // is the regression signal), latency. LOCAL is the measured tier; CLOUD skips when no OpenRouter key is set.
     // Report -> DIAG_OUT_DIR/d5-termrepair-measure.md
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureDynamicTermRepair_LocalVsCloud()
     {
-        if (LiveDiagnosticsOptedOut()) return;
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIP: Ollama not reachable at " + OllamaBaseUrl);
-            return;
-        }
+        await SkipUnlessOptedInAndOllamaReachableAsync();
 
         var appSettingsPath = FindUpward(Path.Combine("Pagedraft.Api", "appsettings.json"));
         Assert.True(File.Exists(appSettingsPath), "appsettings.json not found at " + appSettingsPath);
@@ -899,6 +879,26 @@ public class OutputQualityDiagnostic
             + $"[{string.Join(", ", entitySparedLeaks)}] — they are classified LEAVE and never reach the repair model. "
             + "This is the be-c04 recall regression (a capitalized manuscript occurrence sparing the lowercase leak). "
             + "See d5-termrepair-measure.md.");
+
+        // A dead LOCAL tier measured nothing: the report says BLOCKED and the test says Skipped. A dead CLOUD
+        // tier alone is routing-only here and stays a pass.
+        var skipReason = LocalTierSkipReason(perTier.Select(t => (t.Name, t.Blocked, t.BlockReason)));
+        if (skipReason is not null)
+            throw new SkipException($"LOCAL tier BLOCKED, nothing measured: {FirstLine(skipReason)}. See d5-termrepair-measure.md.");
+    }
+
+    /// <summary>
+    /// The block reason when the LOCAL tier measured no arm, else null. A live tier records
+    /// <c>LOCAL/ARM A</c> and <c>LOCAL/ARM B</c>; only a blocked tier records the bare name <c>LOCAL</c>.
+    /// A tier counts as measured when both arms are present and unblocked; the CLOUD tier never decides it.
+    /// </summary>
+    public static string? LocalTierSkipReason(IEnumerable<(string Name, bool Blocked, string? BlockReason)> perTier)
+    {
+        var entries = perTier.ToList();
+        var armA = entries.Any(x => x.Name == "LOCAL/ARM A" && !x.Blocked);
+        var armB = entries.Any(x => x.Name == "LOCAL/ARM B" && !x.Blocked);
+        if (armA && armB) return null;
+        return entries.FirstOrDefault(x => x.Name == "LOCAL" && x.Blocked).BlockReason ?? "";
     }
 
     /// <summary>True when an OpenRouter API key is reachable (env <c>AI_OPENROUTER_APIKEY</c>). Checked BEFORE any
@@ -1031,16 +1031,11 @@ public class OutputQualityDiagnostic
     // >= 90% AND over-rewrite (a change outside the repair spans) == 0; a gated case that changes at all is a bug.
     // A dead tier is BLOCKED, so a fail-safe revert never reads as clean preservation.
     // Report -> DIAG_OUT_DIR/d6-precision-fp-measure.md
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureLegitimateTermPreservation_LocalVsCloud()
     {
-        if (LiveDiagnosticsOptedOut()) return;
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIP: Ollama not reachable at " + OllamaBaseUrl);
-            return;
-        }
+        await SkipUnlessOptedInAndOllamaReachableAsync();
 
         var appSettingsPath = FindUpward(Path.Combine("Pagedraft.Api", "appsettings.json"));
         Assert.True(File.Exists(appSettingsPath), "appsettings.json not found at " + appSettingsPath);
@@ -1596,6 +1591,13 @@ public class OutputQualityDiagnostic
         Assert.True(nonRegressionOk,
             "Non-regression FAILED: the closed glossary no longer cleans a known term under GlossaryThenDynamic, " +
             "or the dynamic stage undid a glossary substitution. See d6-precision-fp-measure.md.");
+
+        // A dead LOCAL tier measured nothing: the report says BLOCKED and the test says Skipped. A dead CLOUD
+        // tier alone stays a pass.
+        if (tierBlocked.GetValueOrDefault("LOCAL", true))
+            throw new SkipException(
+                $"LOCAL tier BLOCKED, nothing measured: {FirstLine(blocked.GetValueOrDefault("LOCAL") ?? "")}. " +
+                "See d6-precision-fp-measure.md.");
     }
 
     // Profile-path TermRepair ("q2 scope (i)" in the report). Drives the REAL
@@ -1609,16 +1611,11 @@ public class OutputQualityDiagnostic
     // (the Hebrew-expected `Cases`): is the value byte-identical? Latin-expected cases cannot run here, because
     // ExpectedScript follows the analysis language. Both report over-rewrite and model calls.
     // Report -> DIAG_OUT_DIR/q2-scope-i-profile-path.md
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveDiagnostic")]
     public async Task MeasureProfilePathTermRepair_Local()
     {
-        if (LiveDiagnosticsOptedOut()) return;
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIP: Ollama not reachable at " + OllamaBaseUrl);
-            return;
-        }
+        await SkipUnlessOptedInAndOllamaReachableAsync();
 
         var appSettingsPath = FindUpward(Path.Combine("Pagedraft.Api", "appsettings.json"));
         Assert.True(File.Exists(appSettingsPath), "appsettings.json not found at " + appSettingsPath);
@@ -1642,7 +1639,7 @@ public class OutputQualityDiagnostic
             Emit($"BLOCKED: LOCAL tier preflight failed -> {preInfo}");
             Emit("(No numbers recorded — a fail-safe revert must NOT read as a clean pass.)");
             WriteScopeIReport(report);
-            return;
+            throw new SkipException($"LOCAL tier preflight failed: {preInfo}");
         }
         Emit($"preflight OK -> served by `{preInfo}` (TermRepair is the ONLY task routed to the real model here)");
         Emit("");

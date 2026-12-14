@@ -42,14 +42,13 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// GPU) is a PROXY for the bigger models we could host on a future GPU server for customers — i.e. it
 /// measures the LineEdit quality ceiling beyond what the local 8 GB laptop can run. The LOCAL baseline is
 /// the shipped LineEdit model, <see cref="LocalBaselineModel"/> (pinned to <c>Ai:FeatureModels:LineEdit</c>
-/// by HarnessConfigParityTests); re-run with PROVIDER=Ollama for a live side-by-side. History: LineEdit ran
-/// on DictaLM-3.0 until 2026-10-13, and the 2026-09-10 owner verdicts on that model were 0 kept of 8.
+/// by HarnessConfigParityTests); re-run with PROVIDER=Ollama for a live side-by-side.
 ///
-/// GATING — SKIP-BY-DEFAULT (CI stays green): the default provider is OpenRouter, which needs an API key
-/// (env AI_OPENROUTER_APIKEY); if absent the test writes a message and returns. With PROVIDER=Ollama it
-/// gates on Ollama reachability instead. Mirrors ProofreadQualityTests / LinguisticQualityTests gating.
+/// GATING: skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>). The default provider is
+/// OpenRouter, which needs an API key (env AI_OPENROUTER_APIKEY); without one the test is skipped. With
+/// PROVIDER=Ollama it is skipped when Ollama is unreachable instead.
 ///
-/// Run cloud (default):  dotnet test --filter "FullyQualifiedName~LineEditCloudSpotCheck"
+/// Run cloud (default):  $env:PAGEDRAFT_RUN_LIVE_MODEL = "1"; dotnet test --filter "FullyQualifiedName~LineEditCloudSpotCheck"
 /// Run local baseline:   set LINEEDIT_SPOTCHECK_PROVIDER=Ollama (the model defaults to
 ///                       <see cref="LocalBaselineModel"/>; LINEEDIT_SPOTCHECK_MODEL overrides it)
 /// </summary>
@@ -91,47 +90,35 @@ public class LineEditCloudSpotCheckTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task LineEditCloudSpotCheck_RunShortHebrewPassages_PrintForRubricReview()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var provider = Environment.GetEnvironmentVariable(ProviderEnvVar) is { Length: > 0 } p ? p.Trim() : DefaultProvider;
         var model = Environment.GetEnvironmentVariable(ModelEnvVar) is { Length: > 0 } m
             ? m.Trim()
             : provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ? LocalBaselineModel : DefaultModel;
 
-        // Skip-gate by provider (CI stays green when the model is unreachable).
         if (provider.Equals("OpenRouter", StringComparison.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AI_OPENROUTER_APIKEY")))
-            {
-                _output.WriteLine("SKIPPED: provider=OpenRouter but no API key (env AI_OPENROUTER_APIKEY). " +
-                                  "This is a manual cloud spot-check; skipping so CI stays green.");
-                return;
-            }
+            Skip.If(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AI_OPENROUTER_APIKEY")),
+                "provider=OpenRouter but no API key (env AI_OPENROUTER_APIKEY).");
         }
         else if (provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase))
         {
-            if (!await IsOllamaReachableAsync())
-            {
-                _output.WriteLine($"SKIPPED: provider=Ollama but Ollama not reachable at {OllamaBaseUrl}. Skipping.");
-                return;
-            }
+            Skip.IfNot(await IsOllamaReachableAsync(),
+                $"provider=Ollama but Ollama not reachable at {OllamaBaseUrl}.");
         }
         else
         {
-            _output.WriteLine($"SKIPPED: unsupported {ProviderEnvVar}='{provider}'. Supported: OpenRouter (default) or Ollama.");
-            return;
+            Assert.Fail($"unsupported {ProviderEnvVar}='{provider}'. Supported: OpenRouter (default) or Ollama.");
         }
 
         GoldPassage[] passages;
         if (Environment.GetEnvironmentVariable(InputFileEnvVar) is { Length: > 0 } inputFile)
         {
-            if (!File.Exists(inputFile.Trim()))
-            {
-                _output.WriteLine($"{InputFileEnvVar} points at a missing file: {inputFile}");
-                return;
-            }
+            LiveRunGate.FailUnless(File.Exists(inputFile.Trim()), $"{InputFileEnvVar} points at a missing file: {inputFile}");
             passages = new[]
             {
                 new GoldPassage
@@ -147,11 +134,8 @@ public class LineEditCloudSpotCheckTests
                 ? raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 : DefaultCaseIds;
             passages = LoadPassages(wantedIds);
-            if (passages.Length == 0)
-            {
-                _output.WriteLine("No matching passages found in linguistic-gold.json for ids: " + string.Join(", ", wantedIds));
-                return;
-            }
+            LiveRunGate.FailUnless(passages.Length > 0,
+                "No matching passages found in linguistic-gold.json for ids: " + string.Join(", ", wantedIds));
         }
 
         var router = CreateRouter(provider, model);

@@ -316,17 +316,19 @@ is plan todo p2-2. **(c) IS NOW ANSWERED - see "Cloud measured on the 32-case go
 ### Reproducing
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 $env:LINGUISTIC_BAKEOFF_PROVIDER = "Ollama"
 $env:LINGUISTIC_BAKEOFF_MODELS   = "gemma4:12b,qwen3.5:9b"
 $env:LINGUISTIC_BAKEOFF_PER_CASE = "1"   # per-case table on top of the aggregate row (added 2026-07-29)
 dotnet test Pagedraft.Api.Tests/Pagedraft.Api.Tests.csproj --no-build -c Debug `
   --filter "FullyQualifiedName=Pagedraft.Api.Tests.LanguageEngine.LinguisticQualityTests.LinguisticQuality_ModelBakeoff_ReportTable" `
   --logger "console;verbosity=detailed"
+Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL   # the opt-in outlives the command in this session
 ```
 
 Use that exact fully-qualified filter. A broad `~Linguistic` / `~Proofread` / `~BookReview` filter
-sweeps the other live-GPU harnesses (40+ min) - several of those classes carry no `Category` trait,
-so excluding `LiveDiagnostic` / `LiveModel` is not sufficient.
+matches the other live-GPU harnesses too: they report Skipped unless `PAGEDRAFT_RUN_LIVE_MODEL` is
+set, and with it set they run for 40+ min.
 
 ## Cloud measured on the 32-case gold 2026-07-29 (plan todo p2-2)
 
@@ -383,6 +385,7 @@ cases). Do not present a Hebrew score on this gold as validated.
 ### Reproducing the cloud run
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 $env:LINGUISTIC_BAKEOFF_PROVIDER  = "OpenRouter"
 $env:LINGUISTIC_BAKEOFF_MODELS    = "google/gemma-4-31b-it"
 $env:LINGUISTIC_BAKEOFF_PER_CASE  = "1"
@@ -390,4 +393,5 @@ $env:LINGUISTIC_BAKEOFF_PER_CASE  = "1"
 dotnet test Pagedraft.Api.Tests/Pagedraft.Api.Tests.csproj --no-build -c Debug `
   --filter "FullyQualifiedName=Pagedraft.Api.Tests.LanguageEngine.LinguisticQualityTests.LinguisticQuality_ModelBakeoff_ReportTable" `
   --logger "console;verbosity=detailed"
+Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL   # the opt-in outlives the command in this session
 ```

@@ -16,10 +16,10 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// g1 SCOPE (i): the LIVE consumer of c1's chunked-agreement instrument.
+/// The LIVE consumer of the chunked-agreement instrument.
 ///
 /// It drives <see cref="ChunkedAgreementHarness.RunAsync"/> with the real
-/// <c>Ollama / gemma4:12b</c> router in the <c>inner</c> slot - the one-argument swap c1 designed for -
+/// <c>Ollama / gemma4:12b</c> router in the <c>inner</c> slot - the one-argument swap the instrument is designed for -
 /// so the fixtures run through the REAL chunked production path (<c>UnifiedAnalysisService.RunAsync</c>
 /// -> <c>RunProofreadChunkedAsync</c>) with every per-chunk prompt captured.
 ///
@@ -28,10 +28,11 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 ///    standing GPU-safe filter (<c>FullyQualifiedName!~Pagedraft.Api.Tests.LanguageEngine</c>) excludes
 ///    it, and <c>LiveHarnessNamespaceGuardTests</c> enforces the trait so it can never become a
 ///    deterministic test hiding in the excluded namespace.
-///  - SKIP-BY-DEFAULT on Ollama reachability, through the SAME probe the gold harness uses.
+///  - Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>) and G1_ARTIFACT_DIR are set,
+///    and skipped when Ollama is unreachable, through the SAME probe the gold harness uses.
 ///  - EVERY result is appended to a JSONL artifact the moment it lands, and every composed per-chunk
 ///    prompt is written out verbatim. A mid-run death therefore leaves evidence rather than nothing,
-///    and the attribution can be AUDITED instead of trusted (the todo requires exactly that).
+///    and the attribution can be AUDITED instead of trusted.
 ///
 /// DRIVEN BY ENV VARS so the parent can batch repetitions without recompiling:
 ///   G1_ARTIFACT_DIR   required; where the JSONL + prompt captures are written.
@@ -51,24 +52,17 @@ public class ChunkedAgreementLiveTests
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task ChunkedAgreement_LiveAttributionRun()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var dir = Environment.GetEnvironmentVariable("G1_ARTIFACT_DIR");
-        if (string.IsNullOrWhiteSpace(dir))
-        {
-            _output.WriteLine("SKIPPED: G1_ARTIFACT_DIR is not set. This is g1's measurement consumer; " +
-                              "it refuses to run without an artifact directory, because a live run whose " +
-                              "per-chunk prompts are not published cannot be audited.");
-            return;
-        }
-
-        if (!await ProofreadQualityTests.IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIPPED: Ollama not reachable. Live measurement needs a live model.");
-            return;
-        }
+        Skip.If(string.IsNullOrWhiteSpace(dir),
+            "G1_ARTIFACT_DIR is not set. This measurement refuses to run without an artifact directory, " +
+            "because a live run whose per-chunk prompts are not published cannot be audited.");
+        Skip.IfNot(await ProofreadQualityTests.IsOllamaReachableAsync(),
+            "Ollama not reachable. Live measurement needs a live model.");
 
         Directory.CreateDirectory(dir);
         var promptDir = Path.Combine(dir, "prompts");

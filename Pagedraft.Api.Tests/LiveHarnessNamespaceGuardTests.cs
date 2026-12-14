@@ -54,6 +54,13 @@ public class LiveHarnessNamespaceGuardTests
         "EnvironmentDependent",
     };
 
+    /// <summary>The categories whose tests gate on an opt-in and so must be able to report Skipped.</summary>
+    private static readonly HashSet<string> SkipGatedCategories = new(StringComparer.Ordinal)
+    {
+        "LiveModel",
+        "LiveDiagnostic",
+    };
+
     /// <summary>
     /// Deterministic tests that are ALLOWED to stay in the excluded namespace, each with the reason. Keep
     /// this list short and keep every reason falsifiable: the default answer for a deterministic test is
@@ -140,6 +147,36 @@ public class LiveHarnessNamespaceGuardTests
         Assert.True(methods.Any(IsLiveMarked),
             $"No test in {ExcludedNamespace} carries a live-model trait, which means the trait convention " +
             "this guard enforces is not actually in use and the guard is passing for the wrong reason.");
+
+        foreach (var category in SkipGatedCategories.OrderBy(c => c, StringComparer.Ordinal))
+        {
+            Assert.True(methods.Any(m => HasCategory(m, category) && IsSkippable(m)),
+                $"No skippable test in {ExcludedNamespace} carries Category '{category}', so " +
+                $"{nameof(EveryLiveModelOrDiagnosticTest_IsSkippable)} would pass over an empty set. Either the " +
+                "walk stopped seeing [SkippableFact] methods or the category is no longer in use.");
+        }
+    }
+
+    /// <summary>
+    /// A <c>LiveModel</c> / <c>LiveDiagnostic</c> test gates on an opt-in by skipping, and in xUnit 2 a skip
+    /// thrown from a plain <c>[Fact]</c> reports Failed while an early <c>return</c> reports Passed. So every
+    /// such method must be <c>[SkippableFact]</c> (or <c>[SkippableTheory]</c>).
+    /// </summary>
+    [Fact]
+    public void EveryLiveModelOrDiagnosticTest_IsSkippable()
+    {
+        var offenders = ExcludedNamespaceTestMethods()
+            .Where(HasSkipGatedTrait)
+            .Where(m => !IsSkippable(m))
+            .Select(Key)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.True(offenders.Count == 0,
+            $"{offenders.Count} LiveModel/LiveDiagnostic test(s) are not [SkippableFact], so they cannot " +
+            "report Skipped for a missing opt-in:\n  " + string.Join("\n  ", offenders) +
+            "\n\nFIX: change [Fact] to [SkippableFact] and call LiveRunGate.SkipUnlessLiveModelOptIn() " +
+            "(or SkipUnlessLiveDiagnosticsOptIn()) as the first statement.");
     }
 
     /// <summary>
@@ -209,9 +246,52 @@ public class LiveHarnessNamespaceGuardTests
         HasLiveTrait(m.GetCustomAttributesData()) || HasLiveTrait(m.DeclaringType!.GetCustomAttributesData());
 
     private static bool HasLiveTrait(IEnumerable<CustomAttributeData> attributes) =>
+        HasCategoryTrait(attributes, LiveCategories);
+
+    private static bool HasCategoryTrait(IEnumerable<CustomAttributeData> attributes, ISet<string> categories) =>
         attributes
             .Where(a => a.AttributeType == typeof(TraitAttribute) && a.ConstructorArguments.Count == 2)
             .Any(a =>
                 string.Equals(a.ConstructorArguments[0].Value as string, "Category", StringComparison.Ordinal) &&
-                a.ConstructorArguments[1].Value is string v && LiveCategories.Contains(v));
+                a.ConstructorArguments[1].Value is string v && categories.Contains(v));
+
+    private static bool HasSkipGatedTrait(MethodInfo m) =>
+        HasCategoryTrait(m.GetCustomAttributesData(), SkipGatedCategories)
+        || HasCategoryTrait(m.DeclaringType!.GetCustomAttributesData(), SkipGatedCategories);
+
+    private static bool HasCategory(MethodInfo m, string category)
+    {
+        var one = new HashSet<string>(StringComparer.Ordinal) { category };
+        return HasCategoryTrait(m.GetCustomAttributesData(), one)
+            || HasCategoryTrait(m.DeclaringType!.GetCustomAttributesData(), one);
+    }
+
+    private static bool IsSkippable(MethodInfo m) =>
+        m.GetCustomAttributes(typeof(SkippableFactAttribute), inherit: true).Any()
+        || m.GetCustomAttributes(typeof(SkippableTheoryAttribute), inherit: true).Any();
+}
+
+/// <summary>
+/// <see cref="LiveRunGate.FailUnless"/> is how a live test reports a defect in its own inputs once the
+/// opt-in has said it can run. It must FAIL with the message; a skip would read as "cannot run here".
+/// Lives in the root namespace so the standing deterministic suite runs it without a model.
+/// </summary>
+public class LiveRunGateFailUnlessTests
+{
+    [Fact]
+    public void FailUnless_UsableInputs_DoesNothing()
+    {
+        LanguageEngine.LiveRunGate.FailUnless(true, "unused");
+    }
+
+    [Fact]
+    public void FailUnless_BrokenInputs_FailsWithTheMessageAndDoesNotSkip()
+    {
+        var ex = Record.Exception(() => LanguageEngine.LiveRunGate.FailUnless(false, "No gold cases in x.json."));
+
+        Assert.NotNull(ex);
+        Assert.IsAssignableFrom<Xunit.Sdk.XunitException>(ex);
+        Assert.IsNotType<SkipException>(ex);
+        Assert.Contains("No gold cases in x.json.", ex!.Message);
+    }
 }

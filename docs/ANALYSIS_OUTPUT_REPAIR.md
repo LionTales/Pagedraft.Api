@@ -803,9 +803,11 @@ English term, a real garbled Hebrew word, or a clean-Hebrew false positive from 
    deliberately biased toward flagging, since a missed allowlist entry only costs one extra (fail-safe)
    repair attempt, while an over-broad allowlist lets a real leak through.
 4. **Re-run** `dotnet test --filter "FullyQualifiedName~RepairQuality"` plus the phase-gate suite
-   (`~GlossaryRepairPass|~RepairableFields|~LatinInHebrew|~AnalysisRepairService`) and, before
+   (`~GlossaryRepairPass|~RepairableFields|~LatinInHebrew|~AnalysisRepairService`, deterministic) and, before
    shipping any change, re-confirm `ProofreadQuality_RunGoldCases` and `LinguisticQuality_RunGoldCases`
-   are unchanged (this layer must never move Proofread/Linguistic numbers - see section 8's
+   are unchanged. The three live runs (`~RepairQuality`, `ProofreadQuality_RunGoldCases`,
+   `LinguisticQuality_RunGoldCases`) report Skipped unless `PAGEDRAFT_RUN_LIVE_MODEL=1` is set; clear it
+   afterwards (`Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL`). (This layer must never move Proofread/Linguistic numbers - see section 8's
    path-fidelity caveat for why the deterministic suites are the real proof).
 
 This keeps the gate reflecting production reality instead of a fixed synthetic snapshot, the same

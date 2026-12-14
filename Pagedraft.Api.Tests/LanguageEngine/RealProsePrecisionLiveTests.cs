@@ -15,8 +15,7 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// g1 of <c>proofread-overcorrection-arm-a-2026-08-05</c>: the LIVE consumer of c2's real-prose
-/// precision surface. It drives <see cref="RealProseHarness.RunAsync"/> with the real
+/// The LIVE consumer of the real-prose precision surface. It drives <see cref="RealProseHarness.RunAsync"/> with the real
 /// <c>Ollama / gemma4:12b</c> router in the <c>inner</c> slot, so every run goes through the REAL
 /// chunked production path with every per-chunk prompt captured, under ONE of exactly TWO arms:
 /// <see cref="ProofreadPromptArm.Off"/> and <see cref="ProofreadPromptArm.OverlapReferentLicence"/>
@@ -28,8 +27,8 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 ///    standing GPU-safe filter (<c>FullyQualifiedName!~Pagedraft.Api.Tests.LanguageEngine</c>) excludes
 ///    it from every ordinary run, and <c>LiveHarnessNamespaceGuardTests</c> enforces the trait so it can
 ///    never degenerate into a deterministic test hiding in the excluded namespace.
-///  - SKIP-BY-DEFAULT on the artifact directory AND on Ollama reachability, through the SAME probe the
-///    gold harness uses.
+///  - Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>) and ARMA_ARTIFACT_DIR are set,
+///    and skipped when Ollama is unreachable, through the SAME probe the gold harness uses.
 ///  - EVERY row is appended to the JSONL the moment it lands and every composed per-chunk prompt and raw
 ///    response is written out verbatim, so a session cut short at the budget still leaves a complete,
 ///    self-describing record instead of nothing.
@@ -89,24 +88,17 @@ public class RealProsePrecisionLiveTests
 
     // ── the driver ───────────────────────────────────────────────────────────────────────────────
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task RealProsePrecision_LiveArmMatrix()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var dir = Environment.GetEnvironmentVariable("ARMA_ARTIFACT_DIR");
-        if (string.IsNullOrWhiteSpace(dir))
-        {
-            _output.WriteLine("SKIPPED: ARMA_ARTIFACT_DIR is not set. This is g1's measurement driver; it " +
-                              "refuses to run without an artifact directory, because a live run whose " +
-                              "per-chunk prompts are not published cannot be audited afterwards.");
-            return;
-        }
-
-        if (!await ProofreadQualityTests.IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIPPED: Ollama not reachable. Live measurement needs a live model.");
-            return;
-        }
+        Skip.If(string.IsNullOrWhiteSpace(dir),
+            "ARMA_ARTIFACT_DIR is not set. This measurement refuses to run without an artifact directory, " +
+            "because a live run whose per-chunk prompts are not published cannot be audited afterwards.");
+        Skip.IfNot(await ProofreadQualityTests.IsOllamaReachableAsync(),
+            "Ollama not reachable. Live measurement needs a live model.");
 
         Directory.CreateDirectory(dir);
         var promptDir = Path.Combine(dir, "prompts");

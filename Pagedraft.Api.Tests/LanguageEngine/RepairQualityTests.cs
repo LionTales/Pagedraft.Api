@@ -23,13 +23,12 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// Scores the value-only "repair" pass (the Analysis Output Repair layer, plan
-/// analysis-output-repair-2026-07-03, todo p0-repair-gold) over each gold case in
+/// Scores the value-only "repair" pass (the Analysis Output Repair layer) over each gold case in
 /// <c>TestData/repair-gold.json</c>, per model. Measures whether the repair model removes leaked
 /// English terms and garbled words from Hebrew analysis PROSE while preserving meaning and structure.
 ///
-/// TEST INFRASTRUCTURE ONLY — this harness is NOT wired into production. It builds the frozen scorer
-/// the later phases (p3-gate) run for real; it does not touch UnifiedAnalysisService or any prod code.
+/// TEST INFRASTRUCTURE ONLY — this harness is NOT wired into production. It is the frozen scorer
+/// the later repair phases run for real; it does not touch UnifiedAnalysisService or any prod code.
 ///
 /// PATH FIDELITY: the repair call reuses the value-only approach proven in
 /// OutputQualityDiagnostic.RepairAsync — it routes through the real IAiRouter (production appsettings
@@ -53,9 +52,8 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 ///   • garble-fixed %    — (advisory) expectedGarbleFixed non-words are no longer present verbatim.
 ///   • LLM-judge meaning-preserved — (ADVISORY, not a gate) a judge model rates whether meaning survived.
 ///
-/// SKIP-BY-DEFAULT + GPU: needs a live local Ollama. Probes the endpoint first and returns (passes) if
-/// unreachable, so CI stays green — same gate as ProofreadQualityTests / LinguisticQualityTests /
-/// OutputQualityDiagnostic. Env knobs (mirroring the proofread harness) keep a smoke run cheap:
+/// GPU: needs a live local Ollama. Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and
+/// skipped when the endpoint is unreachable. Env knobs (mirroring the proofread harness) keep a smoke run cheap:
 ///   REPAIR_BAKEOFF_MODELS  comma-separated model list (default: gemma4:12b, Dicta-3.0).
 ///   REPAIR_CASE_IDS        comma-separated gold ids to score (subset; unknown ids logged + ignored).
 ///   REPAIR_MAX_CASES       numeric cap applied after the id filter (0/unset = unlimited).
@@ -116,29 +114,18 @@ public class RepairQualityTests
         "עבריים מקבילים הם תקינים ואינם פוגעים במשמעות. ענה במילה אחת בלבד: 'כן' אם המשמעות נשמרה, " +
         "'לא' אם המשמעות שונתה, אבדה או עוותה.";
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task RepairQuality_RunGoldCases_ReportScores()
     {
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. " +
-                              "This repair-quality benchmark needs a live model; skipping so CI stays green.");
-            return;
-        }
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. This repair-quality benchmark needs a live model.");
 
         var cases = LoadRepairGold();
-        if (cases.Length == 0)
-        {
-            _output.WriteLine("No gold cases in repair-gold.json.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, "No gold cases in repair-gold.json.");
         cases = ApplyCaseSubset(cases);
-        if (cases.Length == 0)
-        {
-            _output.WriteLine($"No gold cases left after {CaseIdsEnvVar}/{MaxCasesEnvVar}. Nothing to run.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, $"No gold cases left after {CaseIdsEnvVar}/{MaxCasesEnvVar}.");
 
         var models = ResolveModels();
         var judgeEnabled = !string.Equals(
@@ -200,7 +187,7 @@ public class RepairQualityTests
         }
 
         // Reporting benchmark, not a pass/fail gate on model quality — assert only that the run iterated
-        // the gold set so the numbers surface without failing CI for model regressions. The p3-gate reads
+        // the gold set so the numbers surface without failing CI for model regressions. The repair phase gate reads
         // these numbers and decides PASS/HALT (structure-preserved MUST be 100 there).
         Assert.True(cases.Length > 0);
     }
