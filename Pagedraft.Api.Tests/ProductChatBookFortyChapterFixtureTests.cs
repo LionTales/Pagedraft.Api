@@ -55,12 +55,12 @@ public partial class ProductChatBookFortyChapterFixtureTests
 
         _output.WriteLine(
             $"achieved density: avg {avg:F0} tokens/chapter (min {min}, max {max}) across {ChapterCount} " +
-            "chapters, measured through the real FormatChapterBrief + EstimateTokens. d1's real-DB sample: " +
+            "chapters, measured through the real FormatChapterBrief + EstimateTokens. A real structured brief: " +
             "~700-800 tokens/chapter.");
 
         Assert.True(avg is >= 550 and <= 950,
             $"average formatted chapter-brief density was {avg:F0} tokens across {ChapterCount} chapters " +
-            $"(min {min}, max {max}); d1's real-DB measurement was ~700-800 tokens/chapter through the " +
+            $"(min {min}, max {max}); a real structured brief formats to ~700-800 tokens/chapter through the " +
             "same FormatChapterBrief - outside this band the fixture is not representative of production " +
             "density in either direction.");
 

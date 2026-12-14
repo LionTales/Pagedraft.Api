@@ -674,7 +674,7 @@ public class ProofreadStandingFloorTests
             $"legacy93.recall is a recall SHARE over the register-less gold rows, and there are now " +
             $"{shortOnly.Length} of them rather than {ProofreadStandingFloor.LegacyShortOnlyGoldCases}. " +
             "The bar's value has not changed but the corpus it bounds has, so 65.0% no longer means what " +
-            "it meant when g1 measured it. Re-measure and re-pin both, or revert the corpus change.");
+            "it meant when it was measured. Re-measure and re-pin both, or revert the corpus change.");
 
         // The bar is the one this corpus claim belongs to, and its subset string still names the count.
         var bar = ProofreadStandingFloor.Metric("legacy93.recall");

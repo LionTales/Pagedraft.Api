@@ -146,7 +146,7 @@ public class ProviderTuningResolverTests
     /// <c>NumCtx</c> compare the class default with itself, so this test does not pin them.
     /// </summary>
     [Fact]
-    public void ClassDefault_StillEqualsTheInlineFallbacksTheProvidersUsedBeforeP1_1()
+    public void ClassDefault_EqualsTheOllamaAndCloudFallbackValues()
     {
         var actual = new ProviderTuningOptions();
         var oldOllamaFallback = new ProviderTuningOptions { Temperature = 0.2, NumPredict = 2048 };
@@ -225,7 +225,7 @@ public class ProviderTuningConfigParityTests
     }
 
     [Fact]
-    public void ShippedOllamaTuning_ResolvesExactlyWhatItResolvedBeforeP1_1()
+    public void ShippedOllamaTuning_ResolvesTheOracleValues_ForEveryTask()
     {
         var opt = LoadShippedAiOptions();
 
@@ -790,7 +790,7 @@ public class ProviderTuningOutputKnobTests
     /// task's NumPredict, for EVERY task.
     /// </summary>
     [Fact]
-    public void ShippedOllamaRoutes_ReserveExactlyTheirNumPredict_UnchangedByP1_2()
+    public void ShippedOllamaRoutes_ReserveExactlyTheirNumPredict()
     {
         var opt = LoadShippedAiOptions();
 
@@ -798,9 +798,9 @@ public class ProviderTuningOutputKnobTests
         {
             var (provider, _) = LinguisticModelResolver.ResolveForTask(opt, task);
             Assert.Equal("Ollama", provider); // premise of this pin: nothing ships cloud-routed
-            var preP1_2 = ProviderTuningResolver.ResolvePositiveInt(opt.ProviderSettings, provider, task, t => t.NumPredict);
-            Assert.True(preP1_2 == BookContextAssembler.ResolveOutputReserveForTask(opt, task),
-                $"{task}: p1-2 moved the reserved output from {preP1_2}.");
+            var numPredict = ProviderTuningResolver.ResolvePositiveInt(opt.ProviderSettings, provider, task, t => t.NumPredict);
+            Assert.True(numPredict == BookContextAssembler.ResolveOutputReserveForTask(opt, task),
+                $"{task}: the reserved output is not the task's NumPredict {numPredict}.");
         }
     }
 

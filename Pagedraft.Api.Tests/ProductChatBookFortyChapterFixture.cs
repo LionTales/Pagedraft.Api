@@ -131,7 +131,7 @@ public partial class ProductChatBookFortyChapterFixtureTests
     private static StructuredChunkSummaryData BuildL0(int order)
     {
         // Sized (10 plot events, up to 4 character states, 5 themes, 4 open threads) so the REAL
-        // FormatChapterBrief renders ~700-800 tokens/chapter, matching d1's real-DB measurement -
+        // FormatChapterBrief renders ~700-800 tokens/chapter, the density of a real structured brief -
         // verified, not assumed, by TheFixture_HitsRealStructuredDensity_ThroughTheRealFormatChapterBrief.
         var plotStart = (order * 3) % PlotEventBank.Length;
         var plotEvents = Enumerable.Range(0, 10)
@@ -247,8 +247,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
     private static string BuildLongChapterText()
     {
         var sb = new StringBuilder();
-        // Sized to comfortably exceed the 7,200-token escalation slice ALONE (d1 measured a real max
-        // chapter at ~14,006 tokens; this targets the same order of magnitude so the excerpt path is
+        // Sized to comfortably exceed the 7,200-token escalation slice ALONE (a real long
+        // chapter runs to ~14,000 tokens; this targets the same order of magnitude so the excerpt path is
         // exercised, not merely approached).
         while (ProductChatBudget.EstimateTokens(sb.ToString()) < 14_000)
         {
@@ -325,7 +325,7 @@ public partial class ProductChatBookFortyChapterFixtureTests
             new CharacterRegisterEntry { Name = Yonat, Gender = "female", Role = "minor", IsCharacter = true },
             new CharacterRegisterEntry
             {
-                // The author said "not a character": must never ground an answer (d1 section (1)).
+                // The author said "not a character": must never ground an answer.
                 Name = SuppressedName, IsCharacter = false, IsCharacterConfirmed = true,
             },
         },
@@ -405,8 +405,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
         if (briefBlock != null) blocks.Add(briefBlock);
 
         // ESCALATION RUNS BEFORE THE BRIEF SELECTION, mirroring ReadAsync's own order: the brief
-        // exclusion keys on the raw text that ACTUALLY rode along, which only the escalation can report
-        // (g1 F-7). Ordered this way here too, or this helper would measure a different assembler than
+        // exclusion keys on the raw text that ACTUALLY rode along, which only the escalation can report.
+        // Ordered this way here too, or this helper would measure a different assembler than
         // the one that ships.
         var whole = new List<int>();
         var excerpted = new List<int>();
@@ -479,8 +479,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
             TurnLanguage, guides, history ?? Array.Empty<ProductChatTurn>(), question, budget, blocks, BookTitle);
     }
 
-    /// <summary>A full 8-turn Hebrew history at the per-turn character cap - phase A's own measured
-    /// worst case (g1 F2), reused here to see whether COMBINING it with a book-scoped turn is what it
+    /// <summary>A full 8-turn Hebrew history at the per-turn character cap - the measured
+    /// worst case, reused here to see whether COMBINING it with a book-scoped turn is what it
     /// takes to trip the cascade at 40 chapters, since none of the five shapes alone did.</summary>
     private static IReadOnlyList<ProductChatTurn> FullHebrewHistory()
         => ProductChatService.CapHistory(

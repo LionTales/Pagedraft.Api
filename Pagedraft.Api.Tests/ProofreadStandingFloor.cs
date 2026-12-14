@@ -334,7 +334,7 @@ public static partial class ProofreadStandingFloor
                 "THE NO-REGRESSION FLOOR ON THE CHUNKED PATH. A full 243-word chunk inside a 3-chunk " +
                 "document, antecedent local: corrected every single time. This is what rules dilution " +
                 "and long-context inattention out, so a drop here does not just cost recall - it " +
-                "invalidates the attribution the whole Wave 2 ordering now rests on."),
+                "invalidates the antecedent-separation attribution the two KnownDefect rows rest on."),
 
         new ChunkedAgreementFloorEntry(
             ChunkedAgreementFixtures.SingleChunkControlId,
@@ -387,14 +387,14 @@ public static partial class ProofreadStandingFloor
             "agree-preserve-", "agreement-bearing spurious edits",
             MetricDirection.LowerIsBetter, FloorBound.AtMost, 1, "case-runs per 40",
             "NO AUTOMATED EVALUATOR - a RECORDED FIGURE, not something a run is measured against today. " +
-            "THE ONLY BANDED BAR ON THIS FLOOR: MEASURED 0 (g1, 2026-08-04), TOLERATED 1 (the 2026-08-02 " +
+            "THE ONLY BANDED BAR ON THIS FLOOR: MEASURED 0 (2026-08-04), TOLERATED 1 (the 2026-08-02 " +
             "baseline's 1 in 40 case-runs). The two differ ON PURPOSE - the bar is the WORSE of the two, so " +
             "the floor is not accidentally tightened onto a single flap of an older session - and both are " +
             "recorded because they answer different questions: 0 is what a run must reproduce to be the " +
             "STANDING STATE, 1 is the worst a run may be before it has REGRESSED. Anything in [0, 1] " +
             "inclusive is MetricVerdict.Held; only below 0 - which this metric's domain does not contain, " +
-            "it being a count - would be a genuine gain. Before be-c04 the single-number form called the " +
-            "measured 0 'ImprovedUpdateTheFloor', firing that verdict on day one and forever after. This " +
+            "it being a count - would be a genuine gain. A single-number bar would call the measured 0 " +
+            "'ImprovedUpdateTheFloor' on every run. This " +
             "is the number that separates " +
             "a punctuation tax from an agreement defect - and that is exactly why nothing can observe it " +
             "yet: separating an AGREEMENT-bearing spurious edit from a punctuation one needs the classifier " +
@@ -418,7 +418,7 @@ public static partial class ProofreadStandingFloor
             "named must-not-touch spans edited", MetricDirection.LowerIsBetter, FloorBound.Exactly, 0,
             "cases of 8",
             "TRIPWIRE. The forbidden spans are the meaning-changing rewrites. 0/8 every run, on both the " +
-            "baseline and g1."),
+            "2026-08-02 baseline and the 2026-08-04 runs."),
         new ProofreadMetricFloor(
             "agree-name.spuriousEdits", GoldPromptSurface.ProductionLongPlusShort, "agree-name-",
             "spurious edits per run", MetricDirection.LowerIsBetter, FloorBound.AtMost, 3, "edits per run",
@@ -428,7 +428,8 @@ public static partial class ProofreadStandingFloor
         new ProofreadMetricFloor(
             "legacy93.recall", GoldPromptSurface.ShortPipelineOnly, "(the 93 register-less gold cases)",
             "recall", MetricDirection.HigherIsBetter, FloorBound.AtLeast, 0.65, "share of expected corrections",
-            "THE DECISION RULE'S OWN TRIPWIRE. 65.0% flat on the baseline and on all 5 of g1's arm-A runs. " +
+            "THE DECISION RULE'S OWN TRIPWIRE. 65.0% flat on the baseline and on all 5 arm-A runs of " +
+            "2026-08-04. " +
             "A punctuation fix that lowers this has traded a precision tax for a recall loss and REVERTS, " +
             "however good its precision number looks. This is the bar that already rejected arm B."),
 
@@ -437,7 +438,8 @@ public static partial class ProofreadStandingFloor
             "whitespace-only suggestions per run", MetricDirection.LowerIsBetter, FloorBound.Exactly, 0,
             "suggestions per run",
             "TRIPWIRE, not a result. 0 across all 60 fixture-runs. A non-zero value means a new ASYMMETRIC " +
-            "normalization has appeared (c2 phenomenon (C)) and the over-correction column has stopped " +
+            "normalization has appeared (whitespace-only 'corrections' nobody made) and the " +
+            "over-correction column has stopped " +
             "being the model's alone - investigate before reading any other number."),
         new ProofreadMetricFloor(
             "chunked.transportFailures", GoldPromptSurface.ChunkedPerChunk, "(all four fixtures)",
@@ -464,9 +466,9 @@ public static partial class ProofreadStandingFloor
         new PunctuationPhenomenonFloor(
             "gershayim-swap", "agree-preserve-", GoldPromptSurface.ProductionLongPlusShort,
             EditsPerRun: 2, GoldCaseIds: new[] { "agree-preserve-08" },
-            Meaning: "(A). ״ (U+05F4) rewritten to ASCII \". Produced by the MODEL - c2 walked every " +
-                     "pipeline stage and each is the identity on U+05F4. Open and unfixed; its cheapest " +
-                     "candidate (re-spelling the prompt's own examples in gershayim) was measured by g1 " +
+            Meaning: "(A). ״ (U+05F4) rewritten to ASCII \". Produced by the MODEL: every pipeline " +
+                     "stage is the identity on U+05F4. Open and unfixed; its cheapest " +
+                     "candidate (re-spelling the prompt's own examples in gershayim) was measured " +
                      "and REJECTED for zero effect plus a recall cost."),
         new PunctuationPhenomenonFloor(
             "comma-insertion", "agree-preserve-", GoldPromptSurface.ProductionLongPlusShort,
@@ -482,7 +484,7 @@ public static partial class ProofreadStandingFloor
             "whitespace-only", "agree-preserve-", GoldPromptSurface.ProductionLongPlusShort,
             EditsPerRun: 0, GoldCaseIds: Array.Empty<string>(),
             Meaning: "ZERO, and structurally so: no agree-* gold row contains a blank line at all, so " +
-                     "c2's phenomenon (C) could never have contributed to these numbers."),
+                     "a whitespace-only 'correction' could never have contributed to these numbers."),
         new PunctuationPhenomenonFloor(
             "gershayim-swap", "agree-name-", GoldPromptSurface.ProductionLongPlusShort,
             EditsPerRun: 3, GoldCaseIds: new[] { "agree-name-01", "agree-name-03" },
