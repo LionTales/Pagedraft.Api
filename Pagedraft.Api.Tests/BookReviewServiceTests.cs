@@ -1093,8 +1093,8 @@ public class BookReviewServiceTests
     public void Appsettings_HasOllamaBookReviewTuning_WithRaisedContextAndPredict()
     {
         // ROOT-CAUSE GUARD: without an Ollama_BookReview ProviderSettings entry, AiTaskType.BookReview
-        // falls back to the implicit ProviderTuningOptions default (NumCtx=4096), which TRUNCATES a 15+ chapter
-        // book's input prompt -> the model returns a lone '{' -> ExtractJson null -> all six dimensions fail.
+        // falls back to the flat Ollama entry (NumCtx 8192), which TRUNCATES a 15+ chapter book's input
+        // prompt -> the model returns a lone '{' -> ExtractJson null -> all six dimensions fail.
         // Pin the raised tuning so a config regression that drops/lowers it is caught WITHOUT a live model.
         var path = FindAppsettings();
         Assert.True(File.Exists(path), $"appsettings.json not found at {path}");
@@ -1105,13 +1105,13 @@ public class BookReviewServiceTests
             .GetProperty("ProviderSettings");
 
         Assert.True(providerSettings.TryGetProperty("Ollama_BookReview", out var section),
-            "Ai:ProviderSettings:Ollama_BookReview must exist so AiTaskType.BookReview does not fall back to NumCtx=4096.");
+            "Ai:ProviderSettings:Ollama_BookReview must exist so AiTaskType.BookReview does not fall back to the flat Ollama NumCtx.");
 
         var numCtx = section.GetProperty("NumCtx").GetInt32();
         var numPredict = section.GetProperty("NumPredict").GetInt32();
 
         // A 15+ chapter book's [BOOK_CONTEXT] (book budget derives as NumCtx*0.5) plus the dimension prompt
-        // needs well over the 4096 default; the per-chapter dimensionSignals + findings output needs room too.
+        // needs well over the flat Ollama 8192; the per-chapter dimensionSignals + findings output needs room too.
         Assert.True(numCtx >= 16384, $"Ollama_BookReview NumCtx must be >= 16384 to fit a large book (was {numCtx}).");
         Assert.True(numPredict >= 4096, $"Ollama_BookReview NumPredict must be >= 4096 for the findings output (was {numPredict}).");
 
