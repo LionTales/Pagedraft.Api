@@ -426,8 +426,8 @@ public class FeedbackTriageTests
     /// and each one still refuses. Without the seed, "404" and "there was nothing to return" would be
     /// indistinguishable, which is exactly the vacuity this codebase has been bitten by.
     ///
-    /// <para>The refusal is a BODILESS 404 (<c>NotFoundResult</c>, not <c>NotFoundObjectResult</c>): the
-    /// flag-off case must look identical to a route that was never registered.</para>
+    /// <para>The refusal is a <c>NotFoundResult</c>, not a <c>NotFoundObjectResult</c>: it carries no app
+    /// error code that names the triage feature.</para>
     /// </summary>
     [Fact]
     public async Task WithTheFlagOff_AllThreeTriageReadsRefuse_OverAPopulatedTable()

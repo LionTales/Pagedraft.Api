@@ -133,7 +133,6 @@ public class BookIntelligenceProfileRepairTests
         });
         services.Configure<Pagedraft.Api.Services.Analysis.Hebrew.HebrewStyleOptions>(_ => { });
 
-        // Shared infra and the full flat/structured analysis graph.
         services.AddSingleton<SfdtConversionService>();
         services.AddSingleton<PromptFactory>();
         services.AddSingleton<AnalysisProgressTracker>();

@@ -772,7 +772,6 @@ public class ChapterBriefServiceTests
         services.AddSingleton<BookSummaryBuildRegistry>();
         services.AddSingleton<Pagedraft.Api.Services.Analysis.Hebrew.KtivMaleChecker>();
 
-        // Structured + flat analysis graph.
         services.AddScoped<ChapterBriefService>();
         services.AddScoped<BookSummaryService>();
         services.AddScoped<BookContextAssembler>();

@@ -35,9 +35,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
     /// <summary>
     /// THE NUMBER THIS WHOLE FIXTURE STANDS OR FALLS ON, measured through the REAL
     /// <c>BookContextAssembler.FormatChapterBrief</c> and <see cref="ProductChatBudget.EstimateTokens"/>.
-    /// A real dev-DB sample formats to ~700-800 tokens per chapter; this asserts the fixture lands in the
-    /// same order of magnitude, with a floor far enough above zero that a degenerate (near-empty) brief
-    /// fails rather than passes silently.
+    /// The 550-950 band brackets the ~700-800 tokens per chapter a real structured brief formats to, and the
+    /// per-chapter floor sits far enough above zero that a degenerate (near-empty) brief fails rather than
+    /// passes silently.
     /// </summary>
     [Fact]
     public void TheFixture_HitsRealStructuredDensity_ThroughTheRealFormatChapterBrief()

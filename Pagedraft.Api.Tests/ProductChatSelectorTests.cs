@@ -97,9 +97,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// The edge of the twin property: it holds while same-language material fills N, as the shipped corpus
-    /// does (7 Hebrew guides against N of 4). When it runs out, the selector still returns its top N, so
-    /// the last slots go to cross-language documents, which a partially translated guide set hits first.
+    /// The edge of the twin property: it holds while same-language material fills N. When it runs out, the
+    /// selector still returns its top N, so the last slots go to cross-language documents, which a partially
+    /// translated guide set hits first.
     /// </summary>
     [Fact]
     public void WhenSameLanguageMaterialRunsOut_ACrossLanguageGuideFillsTheSlot_RatherThanReturningFewer()
@@ -639,9 +639,9 @@ public class ProductChatSelectorTests
     }
 
     /// <summary>
-    /// On the real corpus, no English guide enters a Hebrew selection at any position. The Hebrew half has
-    /// 7 guides against N of 4, so same-language material fills every slot; if that stops being true, it
-    /// shows here.
+    /// On the real corpus, no English guide enters the Hebrew selection for any of these four questions. A
+    /// Hebrew question can still draw an English guide when one scores higher than every remaining Hebrew
+    /// guide: the "PageDraft" row of the synonym theory above pins one.
     /// </summary>
     [Fact]
     public void TheRealCorpus_NeverPutsAnEnglishGuideInAHebrewSelection()

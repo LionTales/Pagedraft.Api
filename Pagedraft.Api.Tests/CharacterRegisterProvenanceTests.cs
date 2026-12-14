@@ -45,8 +45,8 @@ public class CharacterRegisterProvenanceTests
     /// <summary>
     /// The SAME legacy register in the casing the column holds: <c>CharacterRegisterService.Serialize</c>
     /// writes with <c>RegisterJsonOptions</c>, which has no naming policy, so registers on disk are PascalCase
-    /// and read back only because the deserializer is case-insensitive. Drop that option and every persisted
-    /// register silently deserializes to all-default values.
+    /// and bind by exact name. Only the lowercase fixture above needs the deserializer's case-insensitivity:
+    /// drop that option and it silently deserializes to all-default values.
     /// </summary>
     private const string PreChangeRegisterJsonPascalCase = """
         {
@@ -73,8 +73,8 @@ public class CharacterRegisterProvenanceTests
         Assert.Equal(2, register.Characters.Count);
 
         // The stamp is absent -> null. A null stamp means "NO staleness signal"; if this ever became
-        // DateTimeOffset.MinValue or UtcNow, every existing AnalysisResult on every book would read as
-        // stale at once.
+        // UtcNow, or any stamp newer than the stored results, every earlier AnalysisResult the register
+        // stamp applies to would read as stale at once (the flag is CreatedAt < stamp).
         Assert.Null(register.UpdatedAt);
 
         foreach (var entry in register.Characters)

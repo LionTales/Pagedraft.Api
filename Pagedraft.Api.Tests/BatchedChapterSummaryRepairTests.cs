@@ -1424,9 +1424,8 @@ public class BatchedChapterSummaryRepairTests
 
         Assert.True(aborted, "the abort hook never ran; everything below would be a vacuous green");
 
-        // (i) LOST PROGRESS, asserted on what is in the database BEFORE any call-ordering proxy, so a revert
-        //     fails on the assertion that names the defect. Window 0's chapters must have survived the abort,
-        //     each holding its OWN repaired summary (correlation by identity, repaired BEFORE the commit).
+        // (i) LOST PROGRESS: window 0's chapters survive the abort, each holding its OWN repaired summary
+        //     (correlation by identity, repaired BEFORE the commit).
         var afterAbort = await db.ChunkSummaries.AsNoTracking()
             .Where(cs => cs.BookId == bookId).ToListAsync();
 

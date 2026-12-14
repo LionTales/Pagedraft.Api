@@ -243,9 +243,7 @@ public class AiRouterTierPrecedenceTests
 
 /// <summary>
 /// The router and <see cref="LinguisticModelResolver"/> agree for every (task, language, tier) triple: a
-/// staleness gate that resolves differently from the router keys caches on a model nobody ran. The router
-/// delegates to the resolver, so these are wiring assertions too: they go red if the precedence is
-/// re-inlined into <c>AiRouter.ResolveSelection</c>.
+/// staleness gate that resolves differently from the router keys caches on a model nobody ran.
 /// </summary>
 public class LinguisticModelResolverTierAgreementTests
 {
@@ -660,7 +658,7 @@ public class AiTierConfigParityTests
         var offenders = thinkingKeys
             .Select(key => (key, provider: features[key].Provider))
             // A key with no Provider falls through the both-non-empty predicate, so the tier never moves and no
-            // consent prompt renders for it. Without the blank guard, HashSet.Contains(null) would throw.
+            // consent prompt renders for it; such a key is not an offender.
             .Where(x => !string.IsNullOrWhiteSpace(x.provider) && localProviders.Contains(x.provider))
             .ToList();
 

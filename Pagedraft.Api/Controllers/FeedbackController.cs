@@ -16,8 +16,8 @@ namespace Pagedraft.Api.Controllers;
 /// half (<c>POST</c>, <c>DELETE</c>) is always open, because the widget must keep working on a deployment
 /// where the triage view is hidden - collecting the signal is the point, and reading it is the owner's
 /// separate privilege. The TRIAGE half (<c>GET</c> list, <c>GET</c> detail, <c>PATCH</c> status) is gated
-/// behind <c>Feedback:TriageEnabled</c> and returns a plain bodiless <c>404</c> when the flag is off, so
-/// flag-off is indistinguishable from route-absent.</para>
+/// behind <c>Feedback:TriageEnabled</c> and answers a <c>404</c> with no app error code when the flag is
+/// off; a client learns the flag from <c>availability</c>, not from that 404.</para>
 ///
 /// <para>WHY A FLAG AND NOT AUTH: PageDraft has no <c>[Authorize]</c>, <c>AddAuthentication</c> or
 /// Identity anywhere yet, and the triage detail composes MANUSCRIPT-BEARING evidence. The flag is what
@@ -89,8 +89,8 @@ public class FeedbackController : ControllerBase
     /// has to be: a gated availability check could never answer the question it exists to answer.
     ///
     /// <para>It serves the client's route guard: the alternative is calling a gated endpoint and reading a
-    /// bodiless 404, which looks like a transport failure. It reveals nothing the gated endpoints do not
-    /// already (they answer 404, not 403, when the flag is off), and no feedback data travels here.</para>
+    /// generic 404, which a client cannot tell from any other failure. It reveals nothing the gated endpoints
+    /// do not already (they answer 404, not 403, when the flag is off), and no feedback data travels here.</para>
     ///
     /// <para>The route cannot collide with <see cref="Detail"/>: that one is constrained to a
     /// <c>{id:guid}</c>, and <c>availability</c> is not one.</para>
@@ -168,9 +168,9 @@ public class FeedbackController : ControllerBase
     private bool TriageEnabled => _options.Value.TriageEnabled;
 
     /// <summary>
-    /// A BODILESS <c>404</c>, not a <c>403</c> and not a 404 with an error code: an empty 404 is what an
-    /// unregistered route already returns, so the flag-off case needs no special-casing on the client to
-    /// look identical to "this build has no triage".
+    /// A plain <c>404</c>, not a <c>403</c> and not a 404 with an app error code. <c>[ApiController]</c>
+    /// maps it to the framework's standard ProblemDetails body, so it is not byte-identical to an
+    /// unregistered route (which has no body), but nothing in it names the triage feature.
     /// </summary>
     private NotFoundResult TriageHidden() => NotFound();
 

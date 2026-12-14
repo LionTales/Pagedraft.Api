@@ -345,7 +345,7 @@ public class BookEntityFixtureSeedTests
         // provider harvested; every other case is carried by a classifier rule, so classifier rule (7b)
         // (Title-Case at a line head) gates `Chekhov` and the live preservation figure is a property of the
         // deterministic gate. Case (6) `Odessa` is VALUE-initial, which (7b) does not claim, so the entity lever
-        // gates it alone. History: docs/ANALYSIS_OUTPUT_REPAIR.md.
+        // gates it alone. See docs/ANALYSIS_OUTPUT_REPAIR.md.
         using var fixtureBooks = await PreservationFixtureBooks.CreateAsync();
 
         var reachesModel = new List<string>();

@@ -141,8 +141,9 @@ public class ProviderTuningResolverTests
 
     /// <summary>
     /// The class defaults must equal <c>{ Temperature = 0.2, NumPredict = 2048 }</c> (the Ollama
-    /// fallback) and <c>{ Temperature = 0.2, MaxTokens = 2048 }</c> (the cloud fallback). Moving a class
-    /// default shifts every provider's unconfigured fallback, so it turns this red and forces the question.
+    /// fallback) and <c>{ Temperature = 0.2, MaxTokens = 2048 }</c> (the cloud fallback). Moving
+    /// <c>Temperature</c>, <c>NumPredict</c> or <c>MaxTokens</c> turns this red; <c>RepeatPenalty</c> and
+    /// <c>NumCtx</c> compare the class default with itself, so this test does not pin them.
     /// </summary>
     [Fact]
     public void ClassDefault_StillEqualsTheInlineFallbacksTheProvidersUsedBeforeP1_1()

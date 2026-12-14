@@ -236,9 +236,10 @@ public class BookReviewOptions
     /// The synthesis reduce may return <c>merges: [{ ids: [...], keep: ... }]</c> naming the digest's
     /// build-local ids (W1..Wn); when TRUE the build applies it (<see cref="Analysis.SynthesisMergeMap"/>) and
     /// deletes the absorbed findings. FALSE applies nothing, but the map is still parsed, validated and LOGGED,
-    /// and the prompt's merge contract stays ungated (gating it would leave nothing to measure), so OFF does
-    /// not restore the old prompt. It ships OFF because it lets a model judgement delete a finding: the local model merged two unrelated findings and
-    /// erased a whole dimension from the score panel. Flip it on only against a clean measure-mode log.
+    /// and the prompt's merge contract stays ungated (gating it would leave nothing to measure), so OFF
+    /// changes what is deleted, not what the model is asked. It ships OFF because ON lets a model judgement
+    /// delete findings, including two unrelated ones merged into one, which can empty a whole dimension of
+    /// the score panel. Flip it on only against a clean measure-mode log.
     /// </summary>
     public bool SynthesisMergeMap { get; set; } = false;
 }

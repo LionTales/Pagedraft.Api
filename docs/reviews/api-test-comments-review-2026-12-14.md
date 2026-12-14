@@ -156,3 +156,19 @@ None.
   not mention the budget.
 - **c18 (whole-block pass) did not reach the production blocks.** See P2 #2 and P3 #3.
 - **c19 (pointer re-pin) did not cover code comments that quote a note.** See P2 #1.
+
+## CodeRabbit round 1 (head 0a2733b)
+13 Minor findings, each checked against the code and fixed in comments only (`verify`: 0 code-changed).
+- **False claims (8).** The flag-off triage `404` is not bodiless: `[ApiController]` maps `NotFound()` to a
+  ProblemDetails body, so it is not identical to an unregistered route (controller header, `Availability`,
+  `TriageHidden`, `FeedbackAvailabilityDto`, and `FeedbackTriageTests`' docblock). `HashSet.Contains(null)`
+  returns false, it does not throw. PascalCase registers bind by exact name; only the lowercase fixture needs
+  case-insensitivity. A `MinValue` stamp marks nothing stale (`CreatedAt < stamp`). The real corpus can put an
+  English guide in a Hebrew selection (the synonym theory pins one), so both selector comments now scope to
+  what their tests run. The tuning-default test does not pin `RepeatPenalty` or `NumCtx`. The router-agreement
+  tests would not catch a re-inlined copy that returns the same values.
+- **History or narrative (3).** "History:" pointer, the revert narration in the batched-summary checkpoint,
+  the merge-map incident in `BookReviewOptions.SynthesisMergeMap`.
+- **Banners (2).** Two DI-registration section banners deleted.
+- **Not fixed here:** the client's `feedback.ts` and `feedback.service.ts` make the same "bodiless 404" claim
+  (three comments); they are listed in the client follow-up plan.
