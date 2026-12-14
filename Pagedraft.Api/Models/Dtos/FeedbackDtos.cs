@@ -173,8 +173,8 @@ public record FeedbackDetailDto(
 /// <c>GET /api/feedback/availability</c> - whether this deployment serves the triage surface at all.
 ///
 /// <para>A client-contract convenience, not a security surface. Without it a client can only learn the
-/// flag's value by CALLING a gated endpoint and reading a generic 404, which a client cannot tell from
-/// any other failure. It leaks nothing the gated endpoints do not already: they answer 404 rather than 403 when
+/// flag's value by CALLING a gated endpoint and reading a 404, whose status alone does not say whether
+/// triage is enabled. It leaks nothing the gated endpoints do not already: they answer 404 rather than 403 when
 /// the flag is off.</para>
 ///
 /// <para>It is itself UNGATED, necessarily - a gated availability check could never answer the question

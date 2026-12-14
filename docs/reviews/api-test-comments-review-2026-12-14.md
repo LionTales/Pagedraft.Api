@@ -172,3 +172,9 @@ None.
 - **Banners (2).** Two DI-registration section banners deleted.
 - **Not fixed here:** the client's `feedback.ts` and `feedback.service.ts` make the same "bodiless 404" claim
   (three comments); they are listed in the client follow-up plan.
+
+## CodeRabbit round 2 (head 0bbcbf9)
+2 Minor findings, both fixed in comments only. Round 1's replacement overstated the 404: a missing feedback
+item's 404 carries `feedbackNotFound`, so the comments now say the status alone does not tell whether triage
+is enabled (`Availability`, `FeedbackAvailabilityDto`). A "has bitten" history remark is gone from
+`FeedbackTriageTests`, together with the same shape in its class header.

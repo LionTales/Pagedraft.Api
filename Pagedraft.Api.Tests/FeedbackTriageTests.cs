@@ -17,9 +17,9 @@ namespace Pagedraft.Api.Tests;
 /// vocabulary, and the config flag that hides all three.
 ///
 /// <para>EVERY FILTER CASE PROVES ITS POPULATION NON-EMPTY AND PROVES THE FILTER EXCLUDED SOMETHING. A
-/// filter test that passes because the table is empty - or because everything in it matches - has bitten
-/// this corpus four times, so each case asserts the unfiltered count first and then asserts both what
-/// survived and what did not. The flag-off cases are seeded for the same reason: a refusal over an empty
+/// filter test that passes because the table is empty - or because everything in it matches - proves
+/// nothing, so each case asserts the unfiltered count first and then asserts both what survived and what
+/// did not. The flag-off cases are seeded for the same reason: a refusal over an empty
 /// table is indistinguishable from "there was nothing to return".</para>
 /// </summary>
 public class FeedbackTriageTests
@@ -424,7 +424,7 @@ public class FeedbackTriageTests
     /// THE FLAG ACTUALLY GATES, AND THE REFUSAL IS PROVED NOT TO BE EMPTINESS. The database is SEEDED with
     /// a row that all three gated reads would happily return - the same suite's other cases show they do -
     /// and each one still refuses. Without the seed, "404" and "there was nothing to return" would be
-    /// indistinguishable, which is exactly the vacuity this codebase has been bitten by.
+    /// indistinguishable.
     ///
     /// <para>The refusal is a <c>NotFoundResult</c>, not a <c>NotFoundObjectResult</c>: it carries no app
     /// error code that names the triage feature.</para>

@@ -89,7 +89,7 @@ public class FeedbackController : ControllerBase
     /// has to be: a gated availability check could never answer the question it exists to answer.
     ///
     /// <para>It serves the client's route guard: the alternative is calling a gated endpoint and reading a
-    /// generic 404, which a client cannot tell from any other failure. It reveals nothing the gated endpoints
+    /// 404, whose status alone does not say whether triage is enabled. It reveals nothing the gated endpoints
     /// do not already (they answer 404, not 403, when the flag is off), and no feedback data travels here.</para>
     ///
     /// <para>The route cannot collide with <see cref="Detail"/>: that one is constrained to a
