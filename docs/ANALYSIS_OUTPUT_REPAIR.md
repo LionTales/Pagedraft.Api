@@ -592,7 +592,7 @@ This list is the fact most likely to rot, so it is stated as a list rather than 
   live gap, not a measured-clean one. q1's own lesson applies: more fixture values would RAISE the exposed
   count for that class, not lower it.
 - **Every figure on this page is a single-run point estimate** unless it says otherwise. The methodology warning
-  on `Ai:FeatureModels:_comment_ProofreadModel` applies here too: n >= 3 runs per candidate before any figure is
+  on `Ai:FeatureModels:_comment_ProofreadModel` applies here too: n >= 5 runs per candidate before any figure is
   used to justify a MODEL change, and run-to-run stability is a selection criterion in its own right. (The q2
   rows above are the partial exception in one specific sense: scopes (ii) and (iii) are fully deterministic -
   0 values reach the model - which is why LOCAL and CLOUD agree byte-for-byte there. The only stochastic
@@ -666,15 +666,21 @@ tier (`Book.AiTier`, model-tier-fast-thinking plan phase 3, p3-3) makes one depl
 once: an opted-in book's LinguisticAnalysis and Hebrew Proofread route to `OpenRouter /
 google/gemma-4-31b-it` while every other book stays on Ollama. The sentence that used to read "today each
 environment serves exactly one tier" is therefore retired. What still gates building the override is
-EVIDENCE, not the trigger condition: **the cloud-tier leak rate has never been measured** (see 11.1 -
-deferred, blocked on outbound egress), so the "capable cloud -> true no-op" row above remains a documented
-TARGET state, not a measured one. Leaving the guard ON for a cloud-routed book is harmless rather than
+EVIDENCE, not the trigger condition: **the cloud-tier leak rate has not been measured per type** (only the
+three-passage spot sweep below; see 11.1 - deferred, blocked on outbound egress), so the
+"capable cloud -> true no-op" row above remains a documented TARGET state, not a measured one. Leaving the guard ON for a cloud-routed book is harmless rather than
 merely tolerated - it gates deterministically before any model call, so a clean field costs zero model
 calls - and flipping the environment-wide `Enabled` to `false` to suit thinking-tier books would disarm the
 guard for every LOCAL book in the same deployment, which is the actual reason the flat block stays. Build
 the override when a cloud leak measurement exists and shows a materially different rate. This is called out
-in the `AnalysisRepairOptions` xmldoc (`Services/Ai/AiOptions.cs`) and the Production block comment - do not
-build it speculatively.
+in the `AnalysisRepairOptions` xmldoc (`Services/Ai/AiOptions.cs`) and the Production
+`_comment_AnalysisRepair` note - do not build it speculatively.
+
+**A cloud spot sweep leaked too (2026-07-10).** Three passages through `google/gemma-4-31b-it` on OpenRouter
+leaked English into Hebrew prose at about the same ~1/3 rate as local `gemma4:12b` (local leaked
+`confusion`, cloud leaked `claustrophobia`, both out-of-glossary abstract nouns). It is a three-passage spot
+sweep, not the per-type cloud leak measurement 11.1 defers, but no measured tier is leak-free on this task,
+which is why `appsettings.Production.json` keeps the guard on across tiers.
 
 ## 5. Structural fixes (Phase 4)
 
@@ -1750,7 +1756,7 @@ plan's `## s4 decision`; the load-bearing reasons:
   model (so no swap is ever needed) is arithmetically ruled out on this card - see 19.6. Routing TermRepair to
   each task's own model would avoid the swap entirely but is unvalidated for repair quality on
   qwen3.5:9b/DictaLM (the d5/d6 gates in sections 14/18 measured gemma4:12b only), and Dicta is already known
-  to over-rewrite prose in this role (see the model-choice rationale in section 2 / `_comment_TermRepair`).
+  to over-rewrite prose in this role (see the model-choice rationale in section 2 and `Ai:FeatureModels:_comment_AnalysisRepair`).
 
 ### 19.5 What already routes to gemma4:12b and never swaps
 
