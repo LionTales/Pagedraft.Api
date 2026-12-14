@@ -90,8 +90,8 @@ public class AiOptions
     public int MaxParallelBookReviewDimensions { get; set; } = 3;
 
     /// <summary>
-    /// Whole-book review fan-out strategy (BookReviewService). TRUE (the DEFAULT): ONE combined LLM call assesses
-    /// all six dimensions (plot/character/pacing/tone/theme/continuity) over one assembled book context. FALSE:
+    /// Whole-book review fan-out strategy (BookReviewService). TRUE (the DEFAULT): the windowed map, ONE combined LLM
+    /// call per window assessing all six dimensions (plot/character/pacing/tone/theme/continuity). FALSE:
     /// the per-dimension fan-out, six calls capped by <see cref="MaxParallelBookReviewDimensions"/>.
     /// Combined is the default because per-dimension tied it on quality at 6x the model calls, and its parallel
     /// calls crash the 8 GB dev GPU on big books. Per-dimension is kept so a larger-GPU host can re-measure
@@ -219,8 +219,8 @@ public class AiTierOptions
     /// Whether picking "thinking" needs an explicit consent step in the UI. Binds <c>Ai:Tier:ConsentRequired</c>.
     /// Config, not a constant: the step tells an author the manuscript is about to leave this machine, which is
     /// true in dev (fast tier local Ollama, thinking tier a cloud provider) and false in a hosted deployment where
-    /// both tiers already run off-machine. appsettings.Production.json writes FALSE explicitly: Production
-    /// REPLACES this block rather than merging into it, so the value is never inherited.
+    /// both tiers already run off-machine. appsettings.Production.json writes FALSE explicitly: configuration
+    /// layers JSON key by key, so an omitted key would inherit the base file's TRUE.
     /// It is NOT an authorization gate and must never become one: the server's 409 on an unroutable "thinking"
     /// request is unconditional; this flag only decides whether the client renders a confirm step.
     /// Defaults TRUE, as <c>AiTierPolicy.Parse</c> degrades to Fast: a missing or garbled value errs toward disclosure.
@@ -233,14 +233,13 @@ public class BookReviewOptions
 {
     /// <summary>
     /// Kill-switch for the synthesis merge map; binds <c>Ai:BookReview:SynthesisMergeMap</c>. DEFAULT OFF.
-    /// The synthesis reduce may return <c>merges: [{ ids: [...], keep: ... }]</c> naming the digest's build-local
-    /// ids (W1..Wn); when TRUE the build applies it (<see cref="Analysis.SynthesisMergeMap"/>) and deletes the
-    /// absorbed findings. FALSE applies nothing, but the map is still parsed, validated, resolved and LOGGED, and
-    /// the prompt's merge contract is ungated on purpose (gating it would leave nothing to measure), so OFF is not
-    /// the build from before the map existed. Turning it off is always safe; it does not restore the old prompt.
-    /// It ships OFF because it lets a model judgement delete a finding, and the live gate saw the local model merge
-    /// two unrelated findings and erase a whole dimension from the score panel. Flip it on only against a model
-    /// whose measure-mode log has been read and is clean.
+    /// The synthesis reduce may return <c>merges: [{ ids: [...], keep: ... }]</c> naming the digest's
+    /// build-local ids (W1..Wn); when TRUE the build applies it (<see cref="Analysis.SynthesisMergeMap"/>) and
+    /// deletes the absorbed findings. FALSE applies nothing, but the map is still parsed, validated and LOGGED,
+    /// and the prompt's merge contract stays ungated (gating it would leave nothing to measure), so OFF does
+    /// not restore the old prompt. It ships OFF because it lets a model judgement delete a finding: the local model merged two unrelated findings and
+    /// erased a whole dimension from the score panel. Flip it on only against a clean measure-mode log.
+    /// </summary>
     public bool SynthesisMergeMap { get; set; } = false;
 }
 

@@ -284,11 +284,12 @@ public static class ProductChatBudget
     }
 
     /// <summary>
-    /// Prompt order for the book artifacts: statuses first (they are the tutoring backbone and the one
-    /// thing that must survive a runtime truncation from the START), then the book brief, then the rest
-    /// by descending survival priority. This is the REVERSE of the drop order, so the block most likely
-    /// to be dropped sits last in the prompt too - the two orders agree instead of being maintained
-    /// separately.
+    /// Prompt order for the book artifacts: statuses first (the tutoring backbone), then the book brief,
+    /// then the rest by descending survival priority. This is the REVERSE of the drop order, so the block
+    /// most likely to be dropped sits last in the prompt too - the two orders agree instead of being
+    /// maintained separately. The order is no defence against runtime truncation: Ollama truncates from
+    /// the START, so what is placed first is cut first. The budget loop, which never drops a status, is what
+    /// keeps the prompt inside the window; it reports <c>StillOverBudget</c> when it cannot.
     /// </summary>
     internal static List<BookArtifactBlock> OrderForPrompt(IReadOnlyList<BookArtifactBlock>? blocks)
         => (blocks ?? Array.Empty<BookArtifactBlock>())

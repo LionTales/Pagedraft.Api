@@ -88,11 +88,9 @@ public class FeedbackController : ControllerBase
     /// GET /api/feedback/availability - does this deployment serve the triage surface? ALWAYS OPEN, and it
     /// has to be: a gated availability check could never answer the question it exists to answer.
     ///
-    /// <para>An addition beyond d1, for the client's route guard. The alternative is a client that learns
-    /// the flag by calling a gated endpoint and reading a bodiless 404 - indistinguishable from a transport
-    /// failure, and an odd request to make just to decide whether to register a route. It reveals nothing
-    /// d1 did not already treat as public: its own argument for 404-over-403 is that Swagger already
-    /// exposes the whole route table with nothing in front of it. No feedback data travels here.</para>
+    /// <para>It serves the client's route guard: the alternative is calling a gated endpoint and reading a
+    /// bodiless 404, which looks like a transport failure. It reveals nothing the gated endpoints do not
+    /// already (they answer 404, not 403, when the flag is off), and no feedback data travels here.</para>
     ///
     /// <para>The route cannot collide with <see cref="Detail"/>: that one is constrained to a
     /// <c>{id:guid}</c>, and <c>availability</c> is not one.</para>
@@ -170,10 +168,9 @@ public class FeedbackController : ControllerBase
     private bool TriageEnabled => _options.Value.TriageEnabled;
 
     /// <summary>
-    /// A BODILESS <c>404</c>, not a <c>403</c> and not a 404 with an error code. This app exposes its
-    /// whole route table through Swagger with nothing in front of it, so a 403 would leak exactly as much
-    /// as a 200 and buy nothing; an empty 404 is what an unregistered route already returns, so the
-    /// flag-off case needs no special-casing on the client to look identical to "this build has no triage".
+    /// A BODILESS <c>404</c>, not a <c>403</c> and not a 404 with an error code: an empty 404 is what an
+    /// unregistered route already returns, so the flag-off case needs no special-casing on the client to
+    /// look identical to "this build has no triage".
     /// </summary>
     private NotFoundResult TriageHidden() => NotFound();
 

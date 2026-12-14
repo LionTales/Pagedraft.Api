@@ -172,12 +172,10 @@ public record FeedbackDetailDto(
 /// <summary>
 /// <c>GET /api/feedback/availability</c> - whether this deployment serves the triage surface at all.
 ///
-/// <para>ADDED BEYOND d1, and it is a client-contract convenience rather than a security surface. Without
-/// it a client can only learn the flag's value by CALLING a gated endpoint and reading a bodiless 404,
-/// which is indistinguishable from a transport failure and is an odd thing to do just to decide whether to
-/// register a route. It leaks nothing d1 did not already accept as public: d1's own reasoning for
-/// answering 404 rather than 403 is that this app exposes its whole route table through Swagger with
-/// nothing in front of it, so a 403 "would leak exactly as much as a 200".</para>
+/// <para>A client-contract convenience, not a security surface. Without it a client can only learn the
+/// flag's value by CALLING a gated endpoint and reading a bodiless 404, which looks like a transport
+/// failure. It leaks nothing the gated endpoints do not already: they answer 404 rather than 403 when
+/// the flag is off.</para>
 ///
 /// <para>It is itself UNGATED, necessarily - a gated availability check could never answer the question
 /// it exists to answer - and it carries no feedback data of any kind.</para>
