@@ -20,9 +20,10 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// with the real Ollama proofread router in the <c>inner</c> slot, so the fixtures run the REAL chunked
 /// production path with every per-chunk prompt captured. In <c>Pagedraft.Api.Tests.LanguageEngine</c> with
 /// <c>[Trait("Category","LiveModel")]</c>, so the standing GPU-safe filter excludes it
-/// (<c>LiveHarnessNamespaceGuardTests</c> enforces the trait); skips when Ollama is unreachable, through the
-/// gold harness's probe. Every result is appended to a JSONL artifact as it lands and every composed prompt
-/// is written verbatim, so a mid-run death leaves evidence and the attribution can be audited.
+/// (<c>LiveHarnessNamespaceGuardTests</c> enforces the trait). Skips unless <c>PAGEDRAFT_RUN_LIVE_MODEL=1</c>
+/// (<see cref="LiveRunGate"/>) and <c>G1_ARTIFACT_DIR</c> are set, and when Ollama is unreachable (the gold
+/// harness's probe). Every result is appended to a JSONL artifact as it lands and every composed prompt is
+/// written verbatim, so a mid-run death leaves evidence and the attribution can be audited.
 /// Env vars, so repetitions batch without recompiling:
 ///   G1_ARTIFACT_DIR   required; where the JSONL + prompt captures are written.
 ///   G1_FIXTURE_IDS    comma-separated fixture ids (default: all, in the corpus's order).
@@ -40,24 +41,17 @@ public class ChunkedAgreementLiveTests
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task ChunkedAgreement_LiveAttributionRun()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var dir = Environment.GetEnvironmentVariable("G1_ARTIFACT_DIR");
-        if (string.IsNullOrWhiteSpace(dir))
-        {
-            _output.WriteLine("SKIPPED: G1_ARTIFACT_DIR is not set. This is g1's measurement consumer; " +
-                              "it refuses to run without an artifact directory, because a live run whose " +
-                              "per-chunk prompts are not published cannot be audited.");
-            return;
-        }
-
-        if (!await ProofreadQualityTests.IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIPPED: Ollama not reachable. Live measurement needs a live model.");
-            return;
-        }
+        Skip.If(string.IsNullOrWhiteSpace(dir),
+            "G1_ARTIFACT_DIR is not set. This measurement refuses to run without an artifact directory, " +
+            "because a live run whose per-chunk prompts are not published cannot be audited.");
+        Skip.IfNot(await ProofreadQualityTests.IsOllamaReachableAsync(),
+            "Ollama not reachable. Live measurement needs a live model.");
 
         Directory.CreateDirectory(dir);
         var promptDir = Path.Combine(dir, "prompts");

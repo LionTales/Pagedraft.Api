@@ -24,11 +24,11 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// SCRATCH / INVESTIGATION harness for decomp-c03-multipass-investigation.
+/// SCRATCH / INVESTIGATION harness for multi-pass linguistic consistency.
 ///
 /// NOT a shipped feature and NOT part of the gold gate. It exists to answer ONE question the
 /// saturated 17-case gold set cannot: does single-pass linguistic-consistency recall (gemma4:12b,
-/// the shipped c02 annotate+few-shot prompt) DEGRADE when a single planted defect is buried DEEP
+/// the shipped annotate+few-shot prompt) DEGRADE when a single planted defect is buried DEEP
 /// inside a LONG multi-scene chapter, and if so, does a decomposition variant recover it (at what
 /// latency)? It runs the LONG probes in TestData/linguistic-long-probes.json under:
 ///   (1) SINGLE-PASS      — the production path (shipped prompt over the whole chapter). Baseline.
@@ -41,11 +41,11 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// For each probe x variant it records: did it CATCH the planted defect (recall) with the EXPECTED
 /// type, false positives on the long-clean controls, and WALL-CLOCK latency. The orchestrators are
 /// PROTOTYPES (own throwaway code in this file) and deliberately do NOT touch the production
-/// proofread/line-edit chunked paths or AiRouter aggregation — productionizing is decomp-f02.
+/// proofread/line-edit chunked paths or AiRouter aggregation.
 ///
-/// SKIP-BY-DEFAULT and INFORMATIONAL, exactly like LinguisticQualityTests: probes Ollama and returns
-/// (passes) if unreachable; never fails CI on model quality. Run explicitly with:
-///   dotnet test --filter "FullyQualifiedName~LinguisticDecompProbe" -l "console;verbosity=detailed"
+/// INFORMATIONAL, like LinguisticQualityTests: it never fails on model quality. Skipped unless
+/// PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped when Ollama is unreachable. Run with:
+///   $env:PAGEDRAFT_RUN_LIVE_MODEL = "1"; dotnet test --filter "FullyQualifiedName~LinguisticDecompProbe" -l "console;verbosity=detailed"
 /// Select variants via env DECOMP_VARIANTS (comma list of: single,window,type,selfconsistency;
 /// default "single,window"). Self-consistency sample count via env DECOMP_SC_SAMPLES (default 3).
 /// </summary>
@@ -65,22 +65,16 @@ public class LinguisticDecompProbeTests
 
     private static readonly PromptFactory _promptFactory = new();
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task LinguisticDecompProbe_LongInputs_SinglePassVsDecomposition()
     {
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. Long-probe investigation needs a live model; skipping so CI stays green.");
-            return;
-        }
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. Long-probe investigation needs a live model.");
 
         var probes = LoadProbes();
-        if (probes.Length == 0)
-        {
-            _output.WriteLine("No long probes in linguistic-long-probes.json.");
-            return;
-        }
+        LiveRunGate.FailUnless(probes.Length > 0, "No long probes in linguistic-long-probes.json.");
 
         var variants = ResolveVariants();
         var scSamples = ResolveScSamples();

@@ -1093,8 +1093,8 @@ public class BookReviewServiceTests
     public void Appsettings_HasOllamaBookReviewTuning_WithRaisedContextAndPredict()
     {
         // ROOT-CAUSE GUARD: without an Ollama_BookReview ProviderSettings entry, AiTaskType.BookReview
-        // falls back to the implicit ProviderTuningOptions default (NumCtx=4096), which TRUNCATES a 15+ chapter
-        // book's input prompt -> the model returns a lone '{' -> ExtractJson null -> all six dimensions fail.
+        // falls back to the flat Ollama entry (NumCtx 8192), which TRUNCATES a 15+ chapter book's input
+        // prompt -> the model returns a lone '{' -> ExtractJson null -> all six dimensions fail.
         // Pin the raised tuning so a config regression that drops/lowers it is caught WITHOUT a live model.
         var path = FindAppsettings();
         Assert.True(File.Exists(path), $"appsettings.json not found at {path}");
@@ -1105,13 +1105,13 @@ public class BookReviewServiceTests
             .GetProperty("ProviderSettings");
 
         Assert.True(providerSettings.TryGetProperty("Ollama_BookReview", out var section),
-            "Ai:ProviderSettings:Ollama_BookReview must exist so AiTaskType.BookReview does not fall back to NumCtx=4096.");
+            "Ai:ProviderSettings:Ollama_BookReview must exist so AiTaskType.BookReview does not fall back to the flat Ollama NumCtx.");
 
         var numCtx = section.GetProperty("NumCtx").GetInt32();
         var numPredict = section.GetProperty("NumPredict").GetInt32();
 
         // A 15+ chapter book's [BOOK_CONTEXT] (book budget derives as NumCtx*0.5) plus the dimension prompt
-        // needs well over the 4096 default; the per-chapter dimensionSignals + findings output needs room too.
+        // needs well over the flat Ollama 8192; the per-chapter dimensionSignals + findings output needs room too.
         Assert.True(numCtx >= 16384, $"Ollama_BookReview NumCtx must be >= 16384 to fit a large book (was {numCtx}).");
         Assert.True(numPredict >= 4096, $"Ollama_BookReview NumPredict must be >= 4096 for the findings output (was {numPredict}).");
 
@@ -1829,82 +1829,239 @@ public class BookReviewServiceTests
         Assert.Equal(2, afterBuild2.Count);
     }
 
-    // W6a. THE HEADLINE DATA-LOSS CASE. A 2-window build where window 2's model call silently truncates to a bare `{}`
-    // must NOT delete the still-open BOOK-WIDE finding. `{}` deserializes to Findings = new() (EMPTY but NOT null); read
-    // as a clean success, window 2's chapter would join reviewedPrimaryOrders, `reviewed ⊇ real` would hold, and the
-    // book-wide rule would delete the row. The build persists (window 1 produced findings), so the total-failure
-    // guard does not save it.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_TruncatedWindow_DoesNotDeleteAStillOpenBookWideFinding()
+    // A phantom anchor is an order the book does not have; an empty chapter is never windowed.
+    [Theory]
+    [MemberData(nameof(ScopedDeleteCellNames))]
+    public async Task BuildBookReviewAsync_Windowed_OneRebuild_ScopedDeleteKeepsExactlyTheRowsItCannotRetract(string cell)
     {
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = TruncatedEmptyObject, // the silent truncation: parses, carries nothing
-            }
-        };
+        var c = ScopedDeleteCells[cell];
+        var holder = new WindowedResponseHolder { ByWindowIndex = new Dictionary<int, string?>(c.Windows) };
         using var provider = BuildWindowedProvider(out _, holder);
         var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        // A prior BOOK-WIDE (no-anchor) finding, still open, which this build does not re-emit.
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
+        var bookId = c.EmptyChapterOrder is int emptyOrder
+            ? await SeedBookWithEmptyChapterAsync(db, c.ChapterCount, emptyOrder)
+            : await SeedReviewableBookAsync(db, c.ChapterCount);
+        foreach (var (key, rationale, anchors) in c.SeededOpen)
+            await SeedOpenFindingAsync(db, bookId, key, rationale, anchors);
         await TouchSummaryBaselineAsync(db, bookId);
 
         var svc = provider.GetRequiredService<BookReviewService>();
         var result = await svc.BuildBookReviewAsync(bookId, "he");
 
-        // The build SUCCEEDS and PERSISTS (window 1 produced a finding), so nothing but the reviewed-set guard
-        // stands between the truncated window and the delete pass.
+        // Every cell has a window that produced findings, so the build is never a total failure and the persist runs.
         Assert.True(result.Ready);
-        Assert.Equal(1, result.ChaptersReviewed);
-        Assert.Equal(2, result.ChaptersTotal);
+        if (c.FailedWindows is int failed) Assert.Equal(failed, result.FailedWindows);
+        if (c.ChaptersReviewed is int reviewed) Assert.Equal(reviewed, result.ChaptersReviewed);
+        if (c.ChaptersTotal is int total) Assert.Equal(total, result.ChaptersTotal);
+        if (c.ReviewedEqualsTotal) Assert.Equal(result.ChaptersTotal, result.ChaptersReviewed);
+        if (c.ChapterRows is int chapterRows)
+            Assert.Equal(chapterRows, await db.Chapters.CountAsync(ch => ch.BookId == bookId));
 
         var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // The book-wide finding is PRESERVED. Its scope is the whole book, and ch 1 was never reviewed.
-        Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
+        foreach (var kept in c.Kept)
+            Assert.Single(rows, f => f.Rationale == kept);
+        foreach (var deleted in c.Deleted)
+            Assert.DoesNotContain(rows, f => f.Rationale == deleted);
+        if (c.RowCount is int rowCount) Assert.Equal(rowCount, rows.Count);
     }
 
-    // W6b. The SAME build must not delete a still-open finding ANCHORED INSIDE the truncated window's chapters, while
-    // the finding anchored in the window that DID produce findings is still deleted (the guard is SCOPED to the
-    // truncated window, not a blanket "preserve everything").
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_TruncatedWindow_DoesNotDeleteAStillOpenFindingAnchoredInIt()
-    {
-        var holder = new WindowedResponseHolder
+    public static IEnumerable<object[]> ScopedDeleteCellNames =>
+        ScopedDeleteCells.Keys.Select(name => new object[] { name });
+
+    /// <summary>One cell of the scoped-delete matrix. A null expectation is not asserted for that cell.</summary>
+    private sealed record ScopedDeleteCell(
+        int ChapterCount,
+        IReadOnlyDictionary<int, string?> Windows,
+        (string Key, string Rationale, int[] Anchors)[] SeededOpen,
+        string[] Kept,
+        string[] Deleted,
+        int? EmptyChapterOrder = null,
+        int? FailedWindows = null,
+        int? ChaptersReviewed = null,
+        int? ChaptersTotal = null,
+        bool ReviewedEqualsTotal = false,
+        int? ChapterRows = null,
+        int? RowCount = null);
+
+    private const string UnparseableWindow = "{ truncated, no closing brace";
+    private const string BookWide = "Book-wide finding, no anchors";
+    private const string FreshCh0 = "Fresh ch0 finding";
+    private const string FreshCh1 = "Fresh ch1 finding";
+
+    private static (string Key, string Rationale, int[] Anchors) Open(string key, string rationale, params int[] anchors) =>
+        (key, rationale, anchors);
+
+    private static string FreshCh0Window() =>
+        JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, FreshCh0, 0));
+
+    private static readonly IReadOnlyDictionary<string, ScopedDeleteCell> ScopedDeleteCells =
+        new Dictionary<string, ScopedDeleteCell>(StringComparer.Ordinal)
         {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = TruncatedEmptyObject, // silent truncation → ch 1 NOT reviewed
-            }
+            // A window truncated to `{}` is unreviewed, so the book-wide row survives a build that still persists.
+            ["TruncatedWindow_KeepsOpenBookWideFinding"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = TruncatedEmptyObject },
+                SeededOpen: new[] { Open("book-wide-key", BookWide) },
+                Kept: new[] { BookWide, FreshCh0 },
+                Deleted: Array.Empty<string>(),
+                ChaptersReviewed: 1, ChaptersTotal: 2, RowCount: 2),
+
+            // The truncation guard is scoped to the truncated window: the row anchored in the window that produced
+            // findings is still deleted.
+            ["TruncatedWindow_KeepsFindingAnchoredInIt"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = TruncatedEmptyObject },
+                SeededOpen: new[]
+                {
+                    Open("ch1-key", "Anchored in the truncated window (ch 1)", 1),
+                    Open("ch0-key", "Anchored in the window that produced findings (ch 0)", 0),
+                },
+                Kept: new[] { "Anchored in the truncated window (ch 1)", FreshCh0 },
+                Deleted: new[] { "Anchored in the window that produced findings (ch 0)" },
+                RowCount: 2),
+
+            // Chapter 1 is genuinely empty, so 2 of 2 reviewable chapters is a complete build: the book-wide row and
+            // the phantom-anchored row go. A row anchored to the empty chapter itself is kept, because the anchored
+            // rule asks for REVIEWED and an empty chapter never is.
+            ["EmptyChapter_FullBuild_DeletesBookWideAndPhantom"] = new(
+                ChapterCount: 3, EmptyChapterOrder: 1,
+                Windows: new Dictionary<int, string?>
+                {
+                    [1] = FreshCh0Window(),
+                    [2] = JsonCombinedFindings(new CombinedFindingSpec("character", "improve", 2, "Fresh ch2 finding", 2)),
+                },
+                SeededOpen: new[]
+                {
+                    Open("book-wide-key", BookWide),
+                    Open("phantom-16", "Anchored to phantom chapter 16", 16),
+                    Open("empty-ch1", "Anchored to the empty chapter (order 1)", 1),
+                },
+                Kept: new[] { "Anchored to the empty chapter (order 1)", FreshCh0, "Fresh ch2 finding" },
+                Deleted: new[] { BookWide, "Anchored to phantom chapter 16" },
+                FailedWindows: 0, ChaptersReviewed: 2, ChaptersTotal: 2, ChapterRows: 3, RowCount: 3),
+
+            // Same book, but window 2 fails: an unreviewable chapter no longer vetoes, an unreviewed one still does.
+            ["EmptyChapter_FailedWindow_KeepsBookWideAndAnchor"] = new(
+                ChapterCount: 3, EmptyChapterOrder: 1,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = UnparseableWindow },
+                SeededOpen: new[]
+                {
+                    Open("book-wide-key", BookWide),
+                    Open("ch2-anchored", "Anchored to real chapter 2 (window failed)", 2),
+                    Open("ch0-key", "Anchored in the window that produced findings (ch 0)", 0),
+                },
+                Kept: new[] { BookWide, "Anchored to real chapter 2 (window failed)" },
+                Deleted: new[] { "Anchored in the window that produced findings (ch 0)" },
+                FailedWindows: 1, ChaptersReviewed: 1, ChaptersTotal: 2),
+
+            // The empty-chapter rule and the truncation rule compose: reviewable {0, 2}, reviewed {0}, so the
+            // book-wide row survives. A truncated window is a coverage gap, not an observed failure.
+            ["EmptyChapter_TruncatedWindow_KeepsBookWide"] = new(
+                ChapterCount: 3, EmptyChapterOrder: 1,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = TruncatedEmptyObject },
+                SeededOpen: new[] { Open("book-wide-key", BookWide) },
+                Kept: new[] { BookWide, FreshCh0 },
+                Deleted: Array.Empty<string>(),
+                FailedWindows: 0, ChaptersReviewed: 1, ChaptersTotal: 2, RowCount: 2),
+
+            // A multi-chapter row is kept when ANY of its chapters was not reviewed, even if its FIRST one was.
+            ["MultiChapter_LaterAnchorWindowFails_Kept"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = UnparseableWindow },
+                SeededOpen: new[] { Open("continuity-0-1", "Continuity break spanning ch 0 and ch 1", 0, 1) },
+                Kept: new[] { "Continuity break spanning ch 0 and ch 1", FreshCh0 },
+                Deleted: Array.Empty<string>(),
+                FailedWindows: 1, RowCount: 2),
+
+            // ...and deleted when every chapter it names was reviewed.
+            ["MultiChapterFinding_AllAnchorsReviewed_IsDeleted"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?>
+                {
+                    [1] = FreshCh0Window(),
+                    [2] = JsonCombinedFindings(new CombinedFindingSpec("pacing", "improve", 2, FreshCh1, 1)),
+                },
+                SeededOpen: new[] { Open("continuity-0-1", "Continuity break spanning ch 0 and ch 1", 0, 1) },
+                Kept: new[] { FreshCh0, FreshCh1 },
+                Deleted: new[] { "Continuity break spanning ch 0 and ch 1" },
+                FailedWindows: 0, ReviewedEqualsTotal: true, RowCount: 2),
+
+            // A row anchored ONLY to a phantom order is deletable on any build: nothing real protects it.
+            ["OrphanAnchoredToNonExistentChapter_IsDeleted"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = EmptyFindings },
+                SeededOpen: new[] { Open("orphan-16", "Immortal orphan anchored to phantom chapter 16", 16) },
+                Kept: new[] { FreshCh0 },
+                Deleted: new[] { "Immortal orphan anchored to phantom chapter 16" },
+                FailedWindows: 0, RowCount: 1),
+
+            // In one build, a phantom-anchored row goes while a row on a real, unreviewed chapter stays: the only
+            // difference is whether the order is a real chapter.
+            ["PhantomAnchorDeleted_RealUnreviewedAnchorKept"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = UnparseableWindow },
+                SeededOpen: new[]
+                {
+                    Open("real-ch1", "Anchored to real chapter 1 (not reviewed)", 1),
+                    Open("phantom-16", "Anchored to phantom chapter 16", 16),
+                },
+                Kept: new[] { "Anchored to real chapter 1 (not reviewed)", FreshCh0 },
+                Deleted: new[] { "Anchored to phantom chapter 16" },
+                FailedWindows: 1, RowCount: 2),
+
+            // The phantom filter removes nothing from an all-real multi-chapter row, so its failed later chapter
+            // still keeps it.
+            ["MultiChapter_LaterFail_KeptUnderPhantomFilter"] = new(
+                ChapterCount: 6,
+                Windows: new Dictionary<int, string?>
+                {
+                    [1] = FreshCh0Window(),
+                    [2] = EmptyFindings, [3] = EmptyFindings, [4] = EmptyFindings, [5] = EmptyFindings,
+                    [6] = UnparseableWindow,
+                },
+                SeededOpen: new[] { Open("continuity-0-5", "Continuity break spanning ch 0 and ch 5", 0, 5) },
+                Kept: new[] { "Continuity break spanning ch 0 and ch 5", FreshCh0 },
+                Deleted: Array.Empty<string>(),
+                FailedWindows: 1, RowCount: 2),
+
+            // {real unreviewed + phantom} is kept; {real reviewed + phantom} is deleted.
+            ["MixedRealAndPhantom_PhantomIsNeutral"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window(), [2] = UnparseableWindow },
+                SeededOpen: new[]
+                {
+                    Open("mixed-1-16", "Mixed anchors: real ch 1 (unreviewed) + phantom 16", 1, 16),
+                    Open("mixed-0-16", "Mixed anchors: real ch 0 (reviewed) + phantom 16", 0, 16),
+                },
+                Kept: new[] { "Mixed anchors: real ch 1 (unreviewed) + phantom 16", FreshCh0 },
+                Deleted: new[] { "Mixed anchors: real ch 0 (reviewed) + phantom 16" },
+                FailedWindows: 1, RowCount: 2),
+
+            // An absent window 2 is a failed call, so the build is partial: the book-wide row is kept although
+            // chapter 0 was reviewed (a no-anchor row is never read as anchored to chapter 0).
+            ["NoAnchor_PartialBuild_KeptDespiteChapterZero"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?> { [1] = FreshCh0Window() },
+                SeededOpen: new[] { Open("book-wide-key", BookWide) },
+                Kept: new[] { BookWide, FreshCh0 },
+                Deleted: Array.Empty<string>(),
+                FailedWindows: 1, RowCount: 2),
+
+            // ...and on a complete build the same book-wide row is deleted.
+            ["NoAnchorFinding_CompleteBuild_IsDeleted"] = new(
+                ChapterCount: 2,
+                Windows: new Dictionary<int, string?>
+                {
+                    [1] = FreshCh0Window(),
+                    [2] = JsonCombinedFindings(new CombinedFindingSpec("pacing", "improve", 2, FreshCh1, 1)),
+                },
+                SeededOpen: new[] { Open("book-wide-key", BookWide) },
+                Kept: new[] { FreshCh0, FreshCh1 },
+                Deleted: new[] { BookWide },
+                FailedWindows: 0, ReviewedEqualsTotal: true, RowCount: 2),
         };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
 
-        await SeedOpenFindingAsync(db, bookId, "ch1-key", "Anchored in the truncated window (ch 1)", 1);
-        await SeedOpenFindingAsync(db, bookId, "ch0-key", "Anchored in the window that produced findings (ch 0)", 0);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        Assert.True((await svc.BuildBookReviewAsync(bookId, "he")).Ready);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // PRESERVED: ch 1's window produced nothing, so its absence from `incoming` proves nothing.
-        Assert.Single(rows, f => f.Rationale == "Anchored in the truncated window (ch 1)");
-        // DELETED: ch 0's window DID produce findings and no longer surfaces this one → regenerated noise. The
-        // guard must not over-correct into "never delete anything when any window is empty".
-        Assert.DoesNotContain(rows, f => f.Rationale == "Anchored in the window that produced findings (ch 0)");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // W6c. An ALL-EMPTY windowed build produces zero findings, so it is a TOTAL FAILURE and the destructive persist is
+    // An ALL-EMPTY windowed build produces zero findings, so it is a TOTAL FAILURE and the destructive persist is
     // SKIPPED ENTIRELY. Every prior open row survives, including ones anchored in chapters this build "looked at".
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_AllWindowsTruncateToEmpty_SkipsThePersist_PreservesEveryOpenRow()
@@ -1945,9 +2102,6 @@ public class BookReviewServiceTests
         Assert.Single(rows, f => f.Rationale == "Prior ch1 finding");
     }
 
-    // W6d. The CLASSIFIER itself, in isolation: the three shapes a window call can come back as, and the ONE that
-    // licenses the destructive delete. `{}` and `{"findings":[]}` are the same thing to the parser, which is exactly
-    // why "empty" cannot mean "clean".
     [Fact]
     public void WindowOutcomes_Classify_OnlyAWindowThatProducedFindingsCountsAsReviewed()
     {
@@ -2042,10 +2196,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // W6b. ONE CASING POLICY. A row whose Status reads "Open" is counted as OPEN by the status probe
-    // (FindingStatusPartition is case-insensitive, deliberately: the SQL column is CI-collated and a differently-cased
-    // value carries no author decision). The persist step's user-acted check routes through FindingStatusPartition
-    // too; an Ordinal check would read that row as user-acted and keep it forever while the spine reports it open.
+    // FindingStatusPartition is case-insensitive because the SQL column is CI-collated: "Open" is open.
     [Fact]
     public async Task BuildBookReviewAsync_VanishedOpenRow_IsDeletedRegardlessOfStatusCasing()
     {
@@ -2087,139 +2238,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // W7a. A book with ONE GENUINELY EMPTY chapter (order 1: no brief, no summary, blank ContentText; a title-only
-    // "Part I" divider or a DOCX artefact). BookContextAssembler SKIPS it, so it is never a window primary and can
-    // NEVER be in reviewedPrimaryOrders. Measured as `reviewed ⊇ real`, the book-wide rule would be PERMANENTLY false
-    // and a vanished-open BOOK-WIDE finding immortal. On a FULLY successful build it must be DELETED.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_EmptyChapter_FullySuccessfulBuild_DeletesTheVanishedOpenBookWideFinding()
-    {
-        // Chapters 0 and 2 have content (one window each); chapter 1 is GENUINELY EMPTY and is never windowed.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = JsonCombinedFindings(new CombinedFindingSpec("character", "improve", 2, "Fresh ch2 finding", 2)),
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedBookWithEmptyChapterAsync(db, chapterCount: 3, emptyChapterOrder: 1);
-
-        // A prior BOOK-WIDE (no-anchor) finding, still open, which this build does not re-emit. Under `reviewed ⊇ real` it would be
-        // IMMORTAL on this book. Plus a phantom-anchored orphan, to prove the orphan delete still holds here.
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
-        await SeedOpenFindingAsync(db, bookId, "phantom-16", "Anchored to phantom chapter 16", 16);
-        // ...and one anchored to the EMPTY chapter itself: a STATED RESIDUAL, preserved (see below).
-        await SeedOpenFindingAsync(db, bookId, "empty-ch1", "Anchored to the empty chapter (order 1)", 1);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-
-        Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);
-        // The empty chapter is REAL but NOT REVIEWABLE: the denominator is 2, not 3, and this build reviewed both.
-        // This is the most complete build this book can EVER have.
-        Assert.Equal(2, result.ChaptersTotal);
-        Assert.Equal(2, result.ChaptersReviewed);
-        Assert.Equal(3, await db.Chapters.CountAsync(c => c.BookId == bookId)); // ...while the book really has 3.
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // The book-wide finding is RETRACTED.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        // A phantom anchor carries no preservation weight.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Anchored to phantom chapter 16");
-        // STATED RESIDUAL (fail-safe): a row anchored to the real-but-unreviewable chapter is PRESERVED. The
-        // anchored branch asks for REVIEWED, which an empty chapter never is. Only a row written before the
-        // visibility gate can carry such an anchor.
-        Assert.Single(rows, f => f.Rationale == "Anchored to the empty chapter (order 1)");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch2 finding");
-        Assert.Equal(3, rows.Count);
-    }
-
-    // W7b. The SAME book with the SAME empty chapter, but window 2's call FAILS. The build did NOT review everything
-    // it COULD, so the book-wide finding is PRESERVED, and so is the finding anchored in the failed window's chapter.
-    // The reviewable set stops an UNREVIEWABLE chapter vetoing forever; it must not stop an UNREVIEWED one vetoing.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_EmptyChapter_FailedWindow_StillPreservesBookWideAndUnreviewedAnchors()
-    {
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = "{ truncated, no closing brace", // unparseable → window 2 (chapter 2) FAILS
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedBookWithEmptyChapterAsync(db, chapterCount: 3, emptyChapterOrder: 1);
-
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
-        await SeedOpenFindingAsync(db, bookId, "ch2-anchored", "Anchored to real chapter 2 (window failed)", 2);
-        await SeedOpenFindingAsync(db, bookId, "ch0-key", "Anchored in the window that produced findings (ch 0)", 0);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-
-        Assert.True(result.Ready);          // window 1 produced findings → not a total failure → the persist RUNS
-        Assert.Equal(1, result.FailedWindows);
-        Assert.Equal(1, result.ChaptersReviewed);
-        Assert.Equal(2, result.ChaptersTotal);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // PRESERVED: the build reviewed 1 of the 2 chapters it COULD review → its book-wide scope was not covered.
-        Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        // PRESERVED: chapter 2's window failed, so its absence from `incoming` proves nothing.
-        Assert.Single(rows, f => f.Rationale == "Anchored to real chapter 2 (window failed)");
-        // DELETED: chapter 0's window DID produce findings and no longer surfaces this one → regenerated noise.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Anchored in the window that produced findings (ch 0)");
-    }
-
-    // W7c. COMPOSITION. Two rules push in OPPOSITE directions on the SAME superset test: the truncation guard makes
-    // FEWER windows count as reviewed (harder to satisfy), the reviewable set shrinks the set that must be covered
-    // (easier). They must compose so that a book WITH an empty chapter still PRESERVES a book-wide finding when a
-    // window silently TRUNCATES to `{}`. Same book as W7a, whose successful build DID delete it.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_EmptyChapter_TruncatedWindow_StillPreservesTheBookWideFinding()
-    {
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = TruncatedEmptyObject, // PARSES, carries nothing → chapter 2 is NOT reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedBookWithEmptyChapterAsync(db, chapterCount: 3, emptyChapterOrder: 1);
-
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-
-        Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);  // an EMPTY window is not an OBSERVED failure...
-        Assert.Equal(1, result.ChaptersReviewed); // ...it surfaces as a COVERAGE gap: 1 of the 2 reviewable chapters.
-        Assert.Equal(2, result.ChaptersTotal);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // THE COMPOSITION: reviewable = {0, 2} (the empty chapter is out), reviewed = {0} (the truncated
-        // window is out). reviewed ⊉ reviewable → the book-wide finding SURVIVES. Neither rule cancels the
-        // other.
-        Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // W7d. The per-dimension path reviews the whole book in ONE concatenated context, so it seeds `reviewed` AND
+    // The per-dimension path reviews the whole book in ONE concatenated context, so it seeds `reviewed` AND
     // `reviewable` from the same source (every chapter order): reviewed ⊇ reviewable holds and a book-wide finding is
     // retractable even on a book with an empty chapter. Only the windowed path derives `reviewed` from window
     // primaries. This test keeps the two sets WELDED here: seeding `reviewed` from the rendered chapters alone turns
@@ -2243,242 +2262,6 @@ public class BookReviewServiceTests
         Assert.NotEmpty(rows); // the six per-dimension findings persisted
     }
 
-    // W8. MULTI-ANCHOR SCOPE: a vanished-open finding anchored to SEVERAL chapters must be PRESERVED when ANY of those
-    // chapters was NOT re-reviewed, even if its FIRST anchor was. A first-anchor-only scope would delete such
-    // multi-chapter continuity findings whenever the first anchor happened to be reviewed.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_LaterAnchorWindowFails_IsPreserved()
-    {
-        // A continuity finding anchored to BOTH ch 0 and ch 1 is open. On rebuild window 1 (ch 0) SUCCEEDS but
-        // window 2 (ch 1) FAILS, so ch 1 is NOT re-reviewed. The finding vanishes from `incoming`. Because it
-        // anchors an UN-reviewed chapter (ch 1), it must be PRESERVED — its absence is a failure artifact, not a
-        // retraction, even though its FIRST anchor (ch 0) WAS reviewed.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = "{ truncated, no closing brace", // unparseable → window 2 FAILS → ch 1 NOT re-reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        // Seed the prior OPEN multi-chapter continuity finding (anchors ch 0 AND ch 1), then force a real rebuild
-        // (stale vs briefs) so the persist step's scoped delete actually runs (not an idempotent no-op).
-        await SeedOpenFindingAsync(db, bookId, "continuity-0-1", "Continuity break spanning ch 0 and ch 1", 0, 1);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(1, result.FailedWindows); // only window 2 failed → ch 1 not in the reviewed set
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // The multi-chapter finding SURVIVES: ch 1 (a SECOND anchor) was NOT re-reviewed this build.
-        Assert.Single(rows, f => f.Rationale == "Continuity break spanning ch 0 and ch 1");
-        // The reviewed chapter's fresh finding was inserted alongside it.
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // W9. MULTI-ANCHOR BOUNDARY: the SAME multi-chapter finding IS deleted when EVERY anchored chapter was re-reviewed
-    // (both windows succeed). Deletion requires ALL anchors reviewed; it does not blanket-preserve every
-    // multi-chapter finding.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_AllAnchorsReviewed_IsDeleted()
-    {
-        // Window 1 emits a fresh ch-0 finding and window 2 emits a fresh ch-1 finding, so BOTH chapters really were
-        // re-reviewed (a window is reviewed only if it PRODUCED findings). Every anchored chapter of the
-        // seeded [0,1] finding was re-reviewed and the model no longer surfaces it, so it IS deleted (regenerated
-        // noise) — the opposite outcome to W8's failed window.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = JsonCombinedFindings(new CombinedFindingSpec("pacing", "improve", 2, "Fresh ch1 finding", 1)),
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        await SeedOpenFindingAsync(db, bookId, "continuity-0-1", "Continuity break spanning ch 0 and ch 1", 0, 1);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);
-        Assert.Equal(result.ChaptersTotal, result.ChaptersReviewed); // every chapter genuinely re-reviewed
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // Both anchored chapters were re-reviewed → the vanished-open finding is deleted.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Continuity break spanning ch 0 and ch 1");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch1 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // IMMORTAL ORPHANS: an anchor order the book does not have must NOT block the scoped delete. The scoped delete
-    // preserves a vanished-open finding when ANY anchored chapter was not reviewed this build, and
-    // reviewedChapterOrders is built from the book's REAL chapters, so a PHANTOM order (one the model invented) could
-    // never be in it and its row would be preserved on every rebuild. The anchor resolver stops NEW phantom anchors
-    // being written; these tests pin that EXISTING phantom rows are deletable, WITHOUT weakening the preservation rule
-    // for REAL un-reviewed chapters.
-
-    // B1. ORPHAN: a vanished-open finding anchored ONLY to a non-existent chapter order IS deleted, even though that
-    // order is (necessarily) not in the reviewed set.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_OrphanAnchoredToNonExistentChapter_IsDeleted()
-    {
-        // Two chapters (orders 0, 1) → two windows, BOTH succeed. The seeded orphan anchors order 16, which is no
-        // chapter of this book, so 16 ∈ reviewedChapterOrders ({0,1}) is impossible. An invalid anchor carries no
-        // preservation weight, so the row is deleted.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = EmptyFindings, // filler: the orphan's ONLY anchor (16) is no chapter of this book, so it is
-                                     // deletable on ANY build — whether ch 1 was reviewed is irrelevant here
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        await SeedOpenFindingAsync(db, bookId, "orphan-16", "Immortal orphan anchored to phantom chapter 16", 16);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // The orphan is GONE: its only anchor names no chapter of this book, so nothing real protects it.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Immortal orphan anchored to phantom chapter 16");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Single(rows);
-    }
-
-    // B2. THE DISCRIMINATOR: in ONE build, a phantom-anchored orphan is DELETED while a finding anchored to a
-    // REAL-but-unreviewed chapter is PRESERVED. Both are vanished-open and both anchor an order that is NOT in the
-    // reviewed set; the ONLY difference is whether that order is a real chapter.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_PhantomAnchorDeleted_RealUnreviewedAnchorPreserved()
-    {
-        // Two chapters. Window 1 (ch 0) SUCCEEDS; window 2 (ch 1) FAILS → ch 1 is NOT re-reviewed this build.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = "{ truncated, no closing brace", // unparseable → window 2 FAILS → ch 1 NOT re-reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        await SeedOpenFindingAsync(db, bookId, "real-ch1", "Anchored to real chapter 1 (not reviewed)", 1);
-        await SeedOpenFindingAsync(db, bookId, "phantom-16", "Anchored to phantom chapter 16", 16);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(1, result.FailedWindows); // ch 1 not in the reviewed set
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // REAL chapter 1 was not re-reviewed → its finding's absence is a failure artifact → PRESERVED.
-        Assert.Single(rows, f => f.Rationale == "Anchored to real chapter 1 (not reviewed)");
-        // Chapter 16 does not exist → the anchor is INVALID → it cannot pin the row alive → DELETED.
-        Assert.DoesNotContain(rows, f => f.Rationale == "Anchored to phantom chapter 16");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // B3. A genuine MULTI-chapter continuity finding whose LATER anchor's window FAILED is STILL preserved with the
-    // invalid-anchor filter in the path.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_MultiChapterFinding_LaterAnchorWindowFails_StillPreservedUnderInvalidAnchorFilter()
-    {
-        // Six chapters → six windows. The continuity finding anchors ch 0 (reviewed) AND ch 5 (its window FAILS).
-        // Every anchor is a REAL chapter, so the invalid-anchor filter removes NOTHING and the multi-anchor rule
-        // applies in full: ch 5 was not re-reviewed, so the vanished finding is PRESERVED. The filter must not
-        // loosen the all-anchors scope.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = EmptyFindings, [3] = EmptyFindings, [4] = EmptyFindings, [5] = EmptyFindings,
-                [6] = "{ truncated, no closing brace", // window 6 FAILS → ch 5 NOT re-reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 6);
-
-        await SeedOpenFindingAsync(db, bookId, "continuity-0-5", "Continuity break spanning ch 0 and ch 5", 0, 5);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(1, result.FailedWindows);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        Assert.Single(rows, f => f.Rationale == "Continuity break spanning ch 0 and ch 5"); // PRESERVED
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // B4. MIXED anchors (one REAL + one PHANTOM). SEMANTICS: ignoring an invalid anchor must never REDUCE the
-    // protection a VALID anchor earns. So a mix of {real-UNREVIEWED, phantom} is PRESERVED (the real chapter genuinely
-    // was not re-reviewed), while a mix of {real-REVIEWED, phantom} is DELETED (every real chapter it names WAS
-    // re-reviewed; the phantom adds no information either way).
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_MixedRealAndPhantomAnchors_PhantomNeitherPreservesNorDeletes()
-    {
-        // Two chapters. Window 1 (ch 0) SUCCEEDS; window 2 (ch 1) FAILS → ch 1 NOT re-reviewed.
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = "{ truncated, no closing brace", // window 2 FAILS → ch 1 NOT re-reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        // {ch 1 (real, NOT reviewed) + ch 16 (phantom)} → the real anchor still earns preservation.
-        await SeedOpenFindingAsync(db, bookId, "mixed-1-16", "Mixed anchors: real ch 1 (unreviewed) + phantom 16", 1, 16);
-        // {ch 0 (real, REVIEWED) + ch 16 (phantom)} → the phantom must not keep it alive: every real chapter it
-        // names was re-reviewed and the model no longer surfaces it, so it is regenerated noise.
-        await SeedOpenFindingAsync(db, bookId, "mixed-0-16", "Mixed anchors: real ch 0 (reviewed) + phantom 16", 0, 16);
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(1, result.FailedWindows);
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        Assert.Single(rows, f => f.Rationale == "Mixed anchors: real ch 1 (unreviewed) + phantom 16");      // PRESERVED
-        Assert.DoesNotContain(rows, f => f.Rationale == "Mixed anchors: real ch 0 (reviewed) + phantom 16"); // DELETED
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // B5. IDEMPOTENCE: re-persisting the SAME incoming set does not grow the row count (and does not re-insert rows:
-    // the same Ids are refreshed in place).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_RebuildingTheSameFindings_DoesNotGrowTheRowCount()
     {
@@ -2517,7 +2300,7 @@ public class BookReviewServiceTests
             afterSecond.Select(f => f.Id).OrderBy(id => id));
     }
 
-    // B6. The scoped-delete predicate itself, exhaustively. Includes the degenerate no-chapters case, which the
+    // The scoped-delete predicate itself, exhaustively. Includes the degenerate no-chapters case, which the
     // end-to-end build cannot reach (a chapter-less book produces no findings to persist) but which must never wipe
     // content.
     [Fact]
@@ -2557,7 +2340,7 @@ public class BookReviewServiceTests
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(new[] { 16 }, nothing, nothing, nothing));
     }
 
-    // B7. The NO-ANCHOR case of the same predicate. A `-1`-style sentinel would silently fall through the
+    // The NO-ANCHOR case of the same predicate. A `-1`-style sentinel would silently fall through the
     // invalid-order filter and become unconditionally deletable "by side effect", so no numeric sentinel is emitted:
     // no-anchor is the EMPTY order set, with its OWN short-circuit above the per-order loop. STATED RULE: a no-anchor
     // finding is BOOK-WIDE, so it is deletable ONLY on a build that re-reviewed EVERY real chapter. Its deletability
@@ -2605,7 +2388,7 @@ public class BookReviewServiceTests
             noAnchor, new HashSet<int>(), new HashSet<int>(), new HashSet<int>()));
     }
 
-    // B7a. THE REVIEWABLE-vs-REAL SET. A genuinely EMPTY chapter (a title-only "Part I" divider, a DOCX artefact) is
+    // THE REVIEWABLE-vs-REAL SET. A genuinely EMPTY chapter (a title-only "Part I" divider, a DOCX artefact) is
     // skipped by BookContextAssembler, so it is never any window's primary and can NEVER enter the REVIEWED set.
     // Against the RAW chapter set, `reviewed ⊇ real` would be permanently unsatisfiable on such a book and every
     // vanished-open book-wide finding IMMORTAL, so the no-anchor rule measures against what the build COULD review.
@@ -2650,7 +2433,7 @@ public class BookReviewServiceTests
         Assert.False(BookFindingReconciler.IsVanishedOpenDeletable(noAnchor, new HashSet<int>(), new HashSet<int>(), real));
     }
 
-    // B8. THE SENTINEL COLLISION, at the key. A NO-ANCHOR finding and a CHAPTER-0 finding with the SAME dimension +
+    // THE SENTINEL COLLISION, at the key. A NO-ANCHOR finding and a finding on chapter 0 with the SAME dimension +
     // rationale are different findings and must key differently: with order 0 doubling as "no anchor" (0 is a real
     // chapter in every 0-based book), the union's first-occurrence-wins rule would SILENTLY DISCARD one, and the
     // UNIQUE (BookId, Language, DedupKey) index would reject the second.
@@ -2682,7 +2465,7 @@ public class BookReviewServiceTests
         Assert.NotEqual(BookFinding.ComputeLegacyDedupKeyV1(dim, 0, rationale), noAnchorKey);
     }
 
-    // B9. The same collision END-TO-END: one build emits a book-wide (no-anchor) finding AND a chapter-0 finding with
+    // The same collision END-TO-END: one build emits a book-wide (no-anchor) finding AND a chapter-0 finding with
     // identical dimension + rationale. Chapter 0 is a REAL, anchored chapter (0-based, not a sentinel), so the
     // book-wide copy FOLDS into it and ONE row persists, though the two derive DIFFERENT keys (asserted below). That
     // distinction is load-bearing: a hash collision drops an ARBITRARY row (possibly the navigable chapter-0 copy),
@@ -2913,75 +2696,6 @@ public class BookReviewServiceTests
         Assert.Equal(MararaLong, row.Rationale); // refreshed to the fresh (book-wide) prose...
         // ...but the chapter link is NOT blanked by the anchor-less copy.
         Assert.Equal(1, Assert.Single(DeserializeAnchors(row.ChapterAnchorsJson)).Order);
-    }
-
-    // B10. A vanished-open NO-ANCHOR finding is PRESERVED on a PARTIAL build even though chapter 0 WAS re-reviewed:
-    // the delete-scope half of the collision. Mapping the anchor-less row to {0} would let a reviewed chapter 0
-    // delete a BOOK-WIDE finding whose evidence lived in the chapter whose window FAILED.
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_NoAnchorFinding_PartialBuild_PreservedEvenThoughChapterZeroReviewed()
-    {
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                // window 2 (ch 1) is ABSENT → empty output → the window FAILS → ch 1 was NOT re-reviewed
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        // A cached book-wide finding with NO chapter anchors ("[]"), still open, which this build does not re-emit.
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(1, result.FailedWindows); // ch 1 NOT reviewed → the build is PARTIAL
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        // PRESERVED: the book was not fully re-reviewed, so the absence of a BOOK-WIDE finding is a failed-window
-        // artifact, not the model retracting it. Mapping no-anchor to {0} would delete it, since 0 IS in reviewed.
-        Assert.Single(rows, f => f.Rationale == "Book-wide finding, no anchors");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Equal(2, rows.Count);
-    }
-
-    // B11. ...and the other branch of the STATED RULE: on a COMPLETE build the same vanished-open no-anchor finding IS
-    // deleted (it must not become the new immortal row). "Complete" means EVERY window PRODUCED findings; an empty
-    // window does not complete the coverage (W6a).
-    [Fact]
-    public async Task BuildBookReviewAsync_Windowed_NoAnchorFinding_CompleteBuild_IsDeleted()
-    {
-        var holder = new WindowedResponseHolder
-        {
-            ByWindowIndex = new Dictionary<int, string?>
-            {
-                [1] = JsonCombinedFindings(new CombinedFindingSpec("plot", "improve", 2, "Fresh ch0 finding", 0)),
-                [2] = JsonCombinedFindings(new CombinedFindingSpec("pacing", "improve", 2, "Fresh ch1 finding", 1)),
-            }
-        };
-        using var provider = BuildWindowedProvider(out _, holder);
-        var db = provider.GetRequiredService<AppDbContext>();
-        var bookId = await SeedReviewableBookAsync(db, chapterCount: 2);
-
-        await SeedOpenFindingAsync(db, bookId, "book-wide-key", "Book-wide finding, no anchors");
-        await TouchSummaryBaselineAsync(db, bookId);
-
-        var svc = provider.GetRequiredService<BookReviewService>();
-        var result = await svc.BuildBookReviewAsync(bookId, "he");
-        Assert.True(result.Ready);
-        Assert.Equal(0, result.FailedWindows);
-        Assert.Equal(result.ChaptersTotal, result.ChaptersReviewed); // every chapter really was reviewed
-
-        var rows = await db.BookFindings.AsNoTracking().Where(f => f.BookId == bookId).ToListAsync();
-        Assert.DoesNotContain(rows, f => f.Rationale == "Book-wide finding, no anchors"); // regenerated noise → gone
-        Assert.Single(rows, f => f.Rationale == "Fresh ch0 finding");
-        Assert.Single(rows, f => f.Rationale == "Fresh ch1 finding");
-        Assert.Equal(2, rows.Count);
     }
 
     // KEY MIGRATION. The current dedup-key derivation moves the key of every row whose primary order was a NO-ANCHOR

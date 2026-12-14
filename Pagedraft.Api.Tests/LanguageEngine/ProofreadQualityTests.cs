@@ -33,7 +33,8 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// alone, which no production call site does (production always sends [context preamble] +
 /// ProofreadHe/En + short); a case with a characterRegister rides that production long+short shape.
 /// The two subsets are not comparable: report them separately.
-/// Needs a live Ollama: when the endpoint is unreachable it logs and returns, so CI stays green.
+/// Needs a live Ollama: skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped
+/// when the endpoint is unreachable.
 /// </summary>
 public class ProofreadQualityTests
 {
@@ -103,25 +104,18 @@ public class ProofreadQualityTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task ProofreadQuality_RunGoldCases_ReportPrecisionRecallFalsePositive()
     {
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. " +
-                              "This quality benchmark needs a live model; skipping so CI stays green.");
-            return;
-        }
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. This quality benchmark needs a live model.");
 
         var goldFile = ResolveGoldFileName();
         _output.WriteLine($"Loading proofread gold: {goldFile} ({BakeoffGoldEnvVar} env)");
         var cases = LoadProofreadGold(goldFile);
-        if (cases.Length == 0)
-        {
-            _output.WriteLine($"No gold cases in {goldFile}.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, $"No gold cases in {goldFile}.");
 
         // The provider/model this run ACTUALLY used, resolved through the same parser CreateRouter uses
         // rather than restated. ReportAndGateTheStandingFloor keys its assert-vs-report decision off
@@ -422,15 +416,18 @@ public class ProofreadQualityTests
     /// (comma-separated) or a sensible default shortlist when unset, so the list can change WITHOUT
     /// recompiling. Modeled on HebrewRegressionTests.BenchmarkRegression_RunAllCases_ReportLatency.
     ///
-    /// SKIP-BY-DEFAULT: if Ollama is unreachable the test returns (passes). RESILIENT: if a single
-    /// model errors or isn't pulled, its row is recorded as NA and the loop CONTINUES — one missing
-    /// model never aborts the whole run. Run with:
-    ///   dotnet test --filter "FullyQualifiedName~ProofreadQuality_ModelBakeoff"
+    /// Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped when EVERY candidate
+    /// is OpenRouter without an API key, or EVERY candidate is Ollama and Ollama is down (a mixed list runs
+    /// and records NA for the rows it cannot reach; see the gate below). RESILIENT: if a single model errors or isn't pulled,
+    /// its row is recorded as NA and the loop CONTINUES — one missing model never aborts the whole run.
+    /// Run with:
+    ///   $env:PAGEDRAFT_RUN_LIVE_MODEL = "1"; dotnet test --filter "FullyQualifiedName~ProofreadQuality_ModelBakeoff"
     /// </summary>
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task ProofreadQuality_ModelBakeoff_ReportTable()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var defaultProvider = ResolveBakeoffProvider();
         var models = ResolveBakeoffModels();
         var parsed = models.Select(m => ParseCandidate(m, defaultProvider)).ToArray();
@@ -442,38 +439,22 @@ public class ProofreadQualityTests
         //    Anthropic/OpenAI key, which yields an NA row rather than blocking the sweep.
         //  - Ollama (local): needs a live server. If EVERY candidate is Ollama and Ollama is down there is
         //    nothing to run -> skip. If a cloud candidate is present, proceed even with Ollama down.
-        if (ShouldSkipForMissingOpenRouterKey(parsed, OpenRouterKeyPresent()))
-        {
-            _output.WriteLine("SKIPPED: every candidate is OpenRouter but no API key found " +
-                              "(env AI_OPENROUTER_APIKEY or config Ai:Providers:OpenRouter:ApiKey). " +
-                              "Skipping the cloud bake-off so CI stays green.");
-            return;
-        }
+        Skip.If(ShouldSkipForMissingOpenRouterKey(parsed, OpenRouterKeyPresent()),
+            "every candidate is OpenRouter but no API key found " +
+            "(env AI_OPENROUTER_APIKEY or config Ai:Providers:OpenRouter:ApiKey).");
         var allOllama = parsed.All(p => p.Provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase));
-        if (allOllama && !await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl} and all candidates are Ollama. " +
-                              "This bake-off needs a live model; skipping so CI stays green.");
-            return;
-        }
+        Skip.If(allOllama && !await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl} and all candidates are Ollama. This bake-off needs a live model.");
 
         var goldFile = ResolveGoldFileName();
         _output.WriteLine($"Loading proofread gold: {goldFile} ({BakeoffGoldEnvVar} env)");
         var cases = LoadProofreadGold(goldFile);
-        if (cases.Length == 0)
-        {
-            _output.WriteLine($"No gold cases in {goldFile}.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, $"No gold cases in {goldFile}.");
         // COST CONTROL: subset the gold for cloud runs (PROOFREAD_BAKEOFF_CASE_IDS / _MAX_CASES). Always
         // logged inside ApplyCaseSubset so a capped run never silently reads as full coverage.
         cases = ApplyCaseSubset(cases);
-        if (cases.Length == 0)
-        {
-            _output.WriteLine("No gold cases left after applying PROOFREAD_BAKEOFF_CASE_IDS / " +
-                              "PROOFREAD_BAKEOFF_MAX_CASES. Nothing to run.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0,
+            "No gold cases left after applying PROOFREAD_BAKEOFF_CASE_IDS / PROOFREAD_BAKEOFF_MAX_CASES.");
 
         // GUARD OFF, not the class default: a bake-off compares MODELS, so it must see each model's raw
         // output. Argued in full on GoldScoringDiffService.

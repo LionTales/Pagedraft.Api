@@ -31,8 +31,8 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// Drives what BookReviewService.RunDimensionAsync drives, without the DB-coupled service: the
 /// [BOOK_CONTEXT] block prepended to PromptFactory.BuildBookReviewPrompt, the same BookReview AiRequest
 /// through IAiRouter, and the same UnifiedAnalysisService.ExtractJson parse. Only persistence is bypassed.
-/// Needs a live Ollama: when the endpoint is unreachable it logs and returns, so CI stays green.
-/// BOOK_REVIEW_MODEL overrides the model without recompiling; the default is
+/// Needs a live Ollama: skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped
+/// when the endpoint is unreachable. BOOK_REVIEW_MODEL overrides the model without recompiling; the default is
 /// <see cref="DefaultBookReviewModel"/>.
 /// </summary>
 public class BookReviewQualityTests
@@ -100,25 +100,18 @@ public class BookReviewQualityTests
     /// <summary>
     /// Runs BOTH the per-dimension pipeline AND a single-combined pass over the gold set ONCE (GPU budget),
     /// prints the per-book + aggregate tables for each, and prints a plain decomposition verdict comparing
-    /// planted-recall + precision. Skip-by-default via the Ollama probe.
+    /// planted-recall + precision.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task BookReviewQuality_RunGoldCases_PerDimensionVsSingleCombined()
     {
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. " +
-                              "This whole-book review benchmark needs a live model; skipping so CI stays green.");
-            return;
-        }
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. This whole-book review benchmark needs a live model.");
 
-        var books = LoadGold();
-        if (books.Length == 0)
-        {
-            _output.WriteLine("No mini-books in book-review-gold.json.");
-            return;
-        }
+        var (books, goldProblem) = LoadGold();
+        LiveRunGate.FailUnless(goldProblem is null && books.Length > 0, goldProblem ?? "No mini-books in the gold files.");
 
         var model = ResolveModel();
         var router = CreateRouter(model);
@@ -576,25 +569,14 @@ public class BookReviewQualityTests
         return string.IsNullOrWhiteSpace(raw) ? DefaultBookReviewModel : raw.Trim();
     }
 
-    private static GoldBook[] LoadGold()
-    {
-        // The gold set is split across TWO files so neither grows unwieldy: the mini-book set
-        // (book-review-gold.json) and the LARGE windowed-coverage book (book-review-gold-large.json,
-        // a 48-chapter book whose summed briefs exceed the ~8192-token budget several times over).
-        // BOTH are copied to the test bin (TestData\** in the .csproj). Load and concatenate both; each
-        // file's first array element is a {_README/_hebrewValidation} metadata note (no chapters) that the
-        // chapter-count filter drops, so iteration only ever sees real books.
-        var books = new List<GoldBook>();
-        foreach (var fileName in new[] { "book-review-gold.json", "book-review-gold-large.json" })
-        {
-            var path = Path.Combine(AppContext.BaseDirectory, "TestData", fileName);
-            if (!File.Exists(path)) continue;
-            var raw = JsonSerializer.Deserialize<GoldBook[]>(File.ReadAllText(path), GoldOpts);
-            if (raw == null) continue;
-            books.AddRange(raw.Where(b => b.Chapters is { Count: > 0 }));
-        }
-        return books.ToArray();
-    }
+    private static readonly string[] GoldFileNames = { "book-review-gold.json", "book-review-gold-large.json" };
+
+    // Each file is judged on its own; the first array element of each is a metadata note with no
+    // chapters, which the chapter-count filter drops.
+    private static (GoldBook[] Books, string? Problem) LoadGold() =>
+        GoldFileSet.LoadEach<GoldBook>(
+            Path.Combine(AppContext.BaseDirectory, "TestData"), GoldFileNames, GoldOpts,
+            b => b.Chapters is { Count: > 0 });
 
     private sealed class GoldBook
     {
