@@ -174,14 +174,19 @@ ollama pull qwen3.5:9b
 
 ```powershell
 # Cloud Proofread bake-off (subset) — needs env AI_OPENROUTER_APIKEY
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 $env:PROOFREAD_BAKEOFF_PROVIDER = "OpenRouter"
 $env:PROOFREAD_BAKEOFF_MODELS   = "google/gemma-4-31b-it"
 $env:PROOFREAD_BAKEOFF_CASE_IDS = "overreach-ms-01,overreach-ms-02,clean-overreach-ms-03,inj-ms-01,inj-ms-03,inj-ms-04,inj-ms-09,inj-ms-10,clean-ms-02,clean-ms-24,clean-ms-36,norm-5,detect-1"
 dotnet test --filter "FullyQualifiedName~ProofreadQuality_ModelBakeoff" --logger "console;verbosity=detailed"
 
-# LineEdit cloud rubric spot-check
+# LineEdit cloud rubric spot-check (same opt-in, still set above)
 dotnet test --filter "FullyQualifiedName~LineEditCloudSpotCheck" --logger "console;verbosity=detailed"
+
+# The opt-in stays set for the rest of the session: clear it
+Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL
 ```
 
-Both are **skip-by-default**: with no `AI_OPENROUTER_APIKEY` they print a SKIPPED message and pass, so
-CI stays green. `PROOFREAD_BAKEOFF_MAX_CASES=<n>` is an extra numeric cap on top of the id subset.
+Both are **skip-by-default** and report Skipped, which CI counts as skipped: without
+`PAGEDRAFT_RUN_LIVE_MODEL=1` they skip on the opt-in, and with it but no `AI_OPENROUTER_APIKEY` they skip
+with that reason. The LineEdit spot-check needs the same opt-in. `PROOFREAD_BAKEOFF_MAX_CASES=<n>` is an extra numeric cap on top of the id subset.

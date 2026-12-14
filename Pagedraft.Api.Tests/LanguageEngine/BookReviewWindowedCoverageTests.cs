@@ -60,16 +60,15 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// <see cref="AiOptions.BookContextTokenBudget"/> is left at 0 (derive) so windowing is production-faithful,
 /// NOT the tiny forced budget the unit tests use.
 ///
-/// GATING — SKIP-BY-DEFAULT via the SAME Ollama probe <see cref="BookReviewQualityTests"/> uses: if the
-/// endpoint is unreachable it writes a message and RETURNS (passes) BEFORE seeding the DB or touching the
-/// model, so with no model this class SKIPS cleanly in seconds and never runs the DB-heavy live path. Reachable
-/// via the class-name filter (<c>~BookReviewWindowedCoverageTests</c>) or the shared
-/// <c>~BookReviewQuality</c>-adjacent live filter, but NOT via the safe unit filters (it has no light [Fact]
-/// that a unit run would sweep).
+/// GATING: the live test is skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped
+/// when the Ollama probe <see cref="BookReviewQualityTests"/> uses fails. Both checks run BEFORE seeding the DB
+/// or touching the model. Run it with
+/// <c>$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"; dotnet test --filter "FullyQualifiedName~WindowedReview_RestoresLateCoverage"</c>.
+/// The deterministic <c>LargeBook_ForcesMultipleWindows_*</c> fact in this class needs no model and is not gated.
 ///
 /// ENV MODEL KNOB: <c>BOOK_REVIEW_MODEL</c> overrides the review model WITHOUT recompiling (same knob the
 /// sibling harness uses); default = <see cref="BookReviewQualityTests.DefaultBookReviewModel"/> (gemma4:12b,
-/// kept in sync with appsettings via the wb2-f01 config-pin guard in BookReviewServiceTests).
+/// kept in sync with appsettings by the config-pin guard in BookReviewServiceTests).
 /// </summary>
 public class BookReviewWindowedCoverageTests
 {
@@ -102,20 +101,14 @@ public class BookReviewWindowedCoverageTests
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
 
-    // ─── The live windowed-coverage eval (skip-by-default) ────────────────────────────────────────────
-
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task WindowedReview_RestoresLateCoverage_AndFlagsDistantContinuityBreak()
     {
-        // SKIP-GATE FIRST — before seeding the DB or building any provider — so with no model this returns
-        // (passes) in seconds and never touches the DB-heavy live path.
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. " +
-                              "This windowed-coverage measurement needs a live model; skipping so CI stays green.");
-            return;
-        }
+        // Both skips come before seeding the DB or building any provider.
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. This windowed-coverage measurement needs a live model.");
 
         var largeBook = LoadLargeBook("bigbook-windowed-coverage-en");
         Assert.NotNull(largeBook);

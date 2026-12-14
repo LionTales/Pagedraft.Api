@@ -33,7 +33,8 @@ namespace Pagedraft.Api.Tests.LanguageEngine;
 /// JsonMode = true through IAiRouter, then LinguisticAnalysisResult.ConsistencyIssues.
 /// Always pass that instruction: with none, the router falls back to GetPrompt(AiTaskType.LinguisticAnalysis),
 /// a free-text headings prompt that never produces `consistencyIssues`.
-/// Needs a live Ollama, or for OpenRouter an API key; without one it logs and returns, so CI stays green.
+/// Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>). Needs a live Ollama, or for
+/// OpenRouter an API key; without one the test is skipped.
 /// </summary>
 public class LinguisticQualityTests
 {
@@ -104,24 +105,17 @@ public class LinguisticQualityTests
         return Math.Max(0.0, raw);
     }
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task LinguisticQuality_RunGoldCases_ReportFalsePositiveRecallTypeAccuracy()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         // Single-model run is Ollama-only, so gate on the Ollama probe.
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl}. " +
-                              "This quality benchmark needs a live model; skipping so CI stays green.");
-            return;
-        }
+        Skip.IfNot(await IsOllamaReachableAsync(),
+            $"Ollama not reachable at {OllamaBaseUrl}. This quality benchmark needs a live model.");
 
         var cases = LoadLinguisticGold();
-        if (cases.Length == 0)
-        {
-            _output.WriteLine("No gold cases in linguistic-gold.json.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, "No gold cases in linguistic-gold.json.");
 
         var router = CreateRouter("Ollama", LinguisticModel);
 
@@ -179,52 +173,38 @@ public class LinguisticQualityTests
     /// per-model comparison table. Models come from the <c>LINGUISTIC_BAKEOFF_MODELS</c> env var
     /// (comma-separated) or a sensible default shortlist when unset. The provider comes from
     /// <c>LINGUISTIC_BAKEOFF_PROVIDER</c> (default Ollama; set to OpenRouter to test cloud models).
-    /// Returns (passes) when the Ollama endpoint is unreachable or, for OpenRouter, no API key is set. A model
-    /// that errors or is not pulled gets an NA row and the loop continues. Run with:
-    ///   dotnet test --filter "FullyQualifiedName~LinguisticQuality_ModelBakeoff"
+    /// Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1, and skipped when the Ollama endpoint is unreachable or, for
+    /// OpenRouter, no API key is set. A model that errors or is not pulled gets an NA row and the loop
+    /// continues. Run with:
+    ///   $env:PAGEDRAFT_RUN_LIVE_MODEL = "1"; dotnet test --filter "FullyQualifiedName~LinguisticQuality_ModelBakeoff"
     /// </summary>
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task LinguisticQuality_ModelBakeoff_ReportTable()
     {
+        LiveRunGate.SkipUnlessLiveModelOptIn();
         var provider = ResolveBakeoffProvider();
         var models = ResolveBakeoffModels();
 
-        // Skip-gate by provider:
-        //  - Ollama: needs a live local server. If unreachable, nothing can run -> skip (CI stays green).
-        //  - OpenRouter (cloud): needs no local server, but needs an API key. If absent -> skip.
+        // Ollama needs a live local server; OpenRouter needs no local server but needs an API key.
         if (provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase))
         {
-            if (!await IsOllamaReachableAsync())
-            {
-                _output.WriteLine($"SKIPPED: Ollama not reachable at {OllamaBaseUrl} (provider=Ollama). " +
-                                  "This bake-off needs a live model; skipping so CI stays green.");
-                return;
-            }
+            Skip.IfNot(await IsOllamaReachableAsync(),
+                $"Ollama not reachable at {OllamaBaseUrl} (provider=Ollama). This bake-off needs a live model.");
         }
         else if (provider.Equals("OpenRouter", StringComparison.OrdinalIgnoreCase))
         {
-            if (!OpenRouterKeyPresent())
-            {
-                _output.WriteLine("SKIPPED: provider=OpenRouter but no API key found " +
-                                  "(env AI_OPENROUTER_APIKEY or config Ai:Providers:OpenRouter:ApiKey). " +
-                                  "Skipping the cloud bake-off so CI stays green.");
-                return;
-            }
+            Skip.IfNot(OpenRouterKeyPresent(),
+                "provider=OpenRouter but no API key found " +
+                "(env AI_OPENROUTER_APIKEY or config Ai:Providers:OpenRouter:ApiKey).");
         }
         else
         {
-            _output.WriteLine($"SKIPPED: unknown {BakeoffProviderEnvVar}='{provider}'. " +
-                              "Supported: Ollama (default) or OpenRouter. Skipping so CI stays green.");
-            return;
+            Assert.Fail($"unknown {BakeoffProviderEnvVar}='{provider}'. Supported: Ollama (default) or OpenRouter.");
         }
 
         var cases = LoadLinguisticGold();
-        if (cases.Length == 0)
-        {
-            _output.WriteLine("No gold cases in linguistic-gold.json.");
-            return;
-        }
+        LiveRunGate.FailUnless(cases.Length > 0, "No gold cases in linguistic-gold.json.");
 
         _output.WriteLine($"=== Linguistic-consistency model bake-off ({cases.Length} gold cases, {models.Length} models, provider={provider}) ===");
         _output.WriteLine($"Model list source: {(Environment.GetEnvironmentVariable(BakeoffModelsEnvVar) is { Length: > 0 } ? BakeoffModelsEnvVar + " env var" : "built-in default shortlist")}");

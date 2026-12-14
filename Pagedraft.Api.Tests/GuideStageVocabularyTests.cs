@@ -127,11 +127,9 @@ public class GuideStageVocabularyTests
     /// <para>THE LIMIT, STATED PLAINLY, IN THREE PARTS. (1) No test process can read both repos, so this is a
     /// DEVELOPER MACHINE pin, not a CI pin: it needs the two repos checked out as siblings under one parent
     /// directory, and the API's own CI (<c>.github/workflows/ci.yml</c>) clones this repo alone. (2) When the
-    /// client REPO is absent this test PASSES, after writing the reason to the test output - xUnit v2 has no
-    /// dynamic skip and this suite is not going to grow a package dependency for one test, so a reader who
-    /// wants to know whether the pin actually looked has to read that line. It does NOT pass when the repo is
-    /// present and only the FILE is missing: that is a moved target rather than an absent checkout, and it
-    /// would otherwise turn the pin into a no-op that greens forever on the only machines it runs on.
+    /// client REPO is absent this test reports Skipped with the reason, so a CI run counts it as not looked at.
+    /// It does NOT skip when the repo is present and only the FILE is missing: that is a moved target rather
+    /// than an absent checkout, and it would otherwise turn the pin into a no-op on the only machines it runs on.
     /// <c>TheClientStageNamesParser_ReadsTheShapeItExpects</c> is what keeps the reading half honest in the
     /// runs where the file is absent.
     /// (3) The client's own CI cannot see this file at all, so a client-only PR renaming a stage in both
@@ -139,15 +137,14 @@ public class GuideStageVocabularyTests
     /// repos on disk. That is later than the change that causes it, and loud and named when it arrives, which
     /// is strictly more than the nothing it replaces.</para>
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void TheCanonicalMirror_StillMatchesTheClientsStageNames()
     {
         var path = FindClientStageNamesFile();
         if (path == null)
         {
-            // final-r01: an absent sibling REPO is the expected CI shape and skips. An absent FILE inside a
-            // present repo is a moved target, and a pin whose target moved is a pin that passes forever
-            // without looking - so that fails here rather than skipping.
+            // An absent sibling REPO is the expected CI shape and skips. An absent FILE inside a present repo
+            // is a moved target, and a pin whose target moved never looks again, so that fails instead.
             var clientRoot = FindClientRepoRoot();
             Assert.True(clientRoot == null,
                 $"The client repo IS checked out beside this one ({clientRoot}), but " +
@@ -155,15 +152,11 @@ public class GuideStageVocabularyTests
                 "client moved or renamed STAGE_NAMES' file (point ClientStageNamesPath at its new home) or " +
                 "that constant has a typo. Skipping here would make the whole cross-repo mirror a silent " +
                 "no-op on every machine that has both repos, which is the only place it ever runs.");
-
-            _output.WriteLine(
-                $"SKIPPED, AND THE MIRROR IS THEREFORE UNVERIFIED IN THIS RUN: {ClientStageNamesPath} is not " +
-                "on disk, so the client repo is not checked out beside this one. Expected in CI, which clones " +
-                "the API repo alone; on a developer machine the two repos sit under one parent directory and " +
-                "this test does the real comparison. xUnit v2 cannot report a dynamic skip, so this run " +
-                "counts as a pass.");
-            return;
         }
+        Skip.If(path is null,
+            $"The mirror is unverified in this run: {ClientStageNamesPath} is not on disk, so the client repo " +
+            "is not checked out beside this one. Expected in CI, which clones the API repo alone; on a " +
+            "developer machine the two repos sit under one parent directory and this test compares them.");
 
         _output.WriteLine($"Comparing the canonical mirror against {path}.");
         var client = ParseClientStageNames(File.ReadAllText(path));
@@ -327,12 +320,10 @@ public class GuideStageVocabularyTests
     }
 
     /// <summary>
-    /// The client repo's root beside this one, or null. final-r01: the skip branch above used to infer
-    /// "the client repo is not checked out" from "the file is not there", and those are two different
-    /// states. If the repo IS on disk and only the FILE moved - a client refactor, or a typo in
-    /// <see cref="ClientStageNamesPath"/> - the pin becomes a permanent silent no-op that passes on every
-    /// developer machine forever, which is the one failure a cross-repo pin cannot afford. That case now
-    /// fails; only a genuinely absent sibling repo skips.
+    /// The client repo's root beside this one, or null. "The client repo is not checked out" and "the file
+    /// is not there" are two different states: if the repo IS on disk and only the FILE moved (a client
+    /// refactor, or a typo in <see cref="ClientStageNamesPath"/>) the pin would become a silent no-op on every
+    /// developer machine. That case fails; only a genuinely absent sibling repo skips.
     /// </summary>
     private static string? FindClientRepoRoot()
     {

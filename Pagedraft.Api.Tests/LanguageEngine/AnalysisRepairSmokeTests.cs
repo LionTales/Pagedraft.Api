@@ -20,16 +20,16 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// SMOKE (skip-gated, GPU) for the value-scoped analysis-output repair service (analysis-output-repair
-/// plan, p3-repair-service). Confirms two things end-to-end against the REAL production routing:
+/// SMOKE (live, GPU) for the value-scoped analysis-output repair service. Confirms two things end-to-end
+/// against the REAL production routing:
 ///   (1) an AiTaskType.AnalysisRepair request routes to gemma4:12b (the "routes to itself" FeatureModels
-///       key added in appsettings.json), and
+///       key in appsettings.json), and
 ///   (2) AnalysisRepairService.RepairFieldAsync on the scrambled Hebrew+English probe is ACCEPTED (not
 ///       fail-safe-discarded) and reduces the Latin-run count while staying Hebrew.
 ///
-/// SKIP-BY-DEFAULT: probes the local Ollama endpoint first and passes (returns) if it is unreachable, so
-/// CI stays green. When it runs it makes two gemma4:12b calls (~30-60s total). Full RepairQuality scoring
-/// is p3-gate; this is only a wiring/behaviour smoke.
+/// Skipped unless PAGEDRAFT_RUN_LIVE_MODEL=1 (<see cref="LiveRunGate"/>), and skipped when Ollama is
+/// unreachable. When it runs it makes two gemma4:12b calls (~30-60s total). RepairQualityTests does the
+/// full scoring; this is only a wiring and behaviour smoke.
 /// </summary>
 public class AnalysisRepairSmokeTests
 {
@@ -46,17 +46,14 @@ public class AnalysisRepairSmokeTests
         "יש כאן foreshadowing חזק, והסופר משתמש ב-imagery של טבע כדי לבנות את ה-mood. " +
         "הקצב מהיר וה-tension עולה בהדרגה עד ל-climax של הקרב.";
 
-    [Fact]
+    [SkippableFact]
     [Trait("Category", "LiveModel")]
     public async Task RepairField_OnScrambledProbe_RoutesToGemma_AndReducesLatin_StaysHebrew()
     {
-        if (!await IsOllamaReachableAsync())
-        {
-            _output.WriteLine("SKIP: Ollama not reachable at " + OllamaBaseUrl);
-            return;
-        }
+        LiveRunGate.SkipUnlessLiveModelOptIn();
+        Skip.IfNot(await IsOllamaReachableAsync(), "Ollama not reachable at " + OllamaBaseUrl);
 
-        // Load PRODUCTION appsettings.json so the NEW FeatureModels:AnalysisRepair key drives routing.
+        // Load PRODUCTION appsettings.json so the FeatureModels:AnalysisRepair key drives routing.
         var appSettingsPath = FindUpward(Path.Combine("Pagedraft.Api", "appsettings.json"));
         Assert.True(File.Exists(appSettingsPath), "appsettings.json not found at " + appSettingsPath);
         var config = new ConfigurationBuilder().AddJsonFile(appSettingsPath).Build();

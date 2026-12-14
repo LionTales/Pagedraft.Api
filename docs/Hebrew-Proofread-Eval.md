@@ -39,14 +39,15 @@ errors. Any correction emitted on a clean control is a false positive.
 
 - **Local Ollama** running at `http://localhost:11434`. Install from https://ollama.com.
 - The model(s) you want to test must be pulled: `ollama pull qwen2.5:14b`.
+- **Opt-in:** set `$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"` before running either test; without it both report Skipped. The variable stays set for the rest of the
+  PowerShell session, so clear it afterwards with `Remove-Item Env:PAGEDRAFT_RUN_LIVE_MODEL`.
 - Hardware note: the default bake-off shortlist is sized for an RTX 4070 laptop (~8 GB VRAM).
   24B+ models are intentionally excluded from the default list because they will not fit.
 
-**If Ollama is unreachable**, both tests skip automatically (they return, passing without fail).
+**If Ollama is unreachable**, both tests skip automatically and report Skipped.
 The probe checks both `localhost` and `127.0.0.1` because .NET sometimes resolves `localhost`
-to `::1` (IPv6) while Ollama binds only `127.0.0.1`. This skip-by-default behavior mirrors the
-existing `HebrewRegressionTests.BenchmarkRegression` pattern and keeps CI green on machines
-without Ollama.
+to `::1` (IPv6) while Ollama binds only `127.0.0.1`. The skip keeps CI free of a model
+dependency: on a machine without Ollama, or without the opt-in, both tests are counted as skipped.
 
 ---
 
@@ -60,6 +61,7 @@ per-case and aggregate results.
 From the Tests project directory:
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 cd C:\Users\tomer\source\repos\PageDraft\src\Pagedraft.Api-repo\Pagedraft.Api.Tests
 dotnet test --filter "FullyQualifiedName~ProofreadQuality_RunGoldCases_ReportPrecisionRecallFalsePositive" --logger "console;verbosity=detailed"
 ```
@@ -94,6 +96,7 @@ does not abort the whole run.
 ### Default run (built-in shortlist)
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 cd C:\Users\tomer\source\repos\PageDraft\src\Pagedraft.Api-repo\Pagedraft.Api.Tests
 dotnet test --filter "FullyQualifiedName~ProofreadQuality_ModelBakeoff_ReportTable" --logger "console;verbosity=detailed"
 ```
@@ -109,6 +112,7 @@ Default models (when `PROOFREAD_BAKEOFF_MODELS` is not set):
 Set `PROOFREAD_BAKEOFF_MODELS` to a comma-separated list of Ollama model tags before running:
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 $env:PROOFREAD_BAKEOFF_MODELS = "qwen2.5:14b,gemma3:12b"
 cd C:\Users\tomer\source\repos\PageDraft\src\Pagedraft.Api-repo\Pagedraft.Api.Tests
 dotnet test --filter "FullyQualifiedName~ProofreadQuality_ModelBakeoff_ReportTable" --logger "console;verbosity=detailed"
@@ -291,6 +295,7 @@ garbled or has mixed directionality that does not reflect the original source, d
 After adding one or more cases, re-run the single-model scorer:
 
 ```powershell
+$env:PAGEDRAFT_RUN_LIVE_MODEL = "1"
 cd C:\Users\tomer\source\repos\PageDraft\src\Pagedraft.Api-repo\Pagedraft.Api.Tests
 dotnet test --filter "FullyQualifiedName~ProofreadQuality_RunGoldCases_ReportPrecisionRecallFalsePositive" --logger "console;verbosity=detailed"
 ```
