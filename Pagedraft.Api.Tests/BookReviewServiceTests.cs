@@ -1829,16 +1829,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, afterBuild2.Count);
     }
 
-    // ONE REBUILD, SCOPED DELETE. Each cell seeds still-open rows, runs ONE windowed build over the given window
-    // outputs, and checks which rows the delete pass kept (BookFindingReconciler.IsVanishedOpenDeletable):
-    //   - a window counts as reviewed only when it PRODUCED findings; a failed call (unparseable or absent output)
-    //     and a truncation to `{}` (which parses to an EMPTY list) are both unreviewed;
-    //   - an anchored row is deleted only when every REAL chapter it names was reviewed; a phantom anchor (an
-    //     order the book does not have) carries no weight either way, so it neither keeps a row alive nor blocks
-    //     the delete of a row whose real anchors were all reviewed;
-    //   - a no-anchor (book-wide) row is deleted only when the build reviewed every chapter it COULD review; a
-    //     genuinely empty chapter is never windowed, so it is out of that set, and chapter 0 being reviewed
-    //     proves nothing about a book-wide row.
+    // A phantom anchor is an order the book does not have; an empty chapter is never windowed.
     [Theory]
     [MemberData(nameof(ScopedDeleteCellNames))]
     public async Task BuildBookReviewAsync_Windowed_OneRebuild_ScopedDeleteKeepsExactlyTheRowsItCannotRetract(string cell)
@@ -2111,9 +2102,6 @@ public class BookReviewServiceTests
         Assert.Single(rows, f => f.Rationale == "Prior ch1 finding");
     }
 
-    // The CLASSIFIER itself, in isolation: the three shapes a window call can come back as, and the ONE that
-    // licenses the destructive delete. `{}` and `{"findings":[]}` are the same thing to the parser, which is exactly
-    // why "empty" cannot mean "clean".
     [Fact]
     public void WindowOutcomes_Classify_OnlyAWindowThatProducedFindingsCountsAsReviewed()
     {
@@ -2208,10 +2196,7 @@ public class BookReviewServiceTests
         Assert.Equal(2, rows.Count);
     }
 
-    // ONE CASING POLICY. A row whose Status reads "Open" is counted as OPEN by the status probe
-    // (FindingStatusPartition is case-insensitive, deliberately: the SQL column is CI-collated and a differently-cased
-    // value carries no author decision). The persist step's user-acted check routes through FindingStatusPartition
-    // too; an Ordinal check would read that row as user-acted and keep it forever while the spine reports it open.
+    // FindingStatusPartition is case-insensitive because the SQL column is CI-collated: "Open" is open.
     [Fact]
     public async Task BuildBookReviewAsync_VanishedOpenRow_IsDeletedRegardlessOfStatusCasing()
     {
@@ -2277,8 +2262,6 @@ public class BookReviewServiceTests
         Assert.NotEmpty(rows); // the six per-dimension findings persisted
     }
 
-    // IDEMPOTENCE: re-persisting the SAME incoming set does not grow the row count (and does not re-insert rows:
-    // the same Ids are refreshed in place).
     [Fact]
     public async Task BuildBookReviewAsync_Windowed_RebuildingTheSameFindings_DoesNotGrowTheRowCount()
     {

@@ -110,8 +110,8 @@ public class BookReviewQualityTests
         Skip.IfNot(await IsOllamaReachableAsync(),
             $"Ollama not reachable at {OllamaBaseUrl}. This whole-book review benchmark needs a live model.");
 
-        var books = LoadGold();
-        LiveRunGate.FailUnless(books.Length > 0, "No mini-books in book-review-gold.json.");
+        var (books, goldProblem) = LoadGold();
+        LiveRunGate.FailUnless(goldProblem is null && books.Length > 0, goldProblem ?? "No mini-books in the gold files.");
 
         var model = ResolveModel();
         var router = CreateRouter(model);
@@ -569,25 +569,14 @@ public class BookReviewQualityTests
         return string.IsNullOrWhiteSpace(raw) ? DefaultBookReviewModel : raw.Trim();
     }
 
-    private static GoldBook[] LoadGold()
-    {
-        // The gold set is split across TWO files so neither grows unwieldy: the mini-book set
-        // (book-review-gold.json) and the LARGE windowed-coverage book (book-review-gold-large.json,
-        // a 48-chapter book whose summed briefs exceed the ~8192-token budget several times over).
-        // BOTH are copied to the test bin (TestData\** in the .csproj). Load and concatenate both; each
-        // file's first array element is a {_README/_hebrewValidation} metadata note (no chapters) that the
-        // chapter-count filter drops, so iteration only ever sees real books.
-        var books = new List<GoldBook>();
-        foreach (var fileName in new[] { "book-review-gold.json", "book-review-gold-large.json" })
-        {
-            var path = Path.Combine(AppContext.BaseDirectory, "TestData", fileName);
-            if (!File.Exists(path)) continue;
-            var raw = JsonSerializer.Deserialize<GoldBook[]>(File.ReadAllText(path), GoldOpts);
-            if (raw == null) continue;
-            books.AddRange(raw.Where(b => b.Chapters is { Count: > 0 }));
-        }
-        return books.ToArray();
-    }
+    private static readonly string[] GoldFileNames = { "book-review-gold.json", "book-review-gold-large.json" };
+
+    // Each file is judged on its own; the first array element of each is a metadata note with no
+    // chapters, which the chapter-count filter drops.
+    private static (GoldBook[] Books, string? Problem) LoadGold() =>
+        GoldFileSet.LoadEach<GoldBook>(
+            Path.Combine(AppContext.BaseDirectory, "TestData"), GoldFileNames, GoldOpts,
+            b => b.Chapters is { Count: > 0 });
 
     private sealed class GoldBook
     {
