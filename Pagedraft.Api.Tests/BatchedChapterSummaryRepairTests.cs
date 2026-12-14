@@ -19,35 +19,26 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// s2 — the BATCHED chapter-summary repair pass
-/// (<see cref="BookIntelligenceService.SummarizeChaptersCoreAsync"/>).
+/// The BATCHED chapter-summary repair pass (<see cref="BookIntelligenceService.SummarizeChaptersCoreAsync"/>).
+/// The dynamic term repair (<c>Ai:FeatureModels:TermRepair</c>) and Summarization route to different models,
+/// so on a single-GPU host with <c>OLLAMA_MAX_LOADED_MODELS=1</c> a per-chapter summarize -> repair -> persist
+/// loop swaps models on every leaking chapter (docs/ANALYSIS_OUTPUT_REPAIR.md section 19). The pass DEFERS the
+/// repair calls without MERGING them: each foreign run keeps its own span-scoped call, prompt and re-detect
+/// validation. What the reordering can break is what these tests pin: correlation by identity, the persist
+/// boundary and checkpoint windows, the skip guards, the dual-surface contract, and the per-chapter fail-safe.
 ///
-/// The defect: the dynamic term repair routes to <c>Ai:FeatureModels:TermRepair</c> (gemma4:12b) while
-/// Summarization routes to qwen3.5:9b. On a single-GPU host with <c>OLLAMA_MAX_LOADED_MODELS=1</c> the old
-/// per-chapter <c>summarize -> repair -> persist</c> loop EVICTED the summarization model and cold-loaded the
-/// ~7 GB repair model on every leaking chapter (measured 21-23 s each), then evicted it back. K leaking
-/// chapters cost K swaps.
-///
-/// The fix DEFERS the repair calls, it does not MERGE them: every foreign run still gets its own isolated
-/// span-scoped model call with the identical prompt and the identical validation-by-re-detect, so repair
-/// quality is unchanged BY CONSTRUCTION. What reordering CAN break is what these tests pin:
-/// correlation-by-identity, the persist boundary, the two skip guards, the dual-surface contract, and the
-/// per-chapter fail-safe.
-///
-/// Everything here is DETERMINISTIC: a mocked <see cref="IAiRouter"/> supplies both the chapter summaries and
-/// the term-repair replacements, and the REAL detect/classify/splice engine runs. No GPU, no Ollama.
+/// Deterministic: a mocked <see cref="IAiRouter"/> supplies both the chapter summaries and the term-repair
+/// replacements, and the REAL detect/classify/splice engine runs. No GPU, no Ollama.
 /// </summary>
 public class BatchedChapterSummaryRepairTests
 {
-    // ── Fixtures ─────────────────────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// A Hebrew summary whose FIRST token is a Title-Case Latin name. Sentence-initial is deliberate:
-    /// ForeignRunClassifier rule 7 spares a Title-Case Latin run only MID-sentence, so with an empty book
-    /// entity set this run is classified REPAIR and reaches the term-repair model — which is what makes a
-    /// "leaking chapter" reproducible without a real model. The Hebrew tail carries a per-chapter MARKER
-    /// (e.g. "פרק בית") that the span-scoped repair must leave byte-identical, so a mis-correlated summary
-    /// is detectable by the marker alone.
+    /// A Hebrew summary whose FIRST token is a Title-Case Latin name. Value-initial is deliberate:
+    /// ForeignRunClassifier spares a Title-Case Latin run mid-sentence (rule 7) or at a line head (rule 7b), but
+    /// not at the start of the value, so with an empty book entity set this run is classified REPAIR and reaches
+    /// the term-repair model, a "leaking chapter" without a real model. The Hebrew tail carries a per-chapter
+    /// MARKER (e.g. "פרק בית") that the span-scoped repair must leave byte-identical, so a mis-correlated
+    /// summary is detectable by the marker alone.
     /// </summary>
     private static string LeakingSummary(string latinName, string hebrewMarker)
         => $"{latinName} נכנס אל החדר האפל ומצא את המכתב. סיכום {hebrewMarker}.";
@@ -79,17 +70,12 @@ public class BatchedChapterSummaryRepairTests
     };
 
     /// <summary>
-    /// One router serving BOTH roles, distinguished by <see cref="AiRequest.TaskType"/>:
-    /// <c>Summarization</c> returns the per-chapter canned summary (keyed on the chapter body text);
-    /// <c>TermRepair</c> returns a Hebrew replacement for the marked span (keyed on the Latin name inside the
-    /// marked value). Every call is appended to <paramref name="callLog"/> in order, which is how the
-    /// "all summaries before any repair" assertion is made.
+    /// One router serving BOTH roles by <see cref="AiRequest.TaskType"/>: <c>Summarization</c> returns the canned
+    /// summary keyed on the chapter body text; <c>TermRepair</c> returns a Hebrew replacement keyed on the Latin
+    /// name in the marked value. Every call is appended to <paramref name="callLog"/> in order.
     /// </summary>
-    /// <param name="onSummarize">
-    /// Side effect run WHILE a Summarization request is being answered, before its reply is produced. This is
-    /// the same side-effecting-fake technique <see cref="ThrowOnNthAccessAiOptions"/> uses: it lets a test
-    /// mutate state "concurrently" with the pass, deterministically and without threads.
-    /// </param>
+    /// <param name="onSummarize">Runs WHILE a Summarization request is answered, before its reply, so a test can
+    /// mutate state "concurrently" with the pass, deterministically and without threads.</param>
     private static Mock<IAiRouter> BuildRouter(
         IReadOnlyDictionary<string, string> summaryByChapterText,
         IReadOnlyDictionary<string, string> replacementByLatinName,
@@ -102,10 +88,9 @@ public class BatchedChapterSummaryRepairTests
         mock.Setup(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AiRequest req, CancellationToken _) =>
             {
-                // be-c04: the STRUCTURED chapter-brief request (ChapterBriefService) is also a Summarization
-                // task; JsonMode is the discriminator - UnifiedAnalysisService never sets it for
-                // AnalysisType.Summarization (only LineEdit / LinguisticAnalysis), and the brief request
-                // always sets it.
+                // The STRUCTURED chapter-brief request (ChapterBriefService) is also a Summarization task;
+                // JsonMode tells them apart: UnifiedAnalysisService sets it only for LineEdit and
+                // LinguisticAnalysis, and the brief request always sets it.
                 if (structuredBriefJson is not null && req.JsonMode)
                 {
                     callLog.Add("brief");
@@ -152,11 +137,9 @@ public class BatchedChapterSummaryRepairTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        // A FIXED database name (evaluated ONCE here, not per DbContext) so a child DI scope - which
-        // ChapterBriefService.BuildBookChapterBriefsAsync creates per chapter - shares the SAME in-memory
-        // store, mirroring SQL Server where every scope points at one physical database. Leaving
-        // Guid.NewGuid() inside the options lambda gives each scope its OWN empty database, which is not a
-        // shape any deployment has.
+        // One name, evaluated here and not per DbContext, so the per-chapter child scopes of
+        // BuildBookChapterBriefsAsync share one in-memory store, as on SQL Server. Guid.NewGuid() inside the
+        // options lambda would give each scope its own empty database.
         var dbName = Guid.NewGuid().ToString();
         services.AddDbContext<AppDbContext>(opt => opt.UseInMemoryDatabase(dbName));
 
@@ -195,7 +178,7 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>Seeds a Hebrew book with <paramref name="chapterCount"/> chapters and NO ChunkSummary rows, so
-    /// every chapter is eligible (both skip guards pass).</summary>
+    /// every chapter is eligible (every skip guard passes).</summary>
     private static async Task<(Guid BookId, List<Chapter> Chapters)> SeedBookAsync(AppDbContext db, int chapterCount)
     {
         var bookId = Guid.NewGuid();
@@ -215,19 +198,14 @@ public class BatchedChapterSummaryRepairTests
         return (bookId, chapters);
     }
 
-    // ── (1) THE BATCHING PIN: every summarization, then every repair, then ONE persist ────────────────────
-
     /// <summary>
-    /// THE core regression. Three chapters, ALL leaking. The router call log must be
-    /// <c>summarize x3</c> then <c>repair x3</c> — never interleaved — and the FIRST SaveChanges must land
-    /// AFTER the last repair.
+    /// Three chapters, ALL leaking. The router call log must be <c>summarize x3</c> then <c>repair x3</c>, never
+    /// interleaved, and the FIRST SaveChanges must land AFTER the last repair. The ordering is the GPU win (the
+    /// repair model loads once instead of three times); the save position means un-repaired prose is never
+    /// persisted, not even transiently.
     ///
-    /// This is both halves of the fix in one assertion: the ordering is the GPU win (the repair model loads
-    /// once instead of three times), and the save position is non-negotiable (ii) — un-repaired prose is
-    /// never persisted, not even transiently.
-    ///
-    /// REVERT-VERIFY: against the old per-chapter <c>summarize -> repair -> persist</c> loop the log is
-    /// <c>summarize, repair, save, summarize, repair, save, ...</c> and both assertions fail.
+    /// REVERT-VERIFY: a per-chapter <c>summarize -> repair -> persist</c> loop logs
+    /// <c>summarize, repair, save, summarize, repair, save, ...</c> and fails.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_SummarizesEveryChapterBeforeAnyRepair_AndPersistsOnlyAtTheEnd()
@@ -261,18 +239,15 @@ public class BatchedChapterSummaryRepairTests
             callLog);
     }
 
-    // ── (2) CORRELATION: a leak in only SOME chapters lands on the RIGHT chapters ─────────────────────────
-
     /// <summary>
-    /// Four chapters, leaking in chapters 1 and 3 ONLY, and — critically — chapter 0 is SKIPPED (its summary
-    /// is fresh). That makes the buffered position and the chapter position DIVERGE: buffered item 0 belongs
-    /// to chapter 1, item 1 to chapter 2, item 2 to chapter 3. Any correlation that used the buffered INDEX
-    /// against the chapter list would land every summary one chapter early, so this test would fail — which
-    /// is what makes it a real pin of non-negotiable (i) rather than a tautology.
+    /// Four chapters, leaking in chapters 1 and 3 ONLY, and chapter 0 SKIPPED (its summary is fresh), so the
+    /// buffered position and the chapter position DIVERGE: buffered item 0 belongs to chapter 1, item 1 to
+    /// chapter 2, item 2 to chapter 3. A correlation by buffered INDEX against the chapter list would land every
+    /// summary one chapter early.
     ///
-    /// Each summary also carries a Hebrew marker naming its own chapter, so a mis-landed summary is visible
-    /// even though the repair rewrote part of the text (a content match could not be used for correlation —
-    /// the repair changes the content — which is exactly why identity is the only sound key).
+    /// Each summary carries a Hebrew marker naming its own chapter, so a mis-landed summary is visible even
+    /// though the repair rewrote part of the text. The repair changes the content, so identity, not a content
+    /// match, is the correlation key.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_LeakInSomeChapters_RepairsLandOnTheirOwnChapters()
@@ -333,20 +308,17 @@ public class BatchedChapterSummaryRepairTests
         Assert.DoesNotContain("מרלו", row3);
         Assert.DoesNotContain(Marker(1), row3);
 
-        // Exactly three summaries (chapter 0 skipped) and two repair calls — one per leaking chapter,
-        // deferred but never merged.
+        // Exactly three summaries (chapter 0 skipped) and two repair calls, one per leaking chapter: deferred
+        // but never merged.
         Assert.Equal(3, callLog.Count(c => c == "summarize"));
         Assert.Equal(2, callLog.Count(c => c == "repair"));
     }
 
-    // ── (3) THE PRE-REPAIR TEST SEAM: over-rewrite 0, asserted deterministically ──────────────────────────
-
     /// <summary>
-    /// The pre-repair summary is observable NOWHERE in production (DynamicTermRepairService.LogSpan logs
-    /// offsets/latency only — "NO run text / replacement / value is ever logged"), which made the plan's
-    /// over-rewrite-0 assertion unverifiable. The batch buffers the un-repaired text in memory, so
-    /// <see cref="BookIntelligenceService.ChapterSummaryOutcome"/> can hand the (pre, post) PAIR to a test.
-    /// It is a return value, never a log line — no book prose is logged at any level.
+    /// The pre-repair summary is observable nowhere in production (DynamicTermRepairService.LogSpan logs
+    /// offsets and latency, never run text), so over-rewrite 0 can only be asserted through
+    /// <see cref="BookIntelligenceService.ChapterSummaryOutcome"/>, which hands the buffered (pre, post) PAIR to
+    /// a test. It is a return value, never a log line.
     ///
     /// The assertion is the span-scope invariant: everything OUTSIDE the repaired run is byte-identical
     /// between the pre-repair and post-repair values, and the persisted row is exactly the post-repair value.
@@ -380,7 +352,7 @@ public class BatchedChapterSummaryRepairTests
         Assert.Equal(clean.PreRepairSummary, clean.PersistedSummary);
 
         // The leaking chapter: exactly the Latin run changed. Substituting the replacement back out of the
-        // repaired text must reproduce the pre-repair text EXACTLY — i.e. over-rewrite 0 outside the span.
+        // repaired text must reproduce the pre-repair text EXACTLY: over-rewrite 0 outside the span.
         var leaked = outcome.Summarized.Single(o => o.ChapterId == chapters[1].Id);
         Assert.Equal(LeakingSummary("Marlow", Marker(1)), leaked.PreRepairSummary);
         Assert.NotEqual(leaked.PreRepairSummary, leaked.PersistedSummary);
@@ -393,14 +365,11 @@ public class BatchedChapterSummaryRepairTests
         Assert.Equal(leaked.PersistedSummary, row.SummaryText);
     }
 
-    // ── (4) PER-CHAPTER FAIL-SAFE ────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Non-negotiable (v), through the REAL fail-safe chain: the term-repair model throws for ONE chapter's
-    /// span. DynamicTermRepairService swallows it (span-scoped fail-safe), so that chapter persists
-    /// UN-repaired — and, crucially for batching, the other two chapters still persist REPAIRED. Before
-    /// batching this was free (earlier chapters were already saved); now every chapter is in flight when the
-    /// fault happens, so "the others survive" is a real new invariant.
+    /// Through the REAL fail-safe chain: the term-repair model throws for ONE chapter's span.
+    /// DynamicTermRepairService swallows it (span-scoped fail-safe), so that chapter persists UN-repaired, and
+    /// the other two still persist REPAIRED: every chapter of the window is in flight, unsaved, when the fault
+    /// happens.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_TermRepairFaultOnOneChapter_LeavesThatChapterUnrepaired_AndKeepsTheOthers()
@@ -439,11 +408,10 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>
-    /// The belt-and-braces half of (v): a fault that ESCAPES the repair layer entirely (here injected at the
-    /// options read at the very top of ApplyAnalysisRepairAsync, the one seam on that path outside its
-    /// internal try/catch) must still leave only THAT chapter un-repaired. Asserted through the
-    /// <c>RepairFaulted</c> flag as well as the persisted rows, so the fail-safe is observable and not merely
-    /// invisible.
+    /// A fault that ESCAPES the repair layer entirely (injected at the options read at the top of
+    /// ApplyAnalysisRepairAsync, outside its internal try/catch) must still leave only THAT chapter
+    /// un-repaired. Asserted through the <c>RepairFaulted</c> flag as well as the persisted rows, so the
+    /// fail-safe is observable.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_RepairLayerThrows_SwallowedPerChapter_OthersStillRepaired()
@@ -458,11 +426,9 @@ public class BatchedChapterSummaryRepairTests
             replacementByLatinName: new Dictionary<string, string> { ["Marlow"] = "מרלו", ["Rowan"] = "רואן" },
             callLog);
 
-        // Throws on the SECOND read of AiOptions.Value. Read 1 is be-c03's ResolveSummaryBatchWindow, once per
-        // PASS before the window loop (it was read 0 until be-c03 added the checkpoint window, and the
-        // AccessCount assertion below is precisely what caught that shift instead of letting the injected
-        // fault silently relocate). Nothing else on the summarize path reads it, so read 2 is chapter 0's
-        // ApplyAnalysisRepairAsync and chapter 1's read (the third) succeeds.
+        // Throws on the SECOND read of AiOptions.Value. Read 1 is ResolveSummaryBatchWindow, once per pass
+        // before the window loop; nothing else on the summarize path reads it, so read 2 is chapter 0's
+        // ApplyAnalysisRepairAsync and chapter 1's (the third) succeeds.
         var options = new ThrowOnNthAccessAiOptions(
             new AiOptions { BookContextTokenBudget = 1_000_000, AnalysisRepair = ShippedRepairOptions() },
             throwOnAccess: 2);
@@ -492,8 +458,8 @@ public class BatchedChapterSummaryRepairTests
 
     /// <summary>An <see cref="IOptions{TOptions}"/> that throws on the Nth read of <c>Value</c>. Used to
     /// inject a fault that ESCAPES the repair layer's own catch-all stages. <paramref name="exceptionFactory"/>
-    /// chooses WHICH exception (be-c04 needs an <see cref="OperationCanceledException"/>-shaped one there);
-    /// it defaults to the plain non-cancellation fault the earlier tests inject.</summary>
+    /// chooses WHICH exception (the cancellation tests need an <see cref="OperationCanceledException"/>);
+    /// it defaults to a plain non-cancellation fault.</summary>
     private sealed class ThrowOnNthAccessAiOptions : IOptions<AiOptions>
     {
         private readonly AiOptions _value;
@@ -523,26 +489,12 @@ public class BatchedChapterSummaryRepairTests
         }
     }
 
-    // ── (4b) be-c04: CANCELLATION SEMANTICS OF THE PER-CHAPTER FAIL-SAFE ─────────────────────────────────
-
     /// <summary>
-    /// be-c04, THE TIMEOUT MIS-CLASSIFICATION. <c>HttpClient</c> surfaces its OWN timeout as
-    /// <see cref="TaskCanceledException"/>, which IS an <see cref="OperationCanceledException"/>. The phase-2
-    /// fail-safe used to filter on the TYPE alone (<c>ex is not OperationCanceledException</c>), so a
-    /// repair-side timeout - a cold ~21 s TermRepair model load overrunning the Ollama client timeout is the
-    /// measured shape of it - was treated as a USER CANCELLATION and aborted the whole window, costing every
-    /// other chapter in it the summary the fail-safe exists to protect. The token is the discriminator: our
-    /// <c>ct</c> is <see cref="CancellationToken.None"/> here, so nobody asked this pass to stop.
-    ///
-    /// WHY THE FAULT IS INJECTED AT THE OPTIONS READ AND NOT AT THE ROUTER. A <see cref="TaskCanceledException"/>
-    /// thrown by the router on the TermRepair call never reaches this filter at all: it is absorbed by the
-    /// per-span <c>catch (Exception)</c> in <c>DynamicTermRepairService</c> ("keeping original span
-    /// (fail-safe)"), and would be absorbed again by <c>ApplyAnalysisRepairAsync</c>'s stage catches - all of
-    /// which are catch-ALL and therefore swallow OperationCanceledException too. Injecting there would make
-    /// this test pass against BOTH filters, i.e. a vacuous green. The options read at the top of
-    /// <c>ApplyAnalysisRepairAsync</c> is the seam that genuinely ESCAPES the repair layer (the same seam the
-    /// test above uses), so it is the only deterministic way to put an OperationCanceledException in front of
-    /// this filter.
+    /// <c>HttpClient</c> surfaces its OWN timeout as <see cref="TaskCanceledException"/>, an
+    /// <see cref="OperationCanceledException"/>, so the phase-2 fail-safe must test the token, not the type: with
+    /// <c>ct</c> = <see cref="CancellationToken.None"/>, a repair-side timeout degrades one chapter, not the window.
+    /// The fault is injected at the options read at the top of <c>ApplyAnalysisRepairAsync</c>, which escapes the
+    /// repair layer; a router exception would be absorbed by the repair layer's catch-alls and pass either filter.
     ///
     /// REVERT-VERIFY: restore <c>catch (Exception ex) when (ex is not OperationCanceledException)</c> and the
     /// pass throws instead of degrading, failing on the named diagnostic below.
@@ -560,9 +512,9 @@ public class BatchedChapterSummaryRepairTests
             replacementByLatinName: new Dictionary<string, string> { ["Marlow"] = "מרלו", ["Rowan"] = "רואן" },
             callLog);
 
-        // The SAME ordinal as the InvalidOperationException test above (read 1 = be-c03's
-        // ResolveSummaryBatchWindow, once per pass; read 2 = chapter 0's ApplyAnalysisRepairAsync; read 3 =
-        // chapter 1's). Only the exception TYPE differs.
+        // The SAME ordinal as the InvalidOperationException test above (read 1 = ResolveSummaryBatchWindow,
+        // once per pass; read 2 = chapter 0's ApplyAnalysisRepairAsync; read 3 = chapter 1's). Only the
+        // exception TYPE differs.
         var options = new ThrowOnNthAccessAiOptions(
             new AiOptions { BookContextTokenBudget = 1_000_000, AnalysisRepair = ShippedRepairOptions() },
             throwOnAccess: 2,
@@ -607,16 +559,12 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>
-    /// The other half of be-c04: a GENUINE caller cancellation must still propagate, and the window IN FLIGHT
-    /// must persist nothing. Four chapters, checkpoint window of two. The caller's token is cancelled while
-    /// window 1 is still summarizing, and window 1's first repair then raises an
-    /// <see cref="OperationCanceledException"/> at the one seam that escapes the repair layer. Because
-    /// <c>ct.IsCancellationRequested</c> is now true, the filter does NOT match and the pass aborts.
-    ///
-    /// The "persists NOTHING" claim is scoped to the window IN FLIGHT on purpose: window 0 was committed
-    /// BEFORE the cancel, after its own complete repair pass, and it staying committed is exactly be-c03's
-    /// checkpoint guarantee - not a leak of un-repaired prose. Both halves are asserted here so a future
-    /// change cannot satisfy one by breaking the other.
+    /// A GENUINE caller cancellation must still propagate, and the window IN FLIGHT must persist nothing. Four
+    /// chapters, window of two: the token is cancelled while window 1 summarizes, and window 1's first repair
+    /// then raises an <see cref="OperationCanceledException"/> at the seam that escapes the repair layer; with
+    /// <c>ct.IsCancellationRequested</c> true the filter does NOT match and the pass aborts. Window 0, committed
+    /// after its own repair pass, stays committed (the checkpoint guarantee, not a leak of un-repaired prose);
+    /// both halves are asserted so a change cannot satisfy one by breaking the other.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_RepairThrowsWhileTokenIsCancelled_Propagates_AndTheInFlightWindowPersistsNothing()
@@ -673,11 +621,11 @@ public class BatchedChapterSummaryRepairTests
         var rows = await db.ChunkSummaries.AsNoTracking()
             .Where(cs => cs.BookId == bookId).ToListAsync();
 
-        // (i) The window IN FLIGHT persisted NOTHING - not a half-repaired row, not an un-repaired one.
+        // (i) The window IN FLIGHT persisted NOTHING: not a half-repaired row, not an un-repaired one.
         Assert.DoesNotContain(rows, cs => cs.ChapterId == chapters[2].Id);
         Assert.DoesNotContain(rows, cs => cs.ChapterId == chapters[3].Id);
 
-        // (ii) ...and the window committed BEFORE the cancel is untouched and fully repaired (be-c03).
+        // (ii) ...and the window committed BEFORE the cancel is untouched and fully repaired.
         Assert.Equal(2, rows.Count);
         foreach (var (chapterIndex, latin, hebrew) in new[] { (0, "Marlow", "מרלו"), (1, "Rowan", "רואן") })
         {
@@ -693,12 +641,10 @@ public class BatchedChapterSummaryRepairTests
             callLog);
     }
 
-    // ── (5) BOTH SKIP GUARDS STILL FIRE, BEFORE THE CHAPTER IS SUMMARIZED ────────────────────────────────
-
     /// <summary>
-    /// Non-negotiable (iii). A FRESH row (CreatedAt >= Chapter.UpdatedAt) and a USER-EDITED row are both
-    /// skipped, and skipped BEFORE any model call — so a guarded chapter still costs zero summarization
-    /// calls and zero repair calls. Only the one eligible chapter is summarized and persisted.
+    /// A FRESH row (non-blank text, CreatedAt >= Chapter.UpdatedAt) and a USER-EDITED row are both skipped, BEFORE any model
+    /// call, so a guarded chapter costs zero summarization and zero repair calls. Only the one eligible chapter
+    /// is summarized and persisted.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_KeepsBothSkipGuards_AheadOfTheModelCall()
@@ -753,7 +699,7 @@ public class BatchedChapterSummaryRepairTests
             outcome.Skipped);
         Assert.Equal(chapters[2].Id, Assert.Single(outcome.Summarized).ChapterId);
 
-        // Exactly ONE model call in the whole pass — the guards ran before it, not after.
+        // Exactly ONE model call in the whole pass: the guards ran before it, not after.
         Assert.Equal(new[] { "summarize" }, callLog);
 
         var rows = await db.ChunkSummaries.AsNoTracking()
@@ -764,13 +710,11 @@ public class BatchedChapterSummaryRepairTests
         Assert.Equal(CleanSummary(Marker(2)), rows[chapters[2].Id].SummaryText);
     }
 
-    // ── (5b) THE THIRD SKIP GUARD: EMPTY/WHITESPACE ContentText ─────────────────────────────────────────
-
     /// <summary>
-    /// be-f05: the whitespace-only <c>ContentText</c> guard (evaluated before the other two, and before any
-    /// model call) had no direct test. One chapter's content is whitespace-only, the other is normal, so the
-    /// blank chapter must land in <c>outcome.Skipped</c> as <see cref="BookIntelligenceService.ChapterSkipReason.NoContent"/>,
-    /// cost zero router calls, and leave no <see cref="ChunkSummary"/> row behind.
+    /// The whitespace-only <c>ContentText</c> guard, evaluated before the other two and before any model call.
+    /// One chapter's content is whitespace-only, the other is normal, so the blank chapter must land in
+    /// <c>outcome.Skipped</c> as <see cref="BookIntelligenceService.ChapterSkipReason.NoContent"/>, cost zero
+    /// router calls, and leave no <see cref="ChunkSummary"/> row behind.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_WhitespaceOnlyContentText_SkippedAsNoContent_ZeroCalls_NoRowCreated()
@@ -798,23 +742,19 @@ public class BatchedChapterSummaryRepairTests
 
         Assert.Equal(chapters[1].Id, Assert.Single(outcome.Summarized).ChapterId);
 
-        // Zero router calls attributable to the blank chapter — the ONLY call in the whole pass is the
-        // normal chapter's summarize (no repair needed for the clean summary).
+        // Zero router calls for the blank chapter: the only call in the whole pass is the normal chapter's
+        // summarize (the clean summary needs no repair).
         Assert.Equal(new[] { "summarize" }, callLog);
 
         var rowExists = await db.ChunkSummaries.AnyAsync(cs => cs.ChapterId == chapters[0].Id);
         Assert.False(rowExists);
     }
 
-    // ── (5c) THE ALL-SKIPPED PASS: NO SaveChanges AT ALL ─────────────────────────────────────────────────
-
     /// <summary>
-    /// be-f05: <c>if (persisted.Count > 0) await _db.SaveChangesAsync(ct)</c> (the gate be-c02 narrowed from
-    /// "anything was summarized" to "anything was actually WRITTEN") means a pass in which EVERY chapter is
-    /// skipped must issue NO <c>SaveChanges</c> call at all — not an empty no-op save, none.
-    /// Both chapters are seeded with a fresher-than-the-chapter <see cref="ChunkSummary"/> row (the existing
-    /// freshness idiom), so every chapter takes the <see cref="BookIntelligenceService.ChapterSkipReason.Fresh"/>
-    /// guard and phase 2/3 never run.
+    /// The persist is gated on what was actually WRITTEN (<c>if (persisted.Count > 0)</c>), so a pass in which
+    /// EVERY chapter is skipped issues NO <c>SaveChanges</c> call at all, not even an empty one. Both chapters
+    /// are seeded with a fresher-than-the-chapter <see cref="ChunkSummary"/> row, so every chapter takes the
+    /// <see cref="BookIntelligenceService.ChapterSkipReason.Fresh"/> guard and phases 2 and 3 do nothing.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_AllChaptersSkipped_IssuesNoSaveChanges_AndSummarizedIsEmpty()
@@ -861,8 +801,6 @@ public class BatchedChapterSummaryRepairTests
         Assert.DoesNotContain("repair", callLog);
     }
 
-    // ── (5d) THE FIRST BUILD: A ROW CREATED BY THE STRUCTURED WRITER IS NOT A WRITTEN FLAT SUMMARY ───────
-
     /// <summary>A complete, non-degenerate structured brief the mocked router returns for the STRUCTURED
     /// (JsonMode) request, so ChapterBriefService actually persists a row instead of degrading to null.</summary>
     private const string ValidStructuredBriefJson = """
@@ -876,22 +814,14 @@ public class BatchedChapterSummaryRepairTests
         """;
 
     /// <summary>
-    /// be-c04 (P1 finding 8). The Q4-A fold runs phase 1 (ChapterBriefService - the STRUCTURED brief) before
-    /// phase 2 (this flat path). Phase 1 INSERTS the shared <see cref="ChunkSummary"/> row with an empty flat
-    /// SummaryText, and AppDbContext's SaveChanges override stamps <c>CreatedAt = UtcNow</c> on the Add - so
-    /// the row is born with a NOW stamp on the FLAT surface's freshness column while the flat surface itself
-    /// is empty. Under a stamp-only guard EVERY chapter of a first build was then skipped as
-    /// <see cref="BookIntelligenceService.ChapterSkipReason.Fresh"/> and the flat summary was never written
-    /// for the whole book - the work the retired circular-arrow button used to do, and what makes the
-    /// inputs-to-this-build card fall back to the read-only structured digest for every chapter.
-    ///
-    /// The two writers are REAL here (no seeded row, no hand-stamped CreatedAt): phase 1 is
-    /// <see cref="ChapterBriefService.BuildBookChapterBriefsAsync"/> and phase 2 is the method under test, so
-    /// the row and its stamp are produced by the shipped code path, not by the fixture.
+    /// The STRUCTURED brief build (<see cref="ChapterBriefService.BuildBookChapterBriefsAsync"/>, real here, as
+    /// is the flat build under test) INSERTS the shared <see cref="ChunkSummary"/> row with an empty flat
+    /// SummaryText, and AppDbContext's SaveChanges override stamps <c>CreatedAt = UtcNow</c> on the Add: the
+    /// flat surface's freshness stamp is NOW while the flat surface is empty. A stamp-only guard would skip
+    /// every chapter of a first build as <see cref="BookIntelligenceService.ChapterSkipReason.Fresh"/>.
     ///
     /// REVERT-VERIFY: drop the <c>!string.IsNullOrWhiteSpace(existing.SummaryText)</c> conjunct from the
-    /// phase-1 freshness guard and this goes RED on the flat-summary assertion (both chapters come back as
-    /// Fresh skips with an empty SummaryText and zero summarize calls).
+    /// phase-1 freshness guard and the flat-summary assertion fails (both chapters skip as Fresh).
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_RowCreatedByTheStructuredBriefWriter_StillWritesTheFlatSummary()
@@ -911,13 +841,13 @@ public class BatchedChapterSummaryRepairTests
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapters) = await SeedBookAsync(db, 2);
 
-        // ── Phase 1: the STRUCTURED brief build creates the rows (flat surface left empty by design) ──
+        // The STRUCTURED brief build creates the rows (flat surface left empty by design).
         var briefResult = await provider.GetRequiredService<ChapterBriefService>()
             .BuildBookChapterBriefsAsync(bookId, "he", CancellationToken.None);
         Assert.Equal(2, briefResult.BuiltChapters);
 
-        // The precondition this regression is about: a row exists, its CreatedAt is at/after the chapter's
-        // last edit, and the flat summary is EMPTY.
+        // The precondition: a row exists, its CreatedAt is at/after the chapter's last edit, and the flat
+        // summary is EMPTY.
         var afterPhase1 = await db.ChunkSummaries.AsNoTracking()
             .Where(cs => cs.BookId == bookId).ToDictionaryAsync(cs => cs.ChapterId);
         Assert.Equal(2, afterPhase1.Count);
@@ -930,7 +860,7 @@ public class BatchedChapterSummaryRepairTests
 
         callLog.Clear();
 
-        // ── Phase 2: the flat path must NOT read those rows as fresh ──
+        // The flat path must NOT read those rows as fresh.
         var outcome = await provider.GetRequiredService<BookIntelligenceService>()
             .SummarizeChaptersCoreAsync(bookId, "he", CancellationToken.None);
 
@@ -943,7 +873,7 @@ public class BatchedChapterSummaryRepairTests
         var rows = await db.ChunkSummaries.AsNoTracking()
             .Where(cs => cs.BookId == bookId).ToDictionaryAsync(cs => cs.ChapterId);
 
-        // THE ASSERTION THAT NAMES THE DEFECT: every chapter of a first-ever build ends with flat prose.
+        // Every chapter of a first-ever build ends with flat prose.
         Assert.Equal(CleanSummary(Marker(0)), rows[chapters[0].Id].SummaryText);
         Assert.Equal(CleanSummary(Marker(1)), rows[chapters[1].Id].SummaryText);
 
@@ -969,14 +899,10 @@ public class BatchedChapterSummaryRepairTests
         Assert.Empty(callLog);
     }
 
-    // ── (5e) THE SECOND INSTANCE: A FLAT SUMMARY BLANKED BY THE LANGUAGE FLIP MUST REBUILD ───────────────
-
     /// <summary>
-    /// be-c04, the pre-Q4-A instance of the same defect. ChapterBriefService's language-flip guard BLANKS a
-    /// stale-locale <c>SummaryText</c> and its own comment promises "the flat path (SummarizeChaptersAsync)
-    /// rebuilds it for the new locale when needed". It does not own <c>CreatedAt</c> and does not touch it, so
-    /// under a stamp-only guard the blanked row read as Fresh forever and the new-locale prose was never
-    /// rebuilt - the promise was false. This pins it true.
+    /// ChapterBriefService's language-flip guard BLANKS a stale-locale <c>SummaryText</c> and relies on this
+    /// path to rebuild it for the new locale. The flip does not own or touch <c>CreatedAt</c>, so under a
+    /// stamp-only freshness guard the blanked row would read Fresh forever and never be rebuilt.
     ///
     /// REVERT-VERIFY: drop the same conjunct and the row keeps the empty SummaryText the flip left behind.
     /// </summary>
@@ -1032,13 +958,11 @@ public class BatchedChapterSummaryRepairTests
         Assert.Null(row.SummaryUserEditedAt);
     }
 
-    // ── (6) THE ChunkSummary DUAL-SURFACE CONTRACT ───────────────────────────────────────────────────────
-
     /// <summary>
-    /// Non-negotiable (iv). The row is shared with the STRUCTURED writer (ChapterBriefService owns
-    /// StructuredJson / StructuredBuiltAt / BuiltWithModel) and the USER-EDIT writer (SummaryUserEdited /
-    /// SummaryUserEditedAt). The batched flat path must write exactly the three flat columns — SummaryText,
-    /// Language (NORMALIZED, "en-US" -> "en"), CreatedAt — and orphan neither companion surface.
+    /// The row is shared with the STRUCTURED writer (ChapterBriefService owns StructuredJson /
+    /// StructuredBuiltAt / BuiltWithModel) and the USER-EDIT writer (SummaryUserEdited / SummaryUserEditedAt).
+    /// The batched flat path must write exactly the three flat columns (SummaryText, Language NORMALIZED
+    /// "en-US" -> "en", CreatedAt) and orphan neither companion surface.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_WritesOnlyTheFlatSurface_AndNormalizesTheLocale()
@@ -1088,30 +1012,15 @@ public class BatchedChapterSummaryRepairTests
         Assert.Null(row.SummaryUserEditedAt);
     }
 
-    // ── (6b) THE FRESHNESS STAMP IS ANCHORED TO SUMMARIZE TIME, NOT PERSIST TIME ─────────────────────────
-
     /// <summary>
-    /// be-c01. Batching moved the CreatedAt write out of "immediately after this chapter's own model call"
-    /// and into phase 3, which runs only after EVERY chapter has been summarized and repaired - minutes later
-    /// on a real book. Because the freshness guard is <c>CreatedAt &gt;= Chapter.UpdatedAt</c>, a chapter the
-    /// user edits DURING the pass (after its own summary was produced, before the batch persists) would get
-    /// <c>CreatedAt &gt; UpdatedAt</c> and be classified fresh PERMANENTLY, pinned forever to a summary of the
-    /// pre-edit text that no automatic pass would ever rebuild.
-    ///
-    /// The concurrent edit is reproduced WITHOUT threads by the side-effecting-fake technique this file
-    /// already uses for <see cref="ThrowOnNthAccessAiOptions"/>: while the router answers the LAST chapter's
-    /// Summarization request, it edits two EARLIER chapters. The <see cref="Thread.Sleep"/> pair is what makes
-    /// the ordering real rather than sub-tick: the edit must land strictly AFTER those chapters' summarize
-    /// stamps and strictly BEFORE the batch persist, and 25 ms clears even a coarse (15.6 ms) system clock.
-    ///
-    /// BOTH persist branches are covered, because CreatedAt is written in two places: chapter 0 already has a
-    /// (stale) ChunkSummary row so it takes the UPDATE branch, chapter 1 has none so it takes the INSERT
-    /// branch - where "leave it to the default" means AppDbContext.SaveChangesAsync stamps PERSIST time, the
-    /// same defect by another route.
-    ///
-    /// REVERT-VERIFY: restore <c>existing.CreatedAt = DateTimeOffset.UtcNow</c> (update branch) or drop the
-    /// explicit <c>CreatedAt</c> from the insert, and the corresponding STALE-SKIP assertion below fails - the
-    /// re-run skips the edited chapter as Fresh.
+    /// Phase 3 writes CreatedAt after every chapter of the window is summarized and repaired, so a persist-time
+    /// stamp would make a chapter edited DURING the pass read fresh (<c>CreatedAt &gt;= Chapter.UpdatedAt</c>)
+    /// forever, pinned to its pre-edit summary. While the router answers the LAST chapter, it edits two earlier
+    /// ones; the <see cref="Thread.Sleep"/> pair puts the edit strictly between their summarize stamps and the
+    /// persist (25 ms clears a coarse 15.6 ms clock). Chapter 0 takes the UPDATE branch, chapter 1 the INSERT
+    /// branch, where an unset CreatedAt gets AppDbContext's persist-time stamp.
+    /// REVERT-VERIFY: stamp <c>DateTimeOffset.UtcNow</c> on the update branch, or drop the explicit
+    /// <c>CreatedAt</c> from the insert, and the matching STALE-SKIP assertion below fails.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_ChapterEditedMidPass_StampsSummarizeTime_SoTheNextPassStillReSummarizes()
@@ -1135,7 +1044,7 @@ public class BatchedChapterSummaryRepairTests
         var (bookId, chapters) = await SeedBookAsync(db, 4);
 
         // Chapter 0 already has a STALE row (so the pass takes the UPDATE branch for it); chapter 1 has none
-        // (INSERT branch). The two-step seed is this file's existing freshness idiom.
+        // (INSERT branch).
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId, ChapterId = chapters[0].Id, Language = "he", SummaryText = "סיכום ישן."
@@ -1177,8 +1086,8 @@ public class BatchedChapterSummaryRepairTests
         Assert.Equal(4, first.Summarized.Count);
         Assert.Empty(first.Skipped);
 
-        // (i) Each edited chapter's row carries its SUMMARIZE time, which is EARLIER than the edit - i.e. the
-        //     row is honestly stale, not falsely fresh.
+        // (i) Each edited chapter's row carries its SUMMARIZE time, which is EARLIER than the edit, so the row
+        //     reads stale, not falsely fresh.
         foreach (var editedId in new[] { chapters[0].Id, chapters[1].Id })
         {
             var chapter = await db.Chapters.AsNoTracking().SingleAsync(c => c.Id == editedId);
@@ -1189,8 +1098,8 @@ public class BatchedChapterSummaryRepairTests
                 $"CreatedAt {row.CreatedAt:O} must predate the mid-pass edit at {chapter.UpdatedAt:O}");
         }
 
-        // (ii) THE USER-VISIBLE DEFECT: a second pass must RE-SUMMARIZE both edited chapters rather than skip
-        //      them as fresh. The two untouched chapters are correctly skipped, so the re-run stays targeted.
+        // (ii) A second pass must RE-SUMMARIZE both edited chapters rather than skip them as fresh. The two
+        //      untouched chapters are skipped, so the re-run stays targeted.
         var second = await service.SummarizeChaptersCoreAsync(bookId, "he", CancellationToken.None);
         var reSummarized = second.Summarized.Select(o => o.ChapterId).ToList();
 
@@ -1216,20 +1125,12 @@ public class BatchedChapterSummaryRepairTests
             second.Skipped);
     }
 
-    // ── (6c) THE wb3-c04 CLOBBER GUARD IS RE-CHECKED AGAINST DATABASE TRUTH AT PERSIST TIME ──────────────
-
     /// <summary>
-    /// be-c02, the SILENT USER-CONTENT LOSS. The clobber guard is READ in phase 1 and the write it guards
-    /// happens in phase 3, so batching stretched its check-to-act window from one chapter's model call to the
-    /// WHOLE PASS. <see cref="ChunkSummary"/> carries no concurrency token, so the tracked phase-1 entity is
-    /// written back over anything the PUT-summary path committed in between - losing the user's manual text
-    /// AND leaving <c>SummaryUserEdited</c> true (this path never writes that column), so the row then CLAIMS
-    /// to hold a manual edit while holding machine text and the guard protects the MACHINE text forever.
-    ///
-    /// UPDATE BRANCH: chapter 0 already has a stale, NOT-user-edited row, so it passes both phase-1 guards and
-    /// is summarized; while the LAST chapter is being summarized the user "PUTs" an edit onto chapter 0's row
-    /// (the same side-effecting-router technique the be-c01 test uses, with the same sync-<c>SaveChanges</c>
-    /// so the entity leaves the tracker Unchanged and no auto-stamp fires).
+    /// The clobber guard is read in phase 1 and the write it guards happens in phase 3. <see cref="ChunkSummary"/>
+    /// has no concurrency token, so without a phase-3 re-check the pass would overwrite a PUT-summary edit made
+    /// in between and leave <c>SummaryUserEdited</c> true over machine text. UPDATE BRANCH: chapter 0 has a
+    /// stale, not-user-edited row, so it passes both phase-1 guards; while the LAST chapter is summarized, the
+    /// router "PUTs" an edit onto chapter 0's row (sync <c>SaveChanges</c>, so no auto-stamp fires).
     ///
     /// REVERT-VERIFY: drop the phase-3 re-check and the SummaryText assertion below fails with the machine
     /// summary in place of the user sentinel.
@@ -1302,7 +1203,7 @@ public class BatchedChapterSummaryRepairTests
             outcome.Skipped);
         Assert.Equal(chapters[1].Id, Assert.Single(outcome.Summarized).ChapterId);
 
-        // The other chapter still persisted normally - one poisoned row does not cost the batch.
+        // The other chapter still persisted normally: one withheld row does not cost the batch.
         var other = await db.ChunkSummaries.AsNoTracking().SingleAsync(cs => cs.ChapterId == chapters[1].Id);
         Assert.Equal(CleanSummary(Marker(1)), other.SummaryText);
     }
@@ -1310,11 +1211,10 @@ public class BatchedChapterSummaryRepairTests
     /// <summary>
     /// The INSERT-BRANCH MIRROR of the case above. A chapter with NO row in phase 1 can have one by phase 3:
     /// <c>BooksController.UpdateChapterSummary</c> INSERTS a row (its <c>row == null</c> branch) for a chapter
-    /// that was never summarized. ChunkSummary has a UNIQUE index on (BookId, ChapterId) - AppDbContext,
-    /// <c>modelBuilder.Entity&lt;ChunkSummary&gt;</c> - so a blind <c>Add</c> here fails the whole
-    /// <c>SaveChanges</c> on SQL Server and loses the ENTIRE batch, and on the in-memory provider (which does
-    /// not enforce unique indexes) silently duplicates the row instead. Both are asserted below by requiring
-    /// exactly ONE row carrying the user's text.
+    /// that was never summarized. ChunkSummary has a UNIQUE index on (BookId, ChapterId), so a blind <c>Add</c>
+    /// fails the whole <c>SaveChanges</c> on SQL Server and loses the ENTIRE batch, and on the in-memory
+    /// provider (which does not enforce unique indexes) duplicates the row. Requiring exactly ONE row carrying
+    /// the user's text covers both.
     ///
     /// REVERT-VERIFY: drop the phase-3 re-check and this fails on the row count (two rows for one chapter).
     /// </summary>
@@ -1379,15 +1279,12 @@ public class BatchedChapterSummaryRepairTests
         Assert.Equal(chapters[1].Id, Assert.Single(outcome.Summarized).ChapterId);
     }
 
-    // ── (7) THE OPT-OUT SEAM IS NOT REACHABLE BY ACCIDENT, AND EVERY OTHER CALLER STILL REPAIRS ───────────
-
     /// <summary>
-    /// Non-negotiable (vi). The deferred (repair-less) seam must NOT be a general, publicly reachable
-    /// "raw without repair" path — that is the exact bug class this feature has already shipped twice (the
-    /// glossary skipped RunRawAsync; then the entity lever skipped it). Pins the three properties that make
-    /// it hard to reach by accident: both members are <c>internal</c>, the carrier type is <c>internal</c>,
-    /// and the producer does not return a bare <c>string</c> (so an un-repaired value cannot be persisted
-    /// where a finished summary is expected without a compile error).
+    /// The deferred (repair-less) seam must NOT be a general, publicly reachable "raw without repair" path, or
+    /// a caller can persist prose the repair never saw. Pins the three properties that make it hard to reach by
+    /// accident: both members are <c>internal</c>, the carrier type is <c>internal</c>, and the producer does
+    /// not return a bare <c>string</c> (so an un-repaired value cannot be persisted where a finished summary is
+    /// expected without a compile error).
     /// </summary>
     [Fact]
     public void DeferredRepairSeam_IsInternalOnly_AndCannotBeMistakenForAFinishedResult()
@@ -1418,9 +1315,8 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>
-    /// The other half of (vi): splitting RunRawAsync into producer + consumer must leave the PUBLIC raw seam
-    /// repairing exactly as before — it is now literally the composition of the two halves, so any caller
-    /// that did not opt into deferral still gets the repair.
+    /// The PUBLIC raw seam still repairs: RunRawAsync is the composition of the deferred producer and consumer,
+    /// so any caller that did not opt into deferral gets the repair.
     /// </summary>
     [Fact]
     public async Task RunRawAsync_StillRepairs_AfterTheDeferredSplit()
@@ -1466,12 +1362,10 @@ public class BatchedChapterSummaryRepairTests
         Assert.DoesNotContain("Marlow", result.ResultText);
     }
 
-    // ── (9) be-c03: MONOTONIC PROGRESS across checkpoint windows ──────────────────────────────────────────
-
     /// <summary>The shipped repair configuration with an explicit checkpoint window, so a test can put a
     /// window BOUNDARY inside a book small enough to reason about. Everything else matches
     /// <see cref="ShippedRepairOptions"/>; the default window (10) is above every chapter count in this file,
-    /// which is why every OTHER test here still runs as a single window.</summary>
+    /// so every test that does not use this runs as a single window.</summary>
     private static AnalysisRepairOptions WindowedRepairOptions(int windowChapters)
     {
         var options = ShippedRepairOptions();
@@ -1480,28 +1374,14 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>
-    /// be-c03, the LOST-PROGRESS regression. Four chapters, checkpoint window of two, aborted while the
-    /// SECOND window is summarizing. The first window must already be durably persisted, and the retry must
-    /// re-summarize ONLY the remainder.
+    /// Four chapters, window of two, aborted while the SECOND window summarizes: the first window must already
+    /// be durably persisted and the retry must re-summarize ONLY the remainder. A long book's pass can outlive
+    /// its request (cost per chapter: docs/ANALYSIS_OUTPUT_REPAIR.md section 19), so a single commit at the end
+    /// would never converge. The abort is the router throwing <c>OperationCanceledException</c> for a cancelled
+    /// token, once, so the SAME router serves the retry. Every chapter LEAKS, so what survives must be REPAIRED.
     ///
-    /// Why this matters and why "a re-run is idempotent" was not a sufficient answer: this pass is awaited
-    /// inline on the request thread with the REQUEST token (BooksController.Summarize / RefreshProfile), it
-    /// costs a measured ~18-27 s per chapter (docs/ANALYSIS_OUTPUT_REPAIR.md section 19), and the project's
-    /// corpus contains an 80-chapter book, so a first pass over it runs 24-37 minutes. Under a single commit
-    /// at the very end, a reload, a gateway idle ceiling, or the OOM-wedged Ollama runner this host has
-    /// actually produced discarded ALL of it - and since such a failure recurs at roughly the SAME point, the
-    /// "idempotent re-run" never converged. Idempotence is a CORRECTNESS property; this test pins PROGRESS.
-    ///
-    /// The abort is modelled as the router throwing <c>OperationCanceledException</c> for a token that really
-    /// is cancelled, which is what a cancelled HttpClient call does. It is one-shot, so the SAME router serves
-    /// the retry - the side-effecting-fake idiom this file already uses, deterministic and thread-free.
-    ///
-    /// Every chapter LEAKS, so the assertion that survives the checkpoint is not merely "a row exists" but
-    /// "a REPAIRED row exists": the non-negotiable invariant is that a window persists only after its OWN
-    /// repair pass, and un-repaired prose is never written even transiently.
-    ///
-    /// REVERT-VERIFY: against the un-windowed code (one SaveChanges after every chapter is repaired) the
-    /// first pass persists NOTHING, so the "window 0 must survive" assertions fail by name.
+    /// REVERT-VERIFY: with one SaveChanges after every chapter is repaired, the first pass persists NOTHING and
+    /// the "window 0 must survive" assertions fail by name.
     /// </summary>
     [Fact]
     public async Task SummarizeChapters_AbortedMidPass_KeepsCompletedWindows_AndReSummarizesOnlyTheRemainder()
@@ -1544,10 +1424,9 @@ public class BatchedChapterSummaryRepairTests
 
         Assert.True(aborted, "the abort hook never ran; everything below would be a vacuous green");
 
-        // (i) LOST PROGRESS - the defect itself, asserted on the user-visible outcome (what is in the
-        //     database) BEFORE any call-ordering proxy, so a revert reds out on the assertion that NAMES the
-        //     bug rather than on a symptom of it. Window 0's chapters must have survived the abort, holding
-        //     their OWN repaired summaries (correlation by identity, and repaired BEFORE the commit).
+        // (i) LOST PROGRESS, asserted on what is in the database BEFORE any call-ordering proxy, so a revert
+        //     fails on the assertion that names the defect. Window 0's chapters must have survived the abort,
+        //     each holding its OWN repaired summary (correlation by identity, repaired BEFORE the commit).
         var afterAbort = await db.ChunkSummaries.AsNoTracking()
             .Where(cs => cs.BookId == bookId).ToListAsync();
 
@@ -1570,16 +1449,15 @@ public class BatchedChapterSummaryRepairTests
         Assert.DoesNotContain(afterAbort, cs => cs.ChapterId == chapters[2].Id);
         Assert.DoesNotContain(afterAbort, cs => cs.ChapterId == chapters[3].Id);
 
-        // (iii) THE CHECKPOINT FIRED BEFORE THE ABORT. Window 0's two summaries, then its two repairs, then
-        //       its save - and only THEN the summarize call that aborts. The save's POSITION is the whole
-        //       point: it is after window 0's repairs (nothing un-repaired is persisted) and before window
-        //       1's work (progress is not held hostage to the rest of the book).
+        // (iii) THE CHECKPOINT FIRED BEFORE THE ABORT: window 0's two summaries, two repairs and save, and
+        //       only then the summarize call that aborts. The save sits after window 0's repairs (nothing
+        //       un-repaired is persisted) and before window 1's work (progress does not wait for the book).
         Assert.Equal(
             new[] { "summarize", "summarize", "repair", "repair", "save", "summarize" },
             callLog);
 
-        // (iv) THE RETRY MAKES PROGRESS INSTEAD OF REDOING THE BOOK. The completed window is now Fresh and
-        //      costs zero model calls; only chapters 2 and 3 are summarized.
+        // (iv) THE RETRY MAKES PROGRESS INSTEAD OF REDOING THE BOOK: the completed window is Fresh and costs
+        //      zero model calls; only chapters 2 and 3 are summarized.
         callLog.Clear();
         var retry = await service.SummarizeChaptersCoreAsync(bookId, "he", CancellationToken.None);
 
@@ -1613,8 +1491,7 @@ public class BatchedChapterSummaryRepairTests
     }
 
     /// <summary>
-    /// The other half of the window contract, and the reason every OTHER test in this file was unaffected:
-    /// a window at or above the chapter count reproduces the original single-commit behaviour EXACTLY - one
+    /// The other half of the window contract: a window at or above the chapter count is a single commit, one
     /// summarize burst, one repair burst, one save. A non-positive configured value is CLAMPED to the class
     /// default rather than read as "no windowing", so a stray 0 cannot silently restore the all-or-nothing
     /// persist; with 4 chapters and a default of 10 that is observationally the same single window.

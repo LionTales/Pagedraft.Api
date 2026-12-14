@@ -22,9 +22,8 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Serializes the classes in this file, all of which read (and some of which temporarily CLEAR) the
-/// process-wide <c>AI_{PROVIDER}_APIKEY</c> environment variables that
-/// <see cref="ProviderCredentials"/> consults.
+/// Serializes the tier test classes that read, and some temporarily clear, the process-wide
+/// <c>AI_{PROVIDER}_APIKEY</c> environment variables that <see cref="ProviderCredentials"/> consults.
 /// </summary>
 [CollectionDefinition(Name, DisableParallelization = true)]
 public class AiTierEnvironmentCollection
@@ -34,9 +33,8 @@ public class AiTierEnvironmentCollection
 
 /// <summary>
 /// Clears the API-key environment variables for the duration of a test and restores them exactly, so a
-/// "credentials missing" assertion measures the CONFIG under test rather than whatever the developer's shell
-/// happens to export. Restoring in a finally/Dispose matters: this machine really does carry an OpenRouter
-/// key, and leaking a cleared value would break unrelated tests.
+/// "credentials missing" assertion measures the config under test rather than the developer's shell.
+/// Restoring in Dispose matters: leaking a cleared value would break unrelated tests.
 /// </summary>
 internal sealed class ClearedApiKeyEnvironment : IDisposable
 {
@@ -60,24 +58,15 @@ internal sealed class ClearedApiKeyEnvironment : IDisposable
 }
 
 /// <summary>
-/// THE USER-FACING TIER SURFACE (model-tier-fast-thinking plan, p3-4): the read model behind the control,
-/// the write path, and - the reason this file exists at all - the guarantee that a book can never advertise
-/// a tier it is not actually running on.
+/// The user-facing tier surface: a book never advertises a tier it is not running on, so the model that ran
+/// is the model the UI said would run. <see cref="AiTierStatusService"/> answers the UI through
+/// <see cref="LinguisticModelResolver"/>, the function <see cref="AiRouter"/> resolves through. These tests
+/// pin that they agree for every (task, language, tier) the surface describes, and pin the ways the answer
+/// can be "not on the tier you stored" so that state is rendered rather than swallowed.
 ///
-/// RULE 0 FOR THE TIER is "the model that RAN is the model the UI said would run". The structural half of
-/// that is here: <see cref="AiTierStatusService"/> answers the UI through
-/// <see cref="LinguisticModelResolver"/>, the same function <see cref="AiRouter"/> resolves through, so the
-/// promise and the request cannot be computed differently. These tests pin that they agree for every
-/// (task, language, tier) the surface can describe, and pin the three ways the promise can legitimately be
-/// "we are NOT on the tier you stored" so that state is rendered rather than swallowed.
-///
-/// Named *AiTier* so the standing deterministic filter picks the file up.
-///
-/// COLLECTION. Credential resolution consults the PROCESS environment (<c>AI_OPENROUTER_APIKEY</c>), and a
-/// real key IS present on the machine this was written on - the "no key configured" cases have to clear it,
-/// which is a process-wide mutation. All three classes in this file share one xUnit collection so they never
-/// run in parallel with each other; without that, a test asserting "credentials missing" could observe the
-/// key another class had just restored and fail intermittently.
+/// The "no key configured" cases clear the process-wide <c>AI_OPENROUTER_APIKEY</c>, which a developer's
+/// shell may export. The tier environment collection keeps those classes from running in parallel, so a
+/// "credentials missing" test cannot observe a key another class just restored.
 /// </summary>
 [Collection(AiTierEnvironmentCollection.Name)]
 public class AiTierStatusServiceTests
@@ -124,14 +113,10 @@ public class AiTierStatusServiceTests
             config ?? Config(("Ai:Providers:OpenRouter:ApiKey", "sk-test")),
             registry ?? Registry(Local, Cloud));
 
-    // ── The promised routes ARE the router's routes ──────────────────────────────────────────────────────
-
     /// <summary>
-    /// THE RULE 0 STRUCTURAL PIN. For every allowlisted task x every language shape x both tiers, the
-    /// (provider, model) the surface promises is byte-identical to the one
-    /// <see cref="AiRouter.ResolveSelectionForTest"/> hands the provider. If these two ever diverge, the tier
-    /// control becomes a claim about what SHOULD run rather than a statement of what WILL, which is the
-    /// failure mode the whole todo exists to prevent.
+    /// For every allowlisted task, language shape and tier, the (provider, model) the surface promises equals
+    /// the one <see cref="AiRouter.ResolveSelectionForTest"/> hands the provider. If they diverge, the tier
+    /// control states what should run rather than what will.
     /// </summary>
     [Fact]
     public void EveryPromisedRoute_EqualsWhatTheRouterWouldActuallyRequest()
@@ -156,7 +141,6 @@ public class AiTierStatusServiceTests
         }
     }
 
-    /// <summary>The surface describes exactly the allowlisted tasks - never more, never fewer.</summary>
     [Fact]
     public void TheDescribedTasks_AreExactlyTheAllowlist()
     {
@@ -166,9 +150,7 @@ public class AiTierStatusServiceTests
             status.Routes.Select(r => r.Task).OrderBy(s => s, StringComparer.Ordinal));
     }
 
-    // ── UsesTier: the honest per-task flag ───────────────────────────────────────────────────────────────
-
-    /// <summary>A Hebrew book on the thinking tier: BOTH allowlisted tasks actually move to the cloud.</summary>
+    /// <summary>A Hebrew book on the thinking tier: both allowlisted tasks move to the cloud.</summary>
     [Fact]
     public void AHebrewBookOnThinking_MovesBothAllowlistedTasks()
     {
@@ -179,10 +161,9 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// AN ENGLISH BOOK ON THINKING: LinguisticAnalysis moves, Proofread does NOT - <c>Proofread_en</c>
-    /// outranks the tier rung (layer E3), which is how p2-4's Proofread_en NO-GO is enforced. The surface
-    /// must report that per task rather than paint the whole book "thinking", or the copy would be telling an
-    /// English author their proofreading goes to the cloud when it does not.
+    /// An English book on thinking: LinguisticAnalysis moves and Proofread does not, because
+    /// <c>Proofread_en</c> outranks the tier rung. The surface reports that per task rather than painting the
+    /// whole book "thinking", which would tell an English author their proofreading goes to the cloud.
     /// </summary>
     [Fact]
     public void AnEnglishBookOnThinking_MovesLinguisticAnalysisButNotProofread()
@@ -202,7 +183,7 @@ public class AiTierStatusServiceTests
         Assert.False(status.FallbackActive);
     }
 
-    /// <summary>On the fast tier nothing uses the tier and nothing is falling back - it IS the baseline.</summary>
+    /// <summary>The fast tier is the baseline: nothing uses the tier and nothing is falling back.</summary>
     [Fact]
     public void AFastBook_UsesNoTierRoute_AndIsNotFallingBack()
     {
@@ -213,9 +194,8 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// THE CASING TRAP (P3-12): a config that spells the bare key's provider "Ollama" and the tier key's
-    /// provider "ollama" - both of which the (case-insensitive) provider registry routes IDENTICALLY - must
-    /// not be reported as the tier having moved. Same model both sides, so the ONLY difference is casing.
+    /// A bare key on "Ollama" and a tier key on "ollama", with the same model, route identically through the
+    /// case-insensitive provider registry, so the tier is not reported as having moved.
     /// </summary>
     [Fact]
     public void ATierRoute_DifferingOnlyInProviderCasing_DoesNotCountAsUsingTheTier()
@@ -232,13 +212,10 @@ public class AiTierStatusServiceTests
         Assert.Equal(AiTierReadiness.RouteNotConfigured, Service(opt, registry: Registry("Ollama")).EvaluateThinkingReadiness("he"));
     }
 
-    // ── The three not-usable states, which must never look the same ──────────────────────────────────────
-
     /// <summary>
-    /// THE KILL-SWITCH STATE, and the one the todo asks about by name: a book stores "thinking" but the tier
-    /// keys are gone, so it runs on the LOCAL models. Readiness says why, FallbackActive says it is happening
-    /// now, and the routes name the local models the run will really use. Three separate facts, because the
-    /// UI has to say all three.
+    /// The kill-switch state: a book stores "thinking" but the tier keys are gone, so it runs locally.
+    /// Readiness says why, FallbackActive says it is happening now, and the routes name the local models the
+    /// run will use; three separate facts, because the UI says all three.
     /// </summary>
     [Fact]
     public void WithTheTierKeysDeleted_AStoredThinkingBook_ReportsRouteNotConfigured_AndAVisibleFallback()
@@ -255,9 +232,8 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// A HALF-CONFIGURED tier entry (Provider set, Model blank) falls through the shared both-non-empty
-    /// predicate, so it is indistinguishable from "no key" and must produce the SAME visible fallback rather
-    /// than a half-promise.
+    /// A half-configured tier entry falls through the both-non-empty predicate, so it is indistinguishable
+    /// from "no key" and produces the same visible fallback rather than a half-promise.
     /// </summary>
     [Theory]
     [InlineData(Cloud, "")]
@@ -276,9 +252,8 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// A tier route naming a provider nobody registered. The run would THROW "Unknown AI provider" - loud,
-    /// not silent - but the surface must still pre-flight it, and it must NOT be reported as the
-    /// falls-back-to-local state, because it does not fall back: it fails.
+    /// A tier route naming an unregistered provider makes the run throw "Unknown AI provider". The surface
+    /// pre-flights it and does not report it as falling back to local, because it does not fall back: it fails.
     /// </summary>
     [Fact]
     public void ATierRouteNamingAnUnregisteredProvider_IsProviderNotRegistered_NotAFallback()
@@ -294,9 +269,8 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// The most likely real-world failure: the keys are right, the provider is registered, and there is no
-    /// API key. Reported distinctly from the kill-switch state, because the user's next action differs
-    /// (set a key vs. accept the local tier).
+    /// The tier keys are right and the provider is registered, but there is no API key. Reported apart from
+    /// the kill-switch state because the next action differs (set a key vs. accept the local tier).
     /// </summary>
     [Fact]
     public void ATierRouteWithNoApiKey_IsProviderCredentialsMissing()
@@ -307,10 +281,9 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// THE PLACEHOLDER TRAP, asserted end to end on the surface. <c>appsettings.json</c> commits
-    /// <c>"__AI_OPENROUTER_APIKEY__"</c>; it is non-empty, so a naive check would call the tier ready and the
-    /// run would 401. <see cref="ProviderCredentials"/> is the single implementation that both this check and
-    /// <see cref="OpenAiCompatibleProvider"/> read, which is what keeps the two answers the same.
+    /// <c>appsettings.json</c> commits <c>"__AI_OPENROUTER_APIKEY__"</c>; it is non-empty, so a naive check
+    /// would call the tier ready and the run would 401. This check and <see cref="OpenAiCompatibleProvider"/>
+    /// both read <see cref="ProviderCredentials"/>, which keeps the two answers the same.
     /// </summary>
     [Fact]
     public void TheCommittedApiKeyPlaceholder_CountsAsNoKey()
@@ -341,9 +314,8 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// READINESS IS A PROPERTY OF THE DEPLOYMENT, NOT OF THE BOOK. The control has to enable or disable the
-    /// thinking option BEFORE anyone opts in, so the same verdict must come back for a book that is still on
-    /// fast.
+    /// Readiness is a property of the deployment, not the book: the control enables or disables the thinking
+    /// option before anyone opts in, so a book still on fast gets the same verdict.
     /// </summary>
     [Fact]
     public void Readiness_IsTheSame_WhicheverTierTheBookCurrentlyStores()
@@ -356,21 +328,17 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// An ENGLISH book still gets a Ready verdict, because LinguisticAnalysis moves for it even though
-    /// Proofread does not. Readiness must not be computed from Proofread alone, or English books would be
-    /// told the tier is unavailable when half of it is available to them.
+    /// An English book is Ready because LinguisticAnalysis moves for it even though Proofread does not.
+    /// Readiness computed from Proofread alone would tell English books the tier is unavailable.
     /// </summary>
     [Fact]
     public void AnEnglishBook_IsStillReady_BecauseLinguisticAnalysisMoves()
         => Assert.Equal(AiTierReadiness.Ready, Service(ShippedShape()).EvaluateThinkingReadiness("en"));
 
-    // ── The shipped configuration ────────────────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// Against the REAL appsettings.json: a Hebrew book on the thinking tier moves BOTH tasks to
-    /// OpenRouter/google/gemma-4-31b-it, and an English book keeps its local Proofread. This is the sentence
-    /// the shipped UI copy makes, asserted against the shipped config rather than a fixture - so deleting a
-    /// tier key (the documented kill-switch) turns it red instead of quietly changing what the UI claims.
+    /// Against the shipped appsettings.json: a Hebrew book on the thinking tier moves both tasks to
+    /// OpenRouter/google/gemma-4-31b-it, and an English book keeps its local Proofread. Deleting a tier key
+    /// (the documented kill-switch) turns this red instead of quietly changing what the UI claims.
     /// </summary>
     [Fact]
     public void TheShippedConfig_MovesBothTasksForHebrew_AndOnlyLinguisticAnalysisForEnglish()
@@ -391,9 +359,9 @@ public class AiTierStatusServiceTests
     }
 
     /// <summary>
-    /// The fast tier's shipped routes are the LOCAL models, which is what the control's "fast" option claims.
-    /// Pinned so a config edit that pointed a bare task key at a cloud provider could not make the "local,
-    /// free, private" copy false without a test noticing.
+    /// The fast tier's shipped routes are the local models, as the control's "fast" option claims, so a
+    /// config edit that pointed a bare task key at a cloud provider cannot make the "local, free, private"
+    /// copy false unnoticed.
     /// </summary>
     [Fact]
     public void TheShippedFastTier_IsLocalForEveryAllowlistedTask()
@@ -404,8 +372,8 @@ public class AiTierStatusServiceTests
 }
 
 /// <summary>
-/// The BookDto/endpoint half of the surface (p3-4): normalization on read, and the write path's two
-/// deliberate rejections.
+/// The BookDto and endpoint half of the surface: normalization on read, and the write path's
+/// rejections.
 /// </summary>
 [Collection(AiTierEnvironmentCollection.Name)]
 public class AiTierControllerTests
@@ -450,9 +418,9 @@ public class AiTierControllerTests
     }
 
     /// <summary>
-    /// THE NORMALIZATION CONTRACT. The column is a nullable free string so a legacy or hand-edited row
-    /// degrades instead of throwing; the WIRE value is always exactly "fast" or "thinking", so no client has
-    /// to own a second copy of the defensive parse. Every one of these rows must read back as a clean token.
+    /// The column is a nullable free string so a legacy or hand-edited row degrades instead of throwing; the
+    /// wire value is always exactly "fast" or "thinking", so no client owns a second copy of the defensive
+    /// parse.
     /// </summary>
     [Theory]
     [InlineData(null, "fast")]
@@ -482,7 +450,7 @@ public class AiTierControllerTests
         Assert.Equal(expected, tier.Tier);
     }
 
-    /// <summary>The happy path: opt in, and the stored column plus the reported routes both move.</summary>
+    /// <summary>Opting in moves both the stored column and every allowlisted task's effective tier.</summary>
     [Fact]
     public async Task OptingIn_StoresTheTier_AndTheReportedRoutesMove()
     {
@@ -497,10 +465,7 @@ public class AiTierControllerTests
         Assert.Equal("thinking", dto.Tier);
         Assert.Equal("ready", dto.ThinkingReadiness);
         Assert.False(dto.FallbackActive);
-        // c2: the moved routes are no longer on the wire, so "the routes moved" is now asserted through the
-        // per-task facts that replaced them - every allowlisted task resolves thinking, is ready, and is not
-        // falling back. (be-c03 dropped the processingLocation token this also checked; effectiveTier is the
-        // fact that says the route moved, and readiness is the fact that says it can.)
+        // Routes are not on the wire: EffectiveTier says the route moved and readiness says it can.
         foreach (var task in AiTierPolicy.TieredTasks)
         {
             var reported = dto.Tasks.Single(t => t.Task == task.ToString());
@@ -530,9 +495,9 @@ public class AiTierControllerTests
     }
 
     /// <summary>
-    /// AN UNRECOGNISED TOKEN IS A 400, NOT A DEFENSIVE PARSE. <c>AiTierPolicy.Parse</c> is fail-safe for
-    /// READS - a legacy row must never throw - but a WRITE that silently stored "fast" because the caller
-    /// typed "thinkng" would leave the UI and the database disagreeing with nothing anywhere to notice.
+    /// An unrecognised token is a 400, not a defensive parse. <c>AiTierPolicy.Parse</c> is fail-safe for
+    /// reads, so a legacy row never throws, but a write that stored "fast" because the caller typed "thinkng"
+    /// would leave the UI and the database disagreeing with nothing to notice.
     /// </summary>
     [Theory]
     [InlineData("thinkng")]
@@ -552,10 +517,9 @@ public class AiTierControllerTests
     }
 
     /// <summary>
-    /// THE CORE "NEVER SILENTLY" GUARANTEE ON THE WRITE PATH. A deployment where the thinking tier cannot
-    /// route must not accept a book being SET to it: the stored value would then advertise a tier that
-    /// provably cannot run. The rejection carries the reason so the UI can say which of the three problems
-    /// it is.
+    /// A deployment where the thinking tier cannot route does not accept a book being set to it: the stored
+    /// value would advertise a tier that cannot run. The rejection carries the readiness reason so the UI can
+    /// say which problem it is.
     /// </summary>
     [Fact]
     public async Task SettingThinking_IsRejected_WhenTheTierCannotRouteOnThisDeployment()
@@ -575,10 +539,9 @@ public class AiTierControllerTests
     }
 
     /// <summary>
-    /// A book ALREADY stored as thinking on a deployment where the keys have since been removed still reads
-    /// back, and reads back TELLING THE TRUTH: readiness routeNotConfigured, fallbackActive true, and routes
-    /// naming the local models. The kill-switch must degrade visibly for books that already opted in, not
-    /// only block new ones.
+    /// A book already stored as thinking on a deployment whose tier keys were since removed reads back
+    /// truthfully: readiness routeNotConfigured, fallbackActive true, and every task on fast. The
+    /// kill-switch degrades visibly for books that already opted in, not only blocks new ones.
     /// </summary>
     [Fact]
     public async Task AnAlreadyOptedInBook_ReadsBackAsVisiblyFallingBack_AfterTheKillSwitch()
@@ -596,10 +559,8 @@ public class AiTierControllerTests
         Assert.Equal("thinking", dto.Tier);
         Assert.Equal("routeNotConfigured", dto.ThinkingReadiness);
         Assert.True(dto.FallbackActive);
-        // c2: "the routes name the local models" is now the de-identified statement "every allowlisted task
-        // is visibly falling back and none of them is actually running thinking". The model NAMES are
-        // deliberately gone from the payload (AiTierDtoDeidentificationTests pins their absence); what the
-        // user needs - that the stored tier is not what is running - survives.
+        // Every allowlisted task is visibly falling back and none runs thinking. Model names are not on the
+        // payload (AiTierDtoDeidentificationTests pins their absence).
         foreach (var task in AiTierPolicy.TieredTasks)
         {
             var reported = dto.Tasks.Single(t => t.Task == task.ToString());
@@ -621,8 +582,8 @@ public class AiTierControllerTests
 }
 
 /// <summary>
-/// <see cref="ProviderCredentials"/> is shared by the provider that MAKES the call and the pre-flight that
-/// PROMISES it, so its rungs are pinned here rather than being an implementation detail of either.
+/// <see cref="ProviderCredentials"/> is shared by the provider that makes the call and the pre-flight that
+/// promises it, so its rungs are pinned here rather than being an implementation detail of either.
 /// </summary>
 [Collection(AiTierEnvironmentCollection.Name)]
 public class AiTierProviderCredentialsTests
@@ -635,8 +596,8 @@ public class AiTierProviderCredentialsTests
         => Assert.Equal("sk-a", ProviderCredentials.ResolveApiKey(Config(("Ai:Providers:OpenRouter:ApiKey", "sk-a")), "OpenRouter"));
 
     /// <summary>
-    /// THE TRAP: the committed <c>__AI_OPENROUTER_APIKEY__</c> marker is non-empty and would otherwise be
-    /// sent verbatim as a Bearer token, producing a 401 that reads like a bad key rather than a missing one.
+    /// The committed <c>__AI_OPENROUTER_APIKEY__</c> marker is non-empty and would otherwise be sent as a
+    /// Bearer token, producing a 401 that reads like a bad key rather than a missing one.
     /// </summary>
     [Theory]
     [InlineData("__AI_OPENROUTER_APIKEY__")]
@@ -661,9 +622,8 @@ public class AiTierProviderCredentialsTests
         => Assert.Null(ProviderCredentials.ResolveApiKey(Config(), "  "));
 
     /// <summary>
-    /// THE BUG THIS PINS: a key pasted with a trailing newline (a common user-secrets artifact) must resolve
-    /// TRIMMED, not verbatim - an untrimmed value sent as a Bearer token fails as a malformed HTTP header
-    /// rather than as a bad key, which is a materially worse diagnostic.
+    /// A key pasted with a trailing newline (a common user-secrets artifact) resolves trimmed: sent verbatim
+    /// as a Bearer token it fails as a malformed HTTP header rather than as a bad key, a worse diagnostic.
     /// </summary>
     [Fact]
     public void AConfigKey_WithTrailingWhitespace_ResolvesTrimmed()
@@ -685,7 +645,7 @@ public class AiTierProviderCredentialsTests
         }
     }
 
-    /// <summary>Regression pin: trimming the placeholder rung must not change its "still absent" outcome.</summary>
+    /// <summary>Trimming does not change the placeholder rung's "absent" outcome.</summary>
     [Fact]
     public void ThePlaceholder_StillResolvesNull_AfterTheTrimFix()
     {

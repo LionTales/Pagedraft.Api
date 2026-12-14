@@ -21,16 +21,11 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Tests for <see cref="BookSummaryService"/> (wb1-c02): aggregates the per-chapter L0 structured briefs
+/// Tests for <see cref="BookSummaryService"/>: aggregates the per-chapter L0 structured briefs
 /// (<see cref="ChunkSummary.StructuredJson"/>, built by <see cref="ChapterBriefService"/>) into L1
 /// <see cref="ChapterBrief"/>s and a single L2 <see cref="BookBrief"/>, caches the rollup in
-/// <see cref="BookSummaryBaseline"/>, and exposes a consented async build job + status.
-///
-/// Covers: aggregate rollup (L0 → L1 → L2 composition incl. BookProfile/BookBible reuse), idempotency
-/// (a second build with nothing changed does no rebuild work), status math (coverage + staleCount), and
-/// per-chapter failure isolation (one bad chapter does not abort the job; Failed count reflects it).
-/// Mirrors the <see cref="ChapterBriefServiceTests"/> conventions, including the fixed-name in-memory DB
-/// trick so the book build's per-chapter child DI scopes share one store.
+/// <see cref="BookSummaryBaseline"/>, and exposes an async build job + status. Each test names its
+/// in-memory DB so the book build's per-chapter child DI scopes share one store.
 /// </summary>
 public class BookSummaryServiceTests
 {
@@ -40,10 +35,9 @@ public class BookSummaryServiceTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    // Active Summarization model the freshness gate resolves to under empty AiOptions: FeatureModels is
-    // unset so it falls back to AiOptions.DefaultModel. L0 briefs seeded/built with THIS model are
-    // model-fresh; any other (or null) is model-stale (cross-model self-heal). Kept in sync with
-    // AiOptions.DefaultModel (same constant the ChapterBriefServiceTests use).
+    // The Summarization model the freshness gate resolves to under empty AiOptions (no FeatureModels, so
+    // AiOptions.DefaultModel; must equal it). L0 briefs built with it are model-fresh; any other model, or
+    // null, is model-stale.
     private const string ActiveModel = "qwen2.5:14b";
 
     // A complete L0 structured-brief JSON the mock LLM returns (camelCase, matches StructuredChunkSummaryData).
@@ -66,8 +60,6 @@ public class BookSummaryServiceTests
           "openThreads": ["will the bridge hold?"]
         }
         """;
-
-    // ─── 1. Aggregate rollup: L0 → L1 → L2 produces the expected composition ─────────────────────
 
     [Fact]
     public async Task BuildBookSummaryAsync_AggregatesL0IntoL1AndL2_WithExpectedComposition()
@@ -122,7 +114,7 @@ public class BookSummaryServiceTests
         Assert.Equal(new[] { "A storm hits" }, l1[1].PlotEvents);
 
         // L2: the cached BookBrief reuses BookProfile genre/synopsis and rolls up themes (curated bible
-        // theme FIRST, then the union of L1 markers, deduped — "rebirth" appears in both chapters once).
+        // theme FIRST, then the union of L1 markers, deduped: "rebirth" appears in both chapters, once).
         var row = await db.BookSummaryBaselines.SingleAsync(b => b.BookId == bookId);
         Assert.Equal(ActiveModel, row.BuiltWithModel);
         Assert.Equal(2, row.BuiltChapterCount);
@@ -170,8 +162,6 @@ public class BookSummaryServiceTests
         Assert.Equal(new[] { "isolation", "rebirth", "nature" }, l2.Themes);
     }
 
-    // ─── 2. Idempotency: second build with nothing changed does no rebuild work ───────────────────
-
     [Fact]
     public async Task BuildBookSummaryAsync_SecondBuildUnchanged_IsNoOp_NoLlmCalls()
     {
@@ -216,8 +206,6 @@ public class BookSummaryServiceTests
         Assert.Equal(1, await db.BookSummaryBaselines.CountAsync());
     }
 
-    // ─── 3. Status math: coverage (built/total) + staleCount are correct ──────────────────────────
-
     [Fact]
     public async Task GetStatusAsync_CoverageAndStaleCount_AreCorrect()
     {
@@ -237,8 +225,8 @@ public class BookSummaryServiceTests
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId, ChapterId = staleCh, Language = "he",
-            // wb1-r02: structured freshness reads StructuredBuiltAt (not CreatedAt). Stamp it = now at this
-            // Add so the time-ordering this test builds (oldest brief first) is preserved on the new column.
+            // Structured freshness reads StructuredBuiltAt (not CreatedAt). Stamp it = now at this Add so the
+            // time-ordering this test builds (oldest brief first) holds on that column.
             StructuredJson = BriefAJson, BuiltWithModel = ActiveModel, StructuredBuiltAt = DateTimeOffset.UtcNow
         });
         await db.SaveChangesAsync();
@@ -260,7 +248,7 @@ public class BookSummaryServiceTests
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId, ChapterId = freshCh, Language = "he",
-            // wb1-r02: stamp StructuredBuiltAt = now (after the chapter edits above) so this brief reads fresh.
+            // Stamp StructuredBuiltAt = now (after the chapter edits above) so this brief reads fresh.
             StructuredJson = BriefBJson, BuiltWithModel = ActiveModel, StructuredBuiltAt = DateTimeOffset.UtcNow
         });
         await db.SaveChangesAsync();
@@ -296,7 +284,7 @@ public class BookSummaryServiceTests
         db.ChunkSummaries.Add(new ChunkSummary
         {
             BookId = bookId, ChapterId = chA, Language = "he",
-            // wb1-r02: stamp StructuredBuiltAt = now (after the chapter Add above) so the brief is fresh.
+            // Stamp StructuredBuiltAt = now (after the chapter Add above) so the brief is fresh.
             StructuredJson = BriefAJson, BuiltWithModel = ActiveModel, StructuredBuiltAt = DateTimeOffset.UtcNow
         });
         // Cached rollup exists but was built under a DIFFERENT model → not ready, warns.
@@ -317,16 +305,12 @@ public class BookSummaryServiceTests
         Assert.False(status.IsReady); // cross-model rollup is out of date
     }
 
-    // ─── 3b. ComposeChapterBriefsAsync applies the SAME freshness gate as GetStatusAsync ──────────
-
     [Fact]
     public async Task ComposeChapterBriefsAsync_ExcludesStaleAndCrossModelBriefs_MatchingStatus()
     {
-        // Bug: ComposeChapterBriefsAsync included ANY row that had StructuredJson for the language, skipping
-        // the timestamp/model freshness gate GetStatusAsync uses. Once any chapter had structured data the
-        // assembler took the dense structured path and could inject briefs that no longer matched the edited
-        // chapter text. The compose must omit stale (built before the chapter's last edit) and cross-model
-        // briefs, leaving exactly the briefs GetStatusAsync counts as "built".
+        // ComposeChapterBriefsAsync applies GetStatusAsync's timestamp/model freshness gate: it omits stale
+        // (built before the chapter's last edit) and cross-model briefs, leaving exactly the briefs status
+        // counts as "built", so the assembler's structured path never injects a brief the text has outgrown.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildPerChapterProvider(dbName, out _, briefByContent: new());
         var db = provider.GetRequiredService<AppDbContext>();
@@ -384,15 +368,12 @@ public class BookSummaryServiceTests
         Assert.Equal(2, status.StaleCount);
     }
 
-    // ─── 3c. Rollup coverage: a partial cached rollup is not "ready" and forces a rebuild ─────────
-
     [Fact]
     public async Task BuildBookSummaryAsync_RollupMissingNewlyBuiltChapter_IsNotReadyAndRebuilds()
     {
-        // Bug: the no-op gate (and IsReady) checked only StaleCount/HasSummary/model, NOT whether the cached
-        // rollup still covers every built chapter. After a chapter gains a fresh brief outside a full book
-        // build, every chapter is individually fresh yet the persisted BookBriefJson is an older partial
-        // rollup — status must report NOT ready and a build must NOT be a no-op.
+        // The no-op gate and IsReady also require the cached rollup to cover every built chapter. After a
+        // chapter gains a fresh brief outside a full book build, every chapter is fresh yet BookBriefJson is
+        // an older partial rollup: status must report NOT ready and a build must NOT be a no-op.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildPerChapterProvider(dbName, out _, briefByContent: new()
         {
@@ -450,15 +431,12 @@ public class BookSummaryServiceTests
         Assert.True(third.NoOp);
     }
 
-    // ─── 3d. Controller surface: POST summary/build fast path must honour rollup coverage ─────────
-
     [Fact]
     public async Task BuildBookSummary_ControllerFastPath_PartialRollup_DoesNotNoOp()
     {
-        // Controller surface of the coverage bug: POST summary/build re-derived the no-op gate WITHOUT
-        // SummaryCoversBuiltChapters, so a partial cached rollup (a chapter gained a brief outside a full
-        // build) returned NoOp/Ready with no jobId and never refreshed BookBriefJson — even though GET summary
-        // already reported not-ready via IsReady. The fast path must use status.IsReady (single source of truth).
+        // POST summary/build's no-op fast path must use status.IsReady, which includes
+        // SummaryCoversBuiltChapters: a partial cached rollup (a chapter gained a brief outside a full build)
+        // must not return NoOp/Ready with no jobId, leaving BookBriefJson stale while GET summary says not ready.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildPerChapterProvider(dbName, out _, briefByContent: new());
         var db = provider.GetRequiredService<AppDbContext>();
@@ -500,7 +478,7 @@ public class BookSummaryServiceTests
 
         // Register an already-running build so that, once PAST the no-op gate, the controller takes the
         // DETERMINISTIC dedup branch (returns the existing jobId, NoOp:false) instead of spawning a real
-        // build. With the bug the no-op gate fires FIRST and returns NoOp:true / null jobId.
+        // build. A no-op gate that fires returns NoOp:true and a null jobId first.
         var existingJobId = Guid.NewGuid();
         Assert.True(registry.TryStart(bookId, "he", existingJobId));
         progress.StartJob(existingJobId, AnalysisScope.Book, AnalysisType.Summarization, bookId, null, null);
@@ -537,16 +515,12 @@ public class BookSummaryServiceTests
         public void StopApplication() { }
     }
 
-    // ─── 3e. Unparseable StructuredJson: status agrees with composition, and a build recovers ────
-
     [Fact]
     public async Task GetStatusAsync_UnparseableStructuredJson_CountsChapterStaleNotBuilt()
     {
-        // Bug: a non-empty but UNPARSEABLE StructuredJson passed the freshness/status "has a brief" test
-        // (non-empty only) while ComposeChapterBriefsAsync skipped it (it parses). Status counted it built
-        // yet composition omitted it, so BuiltChapterCount < built and the summary could never read ready.
-        // Status must now PARSE (StructuredChunkSummaryParser.IsUsable) and count it stale, agreeing with
-        // composition.
+        // A non-empty but UNPARSEABLE StructuredJson is not a brief: status PARSES it
+        // (StructuredChunkSummaryParser.IsUsable) and counts the chapter stale, as ComposeChapterBriefsAsync
+        // skips it. Counted built, it leaves BuiltChapterCount below built and the summary never reads ready.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildPerChapterProvider(dbName, out _, briefByContent: new());
         var db = provider.GetRequiredService<AppDbContext>();
@@ -578,10 +552,9 @@ public class BookSummaryServiceTests
     [Fact]
     public async Task BuildBookSummaryAsync_UnparseableBrief_RebuildsToReady()
     {
-        // End-to-end recovery: a fresh-but-unparseable cached brief must be treated as stale so the build
-        // REBUILDS it (the freshness gate no longer serves it as fresh-null without rebuilding), the rollup
-        // composes, and the summary reaches ready. Pre-fix the gate returned the corrupt brief as fresh →
-        // no rebuild, zero composed briefs, never ready.
+        // End-to-end recovery: a fresh-but-unparseable cached brief is stale, so the build REBUILDS it, the
+        // rollup composes, and the summary reaches ready. Served as fresh, it would get no rebuild, no
+        // composed brief, and the summary would never read ready.
         var dbName = Guid.NewGuid().ToString();
         using var provider = BuildPerChapterProvider(dbName, out var routerMock, briefByContent: new()
         {
@@ -618,8 +591,6 @@ public class BookSummaryServiceTests
         var row = await db.ChunkSummaries.AsNoTracking().SingleAsync(cs => cs.ChapterId == chId);
         Assert.True(StructuredChunkSummaryParser.IsUsable(row.StructuredJson));
     }
-
-    // ─── 4. Per-chapter failure isolation: one bad chapter does not abort the job ─────────────────
 
     [Fact]
     public async Task BuildBookSummaryAsync_OneChapterFails_JobContinuesAndCountsIt()
@@ -686,8 +657,6 @@ public class BookSummaryServiceTests
         Assert.Equal(0, await db.BookSummaryBaselines.CountAsync());
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
-
-    // ─── Helper: DI ServiceProvider mirroring ChapterBriefServiceTests' fixed-DB-name trick ───────
 
     /// <summary>
     /// Builds a provider whose mock IAiRouter returns the L0 JSON keyed by a substring of the chapter

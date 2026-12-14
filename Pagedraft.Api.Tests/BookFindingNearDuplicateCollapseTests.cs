@@ -9,51 +9,49 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// b4 — near-duplicate collapse. The dedup key is a SHA-256 of the exact rationale, so it cannot absorb the
-/// model RE-WORDING the same finding; <see cref="NearDuplicateCollapser"/> is the pass that does.
+/// The dedup key is a SHA-256 of the exact rationale, so it cannot absorb the model RE-WORDING one finding;
+/// <see cref="NearDuplicateCollapser"/> is the pass that does.
 ///
-/// EVERY Hebrew string below is a REAL rationale, lifted verbatim from the 20 BookFinding rows that were deleted
-/// from book 2cf6fcf2-959c-4d4b-afbe-df54831b8973 on 2026-07-12 (all 20 had DISTINCT dedup keys; roughly 10 were
-/// real findings). Nothing here is invented: the threshold is tuned against this set and these tests are the
-/// regression fence around that tuning.
+/// The gold set below is 20 real rationales, verbatim, from one book's BookFinding rows (20 distinct dedup keys,
+/// 10 real findings). The thresholds are tuned against it and against the real rows of book A63A6E02 further
+/// down, and these tests fence that tuning. The short strings that exercise the normalizer, the short-rationale
+/// guard and the tie-break mechanics are synthetic.
 /// </summary>
 public class BookFindingNearDuplicateCollapseTests
 {
-    // ── The gold set: dimension, severity, rationale (verbatim from the deleted rows) ─────────────────
-
-    // tone — ONE finding (rapid shift from excitement to painful drama) emitted FOUR times.
+    // tone: ONE finding (rapid shift from excitement to painful drama) emitted FOUR times.
     private const string ToneA = "המעבר המהיר מאווירת ריגוש וביטחון עצמי לדרמה כואבת ומלומלת יוצר מתח ספרותי משמעותי."; // sev 2
     private const string ToneB = "המעבר המהיר מאווירת ריגוש לדרמה כואבת יוצר מתח ספרותי משמעותי.";                        // sev 1
     private const string ToneC = "המעבר בין אווירת ריגוש לדרמה כואבת מחזק את המתח הסיפורי לאורך העלילה.";                 // sev 1
     private const string ToneD = "השינוי באווירה מריגוש לדרמה כואבת מחזק את המתח הסיפורי.";                                // sev 1
 
-    // character — Morgan's arc, emitted twice; the second is a strict SUPERSET (one adjective added: "ומרשימה").
+    // character: Morgan's arc, emitted twice; the second is a strict SUPERSET (one adjective added: "ומרשימה").
     private const string MorganShort = "מורגן מציג קשת דמויות ברורה של התמודדות עם פחד וניסיון להתגבר עליו באופן עצמאי.";
     private const string MorganLong = "מורגן מציג קשת דמויות ברורה ומרשימה של התמודדות עם פחד וניסיון להתגבר עליו באופן עצמאי.";
 
-    // theme — physical healing vs the unfixable psychological break, emitted twice ("הניכר" inserted).
+    // theme: physical healing vs the unfixable psychological break, emitted twice ("הניכר" inserted).
     private const string HealingShort = "הטקסט מצליח להמחיש את המרחק שבין ריפוי פיזי לבין השבר הנפשי שאינו ניתן לתיקון.";
     private const string HealingLong = "הטקסט מצליח להמחיש את המרחק הניכר בין ריפוי פיזי לבין השבר הנפשי שאינו ניתן לתיקון.";
 
-    // theme — fear as a physical/spiritual force, emitted twice at DIFFERENT severities (1 and 3).
+    // theme: fear as a physical/spiritual force, emitted twice at DIFFERENT severities (1 and 3).
     private const string FearSev1 = "התמה של הפחד ככוח פיזי ורוחני מודגשת היטב דרך המורחת של מירנדה והפציעה של מורגן.";
     private const string FearSev3 = "התמה של הפחד ככוח פיזי ורוחני המשתק את הגוף והנפש מודגשת היטב דרך פציעותיהם של מורגן ומירנדה.";
 
-    // theme — a DIFFERENT finding that also talks about fear as a force. This is the closest DISTINCT pair in the
-    // whole gold set (it scores 0.273 against FearSev1) and is therefore the precision fence for the threshold.
+    // theme: a DIFFERENT finding that also talks about fear as a force. Against FearSev1 (0.273) it is the closest
+    // DISTINCT pair in the gold set, so it is the precision fence for the threshold.
     private const string BookFear = "הספר בונה תמטיות חזקות סביב הפחד ככוח משותט והגבול שבין הכוח הפיזי לחוזקה הנפשית.";
 
-    // character — Mitran's silence (x2), and the Tanari/Mitran contrast (x2): two DIFFERENT findings.
+    // character: Mitran's silence (x2), and the Tanari/Mitran contrast (x2): two DIFFERENT findings.
     private const string SilenceA = "השתיקה של מיטרן בסוף הפרק מעוררת סוגיה על תפקידו כמטפל ועל המצוקה האישית שלו.";     // sev 2
     private const string SilenceB = "שתיקתו של מיטרן מעוררת סוגיות עמוקות על תפקידו כמטפל ועל המצוקה האישית שלו.";        // sev 1
     private const string ContrastA = "הניגודיות בין המנהיגות הקרה של טנארי לבין הסבל האישי של מיטרן יוצרת עומק לדמויות."; // sev 1
     private const string ContrastB = "הניגודיות בין המנהיגות הקרה והאדישה של טנארי לבין הסבל האישי והמוסרי של מיטרן מעמיקה את הדרמה."; // sev 2
 
-    // theme — Tanari embodies the price of leadership, emitted twice ("הדמות של" → "דמותו של", "המחיר הכבד").
+    // theme: Tanari embodies the price of leadership, emitted twice ("הדמות של" → "דמותו של", "המחיר הכבד").
     private const string TanariA = "הדמות של טנארי ממחישה את נושא אחריות המנהיגות והמחיר של בחירות קשות.";
     private const string TanariB = "דמותו של טנארי ממחישה את נושא אחריות המנהיגות והמחיר הכבד של בחירות קשות.";
 
-    // plot — Mitran's involvement with Miranda: the same finding, most heavily re-worded of all the true dupes.
+    // plot: Mitran's involvement with Miranda, the same finding heavily re-worded (0.636).
     private const string PlotA = "המצוקה של מירנדה מעוררת שאלות על תפקידו של מיטרן כמגן לעומת המשימה המוטלת עליו.";
     private const string PlotB = "המעורבות של מיטרן במצבה של מירנדה מעוררת שאלות על תפקידו כמגן או כמשתמע בזכות המשימה.";
 
@@ -75,8 +73,6 @@ public class BookFindingNearDuplicateCollapseTests
             order);
 
     private static List<string> Rationales(IEnumerable<BookFinding> findings) => findings.Select(f => f.Rationale).ToList();
-
-    // ── 1. The real captured near-dupes collapse ─────────────────────────────────────────────────────
 
     [Fact]
     public void Collapse_FourRealTuneVariantsOfOneFinding_CollapseToOne()
@@ -101,7 +97,7 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_RealCharacterPair_OneWordAdded_CollapsesToOne()
     {
-        // "קשת דמויות ברורה" vs "קשת דמויות ברורה ומרשימה": a strict SUPERSET — the containment half of the metric.
+        // "קשת דמויות ברורה" vs "קשת דמויות ברורה ומרשימה": a strict SUPERSET, the containment half of the metric.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("character", 1, MorganShort, 0),
@@ -129,9 +125,8 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_TheWholeGoldSet_TwentyRealRows_CollapseToTenRealFindings()
     {
-        // ALL 20 rows the user actually saw, in the dimension buckets the model anchored them to (post-b1 the
-        // book's single chapter resolves to order 0 for every one of them). 20 rows → 10 real findings, which is
-        // exactly the "~8-10 real ones" the live-DB diagnosis called out.
+        // All 20 gold rows, in the dimensions the model filed them under; the book has one chapter, so every row
+        // resolves to order 0. 20 rows → 10 real findings.
         var kept = NearDuplicateCollapser.Collapse(GoldSet());
 
         Assert.Equal(10, kept.Count);
@@ -166,13 +161,11 @@ public class BookFindingNearDuplicateCollapseTests
         Candidate("theme", 1, HealingLong, 0),
     };
 
-    // ── 2. Genuinely distinct findings must NOT collapse (the precision side) ────────────────────────
-
     [Fact]
     public void Collapse_DistinctFindingsInTheSameDimensionAndChapter_AreAllKept()
     {
-        // Three REAL theme findings and three REAL character findings from the same book, same chapter. A
-        // threshold that collapses everything is not a fix — it silently DELETES findings the user paid for.
+        // Three real theme findings and three real character findings from the same book, same chapter. A
+        // threshold that collapses everything is not a fix: it silently DELETES findings.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("theme", 1, FearSev1, 0),
@@ -189,8 +182,8 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Similarity_TheMarginBetweenTheClosestTrueDupeAndTheClosestDistinctPair_StraddlesTheThreshold()
     {
-        // The tuning evidence, asserted. If a future normalization change narrows this margin, THIS test is what
-        // catches it — the collapse counts above would still pass long after the margin had gone.
+        // The tuning evidence, asserted. A normalization change that narrows this margin fails HERE; the collapse
+        // counts above would still pass long after the margin had gone.
         var closestTrueDupe = NearDuplicateCollapser.Similarity(          // the most-reworded tone variant vs its survivor
             NearDuplicateCollapser.ContentTokens(ToneA),
             NearDuplicateCollapser.ContentTokens(ToneC));
@@ -203,10 +196,8 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.True(closestDistinctPair < NearDuplicateCollapser.DefaultThreshold,
             $"distinct pair scored {closestDistinctPair:0.000}, at/above the {NearDuplicateCollapser.DefaultThreshold} threshold");
 
-        // P3-12: PIN THE EXACT NUMBERS, not just the boolean outcome above — mirroring b4c's
-        // Similarity_TheCrossDimensionMargin test below. A test that only checks ">= threshold" / "< threshold"
-        // would still pass long after a normalization change eroded the margin to a hair's width; pinning the
-        // literal scores makes ANY drift in either number fail loudly, not just a drift past the threshold itself.
+        // The exact numbers too, as Similarity_TheCrossDimensionMargin does: the threshold checks alone would pass
+        // while a normalization change eroded the margin to a hair; pinned scores fail on ANY drift.
         Assert.Equal(0.600, closestTrueDupe, 3);
         Assert.Equal(0.273, closestDistinctPair, 3);
 
@@ -216,13 +207,11 @@ public class BookFindingNearDuplicateCollapseTests
             $"margin collapsed to {closestTrueDupe - closestDistinctPair:0.000} (true={closestTrueDupe:0.000}, distinct={closestDistinctPair:0.000})");
     }
 
-    // ── 3. Bucketing: dimension + RESOLVED chapter order ─────────────────────────────────────────────
-
     [Fact]
     public void Collapse_SameRationaleUnderDifferentChapterOrders_DoesNotCollapse()
     {
         // The SAME sentence about chapter 3 and about chapter 7 is TWO findings. Bucketing on the resolved order
-        // is what keeps them apart — collapsing them would silently drop a real, correctly anchored finding.
+        // is what keeps them apart; collapsing them would silently drop a real, correctly anchored finding.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("tone", 2, ToneA, 3),
@@ -235,10 +224,8 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_NoAnchorFinding_FoldsIntoTheChapterZeroFinding_ThoughTheirKeysStillDiffer()
     {
-        // RE-PINNED BY b4b (this test previously asserted the two rows do NOT collapse). Chapter 0 is a REAL,
-        // ANCHORED chapter — it is 0-based, not a sentinel — so under the b4b fold rule a book-wide copy of the
-        // same finding folds INTO it, exactly as it would into chapter 9. Treating chapter 0 as a special
-        // non-chapter here would resurrect the very sentinel thinking b3 killed.
+        // Chapter 0 is a REAL, anchored chapter (orders are 0-based, not a sentinel), so a book-wide copy of the
+        // same finding folds INTO it, exactly as it would into chapter 9.
         var noAnchor = Candidate("tone", 2, ToneA, null); // book-wide
         var chapterZero = Candidate("tone", 2, ToneA, 0); // first chapter
 
@@ -247,15 +234,13 @@ public class BookFindingNearDuplicateCollapseTests
         var survivor = Assert.Single(kept);
         Assert.Same(chapterZero.Finding, survivor); // the ANCHORED copy survives; the user keeps the chapter link.
 
-        // What b3 fixed is INTACT and is a DIFFERENT property: the two still hash to DIFFERENT dedup keys. That
-        // matters — pre-b3 they COLLIDED on one key, so one row was dropped silently and arbitrarily (it could
-        // just as easily have been the navigable chapter-0 copy that lost). b4b also reduces them to one row, but
-        // by a STATED rule that always keeps the anchored copy, which is not the same thing as a hash collision.
+        // The two still hash to DIFFERENT dedup keys: a shared key would drop one row arbitrarily, possibly the
+        // navigable chapter-0 copy, while the fold reduces them to one by a rule that keeps the anchored copy.
         Assert.NotEqual(
             BookFinding.ComputeDedupKey("tone", null, ToneA),
             BookFinding.ComputeDedupKey("tone", 0, ToneA));
 
-        // ...and two BOOK-WIDE re-wordings of one finding still collapse with each other (b4, unchanged).
+        // ...and two BOOK-WIDE re-wordings of one finding still collapse with each other.
         var bookWide = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("tone", 2, ToneA, null),
@@ -264,20 +249,12 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.Single(bookWide);
     }
 
-    // ═══ 6. b4b — THE CROSS-BUCKET FOLD ══════════════════════════════════════════════════════════════
-    //
-    // b4 bucketed strictly on (dimension, resolved order), so a finding the WINDOWED engine emitted twice with
-    // DIFFERENT anchors never met itself and both copies persisted. Measured on the live 17-chapter book
-    // A63A6E02 AFTER the b1..b4 rebuild: SEVEN surviving duplicate pairs, every single one a NO-ANCHOR copy
-    // beside an ANCHORED copy of the same finding. Every Hebrew string in this section is a REAL rationale,
-    // lifted verbatim from that book's BookFindings rows on 2026-07-12.
-    //
-    // THE RULE: fold a no-anchor copy into an anchored one; NEVER merge two copies anchored to different REAL
-    // chapters (that would silently delete a finding the user paid for).
+    // The cross-bucket fold: the windowed engine can emit one finding twice with DIFFERENT anchors, which no
+    // (dimension, resolved order) bucket compares. Fold a book-wide copy into an anchored one; never merge two
+    // copies anchored to different real chapters (a silent delete). The pairs below are real rows of A63A6E02.
 
-    // The 7 real cross-bucket pairs (no-anchor copy, anchored copy, the chapter the anchored copy names).
-    // Measured similarities, in order: 0.889, 0.750, 0.857, 0.889, 1.000, 0.889, 0.917 — all far above the 0.45
-    // threshold, while the closest DISTINCT pair in the same book scores 0.077.
+    // The 7 real cross-bucket pairs (book-wide copy, anchored copy, the chapter the anchored copy names).
+    // Similarities, in order: 0.889, 0.750, 0.857, 0.889, 1.000, 0.889, 0.917, all far above the 0.45 threshold.
     private static readonly (string Dimension, string NoAnchor, string Anchored, int Order)[] RealCrossBucketPairs =
     {
         ("character",
@@ -303,10 +280,9 @@ public class BookFindingNearDuplicateCollapseTests
             "השימוש בשפה פואטית כדי לתאר את המדבר והאבן כחומר חי מעניק לטקסט עושר רגשי.", 4),
     };
 
-    // A real THEME rationale from A63A6E02, and a real CONTINUITY one. The b5 gate caught this book persisting
-    // rationales BYTE-IDENTICALLY twice — once with no anchor, once anchored (theme at order 9, continuity at
-    // order 12) — because the dedup key folds the primary order in, so identical prose + different order = two
-    // different hashes = two rows. Not even the EXACT-text dedup can see these; only the fold can.
+    // A real THEME and a real CONTINUITY rationale that A63A6E02 persisted BYTE-IDENTICALLY twice, once book-wide
+    // and once anchored (theme at order 9, continuity at order 12). The dedup key hashes the primary order with
+    // the text, so identical prose under a different order is two keys and two rows; only the fold sees these.
     private const string ByteIdenticalTheme = "המעבר מזיכרון אישי לזיכרון קולקטיבי (יומן של כולם) מעניק לסוף הספר משמעות רחבה.";
     private const string ByteIdenticalContinuity = "המעבר בין עולם נווה-חול לבין המרחב של הנמל יוצר תחושת ניתוק פיזי שדורשת חיבור טוב יותר.";
 
@@ -342,7 +318,7 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_TheSevenRealCrossBucketPairsFromBookA63A6E02_EachFoldIntoTheirAnchoredCopy()
     {
-        // The whole residual the b5 gate found: 14 rows the user actually sees, which are 7 findings.
+        // 14 rows the user sees, which are 7 findings.
         var candidates = new List<NearDuplicateCollapser.Candidate>();
         foreach (var (dimension, noAnchor, anchored, order) in RealCrossBucketPairs)
         {
@@ -360,36 +336,28 @@ public class BookFindingNearDuplicateCollapseTests
             Assert.DoesNotContain(kept, f => f.Rationale == noAnchor);
     }
 
-    // ── 6a. THE PRECISION FENCE: two copies on DIFFERENT REAL chapters NEVER fold ────────────────────
-
     [Fact]
     public void MayFold_TwoDifferentRealChapters_ReturnsFalse()
     {
-        // P3-13. The different-real-chapters fence is implemented in THREE places: pass 1's bucket key (different
-        // orders land in different buckets, so they are never compared at all), pass 2's structure (only
-        // no-anchor-vs-anchored pairs are ever compared, so two anchored orders never reach a similarity check),
-        // and MayFold itself (the only one of the three pass 3 — the cross-dimension fold — actually calls). The
-        // tests around this one exercise the fence through Collapse, which mostly pins the BUCKET KEY / pass
-        // structure rather than MayFold's own boolean. This test pins MayFold directly, with teeth: if its
-        // predicate is ever "simplified" to something permissive (e.g. treating any two non-null orders as
-        // foldable), THIS test goes red even though every bucket-key-level test above might still pass.
+        // The different-real-chapters fence lives in pass 1's bucket key, pass 2's structure and MayFold (the
+        // one pass 3 calls). The Collapse tests mostly pin the first two, so this pins MayFold directly: a
+        // permissive "simplification" goes red here even if every bucket-level test stays green.
         Assert.False(NearDuplicateCollapser.MayFold(3, 9));
-        Assert.False(NearDuplicateCollapser.MayFold(0, 1)); // real chapter 0 (the sentinel-collision case b3 fixed) too
+        Assert.False(NearDuplicateCollapser.MayFold(0, 1)); // chapter 0 is a real chapter, not a sentinel
 
-        // The two permissive cases, pinned alongside so a future edit cannot "fix" the assertion above by making
-        // MayFold permissive in the other direction instead.
-        Assert.True(NearDuplicateCollapser.MayFold(null, 9));  // one side book-wide: the b4b wildcard
-        Assert.True(NearDuplicateCollapser.MayFold(5, 5));     // same real chapter: b4's own bucket
+        // The permissive cases, pinned alongside so an edit cannot satisfy the assertions above by making MayFold
+        // refuse everything.
+        Assert.True(NearDuplicateCollapser.MayFold(null, 9));  // one side book-wide: the wildcard
+        Assert.True(NearDuplicateCollapser.MayFold(5, 5));     // same real chapter: pass 1's own bucket
         Assert.True(NearDuplicateCollapser.MayFold(null, null)); // both book-wide
     }
 
     [Fact]
     public void Collapse_TwoCopiesAnchoredToDifferentRealChapters_NeverFold_EvenWhenByteIdentical()
     {
-        // THE ASYMMETRY IS THE POINT. "The pacing drags" about chapter 3 and about chapter 9 may be two genuinely
-        // distinct findings, and a false merge SILENTLY DELETES one the user paid for — strictly worse than the
-        // visible duplicate it would be curing. So the fence holds even at similarity 1.000: identical prose about
-        // two different chapters is TWO findings. Only the no-anchor/anchored asymmetry is ever merged.
+        // "The pacing drags" about chapter 3 and about chapter 9 may be two distinct findings, and a false merge
+        // SILENTLY DELETES one, which is worse than the visible duplicate it would cure. So the fence holds even
+        // at similarity 1.000; only a book-wide copy is ever merged into an anchored one.
         var chapterThree = Candidate("theme", 2, ByteIdenticalTheme, 3);
         var chapterNine = Candidate("theme", 3, ByteIdenticalTheme, 9);
 
@@ -414,24 +382,17 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_CrossBucketFold_NeverCrossesDimensions_AtTheWithinDimensionThreshold()
     {
-        // ★ THE PRECISION FENCE FOR b4c. A REAL pair from A63A6E02: the same observation about the world shifting
-        // from Neve-Hol to the harbour, filed by the model under CONTINUITY and under PLOT — but they are TWO
-        // findings (one says the transition needs a better bridge, the other places it in the late chapters), and
-        // the user reads them in two lists. They score 0.818 on the production metric.
-        //
-        // THIS IS THE PAIR THAT FORBIDS THE OBVIOUS FIX. The cross-dimension duplicate b4c exists to kill could
-        // NOT be closed by simply dropping the dimension from the bucket key, or by re-using the 0.45
-        // within-dimension threshold across dimensions: either would merge THIS pair at 0.818 and silently DELETE
-        // a finding the user paid for. So b4c collapses across dimensions only at NEAR-IDENTITY (0.90), and this
-        // pair — which sits 0.082 below that line, and would fold on text alone under the 0.45 rule — stays split.
+        // The cross-dimension precision fence: a real A63A6E02 pair (the world shifting from Neve-Hol to the
+        // harbour) under CONTINUITY and PLOT. They are TWO findings and score 0.818, so dropping the dimension
+        // from the bucket key, or using 0.45 across dimensions, would silently delete one; at 0.90 they stay split.
         Assert.True(
             NearDuplicateCollapser.Similarity(
                 NearDuplicateCollapser.ContentTokens(RealDistinctContinuity),
                 NearDuplicateCollapser.ContentTokens(RealDistinctPlot)) >= NearDuplicateCollapser.DefaultThreshold,
             "premise: at the WITHIN-dimension threshold these two would merge — the cross-dimension cut-off is what keeps them apart");
 
-        // MayFold permits it (one copy is book-wide), the dimensions differ, and the text is close: the ONLY thing
-        // standing between this real finding and deletion is the near-identity threshold. Assert it hard.
+        // MayFold permits it (one copy is book-wide) and the text is close, so the near-identity threshold is the
+        // only thing keeping this finding.
         Assert.True(NearDuplicateCollapser.MayFold(null, 12));
 
         var kept = NearDuplicateCollapser.Collapse(new[]
@@ -460,16 +421,12 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.Equal(2, kept.Count);
     }
 
-    // ── 6b. The fold's survivor rule ─────────────────────────────────────────────────────────────────
-
     [Fact]
     public void Collapse_TheAnchoredCopySurvives_EvenWhenTheNoAnchorCopyWouldWinTheSurvivorRule()
     {
-        // b4's survivor rule is severity-first, then most-specific. Here the NO-ANCHOR copy wins on BOTH: it is
-        // severity 3 (the anchored copy is 1) and it is the longer, more specific phrasing. It STILL must not
-        // survive — winning would cost the user the chapter link, and an anchored finding they can navigate to is
-        // worth more than a slightly better sentence they cannot. Anchoredness is a CONSTRAINT here, not a
-        // tie-break.
+        // The survivor rule is severity-first, then most-specific, and the NO-ANCHOR copy wins on BOTH: severity 3
+        // (the anchored copy is 1) and the longer phrasing. It still must not survive: that would cost the user
+        // the chapter link. Anchoredness is a CONSTRAINT here, not a tie-break.
         var noAnchor = Candidate("theme", 3,
             "השילוב בין המדע הגיאולוגי לבין הזיכרון האישי יוצר עומק פואטי ומשמעותי המעניק לספר את ייחודו.", null);
         var anchored = Candidate("theme", 1,
@@ -480,11 +437,9 @@ public class BookFindingNearDuplicateCollapseTests
         var survivor = Assert.Single(kept);
         Assert.Same(anchored.Finding, survivor);
 
-        // ...but the survivor takes the MAX severity of the folded pair. Keeping the anchored copy's severity 1
-        // verbatim would let an arbitrary anchor coin-flip silently DOWNGRADE a major finding to a minor one —
-        // the exact harm b4's severity-first rule exists to prevent, and severity is what the user triages on.
-        // Severity is a scalar, not prose: lifting it fabricates no text (no rationale, action or evidence is ever
-        // merged across copies), and it is not a dedup-key input, so no key moves.
+        // ...but the survivor takes the MAX severity of the folded pair: an arbitrary anchor must not silently
+        // DOWNGRADE a major finding, and the user triages on severity. It is a scalar, not prose, and not a
+        // dedup-key input, so lifting it fabricates no text and moves no key.
         Assert.Equal(3, survivor.Severity);
     }
 
@@ -517,12 +472,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_ByteIdenticalRationaleInDifferentDimensions_CollapsesToOne_UnderTheNearIdentityRule()
     {
-        // RE-PINNED BY b4c (this test previously asserted the two rows do NOT collapse). A BYTE-IDENTICAL sentence
-        // filed under two dimensions scores 1.000: it is one finding the model filed twice, and it is exactly what
-        // the user reported seeing ("multiple identical items"). Under b4c's near-identity rule it now renders once.
-        //
-        // What b4/b4b established is INTACT and is a DIFFERENT property — the dimension still bucket-separates
-        // everything BELOW near-identity, which is what the 0.818 fence test above pins. Only identity crosses.
+        // A BYTE-IDENTICAL sentence filed under two dimensions scores 1.000: one finding the model filed twice, so
+        // it renders once. The dimension still separates everything BELOW near-identity, which the 0.818 fence
+        // test above pins; only near-identity crosses.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("tone", 2, ToneA, 0),
@@ -532,13 +484,13 @@ public class BookFindingNearDuplicateCollapseTests
         var survivor = Assert.Single(kept);
 
         // The survivor keeps its OWN dimension label, verbatim. No merged label is fabricated and neither copy is
-        // relabelled into the other's dimension — Dimension is a DEDUP-KEY input, so rewriting it would move the
-        // key b3 owns and re-orphan the user's Status on rebuild.
+        // relabelled into the other's dimension: Dimension is a DEDUP-KEY input, so rewriting it would move the
+        // key and orphan the user's Status on rebuild.
         Assert.Contains(survivor.Dimension, new[] { "tone", "theme" });
         Assert.Equal(ToneA, survivor.Rationale);
 
         // Here the two copies are indistinguishable on every axis that matters (both anchored to chapter 0, same
-        // severity, same tokens), so the winner falls to the ordinal-smallest dedup key: arbitrary, but STABLE —
+        // severity, same tokens), so the winner falls to the ordinal-smallest dedup key: arbitrary but STABLE, so
         // an identical build always yields the identical survivor, whichever order the windows emitted them in.
         var reversed = NearDuplicateCollapser.Collapse(new[]
         {
@@ -548,36 +500,26 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.Equal(survivor.Dimension, Assert.Single(reversed).Dimension);
     }
 
-    // ═══ 7. b4c — THE CROSS-DIMENSION NEAR-IDENTITY FOLD ═════════════════════════════════════════════
-    //
-    // The THIRD duplicate class, found ON SCREEN after the b5 acceptance gate had passed: the model emits ONE
-    // sentence and files it under TWO dimensions. b4 buckets by dimension and b4b folds only within one, so the two
-    // copies never met and BOTH reached the user. Live in book A63A6E02 on 2026-07-13 (both rationales below are
-    // verbatim from the DB):
-    //   card 3  [character, chapter 2]   "...לדמות הסופר בפרק Ktiv יוצר שינוי חד בטון..."
-    //   card 5  [continuity, NO ANCHOR]  the same sentence, minus "בפרק Ktiv"
-    // They score 1.000 on the production metric — the shorter copy's tokens are a strict SUBSET of the longer's,
-    // which is what "the same sentence, filed twice" looks like to a bag-of-words metric.
-    //
-    // THE HAZARD that shapes the whole design is the fence test above: the SAME book holds a genuinely DISTINCT
-    // continuity/plot pair scoring 0.818, so this pass runs at NEAR-IDENTITY (0.90) and NOT at b4's 0.45.
+    // The cross-dimension near-identity fold: one sentence filed under TWO dimensions, which passes 1 and 2
+    // never compare. The real A63A6E02 pair below (a character copy anchored to chapter 2, a book-wide
+    // continuity copy minus "בפרק Ktiv") scores 1.000: the shorter copy's tokens are a strict SUBSET. The
+    // DISTINCT 0.818 pair (fence test above) is why this pass runs at 0.90, not the within-dimension 0.45.
 
     private const string CrossDimCharacterAnchored =
         "המעבר לדמות הסופר בפרק Ktiv יוצר שינוי חד בטון ובמצב הנפשי של הגיבור, מה שעלול ליצור תחושת ניתוק.";
     private const string CrossDimContinuityNoAnchor =
         "המעבר לדמות הסופר יוצר שינוי חד בטון ובמצב הנפשי של הגיבור, מה שעלול ליצור תחושת ניתוק.";
 
-    // The 0.818 DISTINCT pair. The continuity half is the very same real row as ByteIdenticalContinuity above —
-    // one book, one sentence, two roles in these tests: b4b's cross-bucket duplicate and b4c's precision fence.
+    // The 0.818 DISTINCT pair. The continuity half is the same real row as ByteIdenticalContinuity above, in two
+    // roles: the cross-bucket fold's duplicate and the cross-dimension pass's precision fence.
     private const string RealDistinctContinuity = ByteIdenticalContinuity;
     private const string RealDistinctPlot = "המעבר בין עולם נווה-חול לעולם הנמל בפרקים המאוחרים יוצר תחושת ניתוק פיזי.";
 
     [Fact]
     public void Similarity_TheCrossDimensionMargin_RealDuplicateAboveTheThreshold_RealDistinctPairBelowIt()
     {
-        // THE TUNING EVIDENCE, ASSERTED — measured on the live rows with the PRODUCTION metric, not on invented
-        // strings. If a future normalization change moves either number, THIS test is what fails: the collapse
-        // counts below would keep passing long after the margin had gone.
+        // The tuning evidence on real rows through the production metric. A normalization change that moves
+        // either number fails HERE; the collapse tests below would keep passing after the margin had gone.
         var realDuplicate = NearDuplicateCollapser.Similarity(
             NearDuplicateCollapser.ContentTokens(CrossDimCharacterAnchored),
             NearDuplicateCollapser.ContentTokens(CrossDimContinuityNoAnchor));
@@ -593,42 +535,39 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.True(realDistinctPair < NearDuplicateCollapser.CrossDimensionThreshold,
             $"the real DISTINCT pair scored {realDistinctPair:0.000}, at/above the {NearDuplicateCollapser.CrossDimensionThreshold} cut-off — a real finding would be DELETED");
 
-        // The safe window is (0.818, 1.000]; 0.90 sits near its middle. The margins are MODEST — +0.100 of recall
-        // headroom and 0.082 of precision headroom, thinner than b4's 0.177 — which is precisely why the cut-off is
-        // near-identity and not "similar". Pin a floor under both sides so a change that merely SQUEAKS past the two
-        // assertions above still fails loudly.
+        // The safe window is (0.818, 1.000]; 0.90 sits near its middle. The margins (0.100 of recall headroom,
+        // 0.082 of precision headroom) are thinner than the within-dimension 0.177, which is why the cut-off is
+        // near-identity. A floor under both sides makes a change that merely squeaks past the assertions fail.
         Assert.True(realDuplicate - NearDuplicateCollapser.CrossDimensionThreshold >= 0.05,
             $"recall margin collapsed to {realDuplicate - NearDuplicateCollapser.CrossDimensionThreshold:0.000}");
         Assert.True(NearDuplicateCollapser.CrossDimensionThreshold - realDistinctPair >= 0.05,
             $"precision margin collapsed to {NearDuplicateCollapser.CrossDimensionThreshold - realDistinctPair:0.000}");
 
-        // And the two thresholds must stay far apart: re-using b4's 0.45 across dimensions would merge the 0.818
-        // pair and silently delete a real finding.
+        // And the two thresholds must stay far apart: the within-dimension 0.45 used across dimensions would merge
+        // the 0.818 pair and silently delete a real finding.
         Assert.True(NearDuplicateCollapser.CrossDimensionThreshold > NearDuplicateCollapser.DefaultThreshold + 0.3);
     }
 
     [Fact]
     public void Collapse_TheRealCrossDimensionPairFromBookA63A6E02_CollapsesToOneAnchoredRow()
     {
-        // THE USER-VISIBLE BUG. Two cards, one sentence. Note the model even gave them the same severity, so
-        // nothing but the anchoredness rule can decide the survivor.
+        // Two cards, one sentence, at the same severity, so nothing but the anchoredness rule decides the survivor.
         var characterAnchored = Candidate("character", 2, CrossDimCharacterAnchored, 2); // card 3
         var continuityNoAnchor = Candidate("continuity", 2, CrossDimContinuityNoAnchor, null); // card 5
 
-        // PREMISE: neither the exact key nor b4/b4b could ever have caught this — different dimension AND different
-        // order, so the two keys differ, and the dimension bucket keeps the collapser from ever comparing them.
+        // PREMISE: different dimension AND different order, so the two keys differ, and passes 1 and 2 never
+        // compare across dimensions; only the cross-dimension pass can catch this.
         Assert.NotEqual(characterAnchored.Finding.DedupKey, continuityNoAnchor.Finding.DedupKey);
 
         var kept = NearDuplicateCollapser.Collapse(new[] { characterAnchored, continuityNoAnchor });
 
         var survivor = Assert.Single(kept);
 
-        // THE ANCHORED COPY SURVIVES (b4b's constraint, carried across dimensions): the user keeps the chapter-2
-        // link, which a book-wide copy cannot give them...
+        // THE ANCHORED COPY SURVIVES, across dimensions as within one: the user keeps the chapter-2 link, which a
+        // book-wide copy cannot give them...
         Assert.Same(characterAnchored.Finding, survivor);
-        // ...and the dimension label they see is the SURVIVOR'S OWN — character (דמויות on screen) — verbatim.
-        // Nothing is relabelled and no merged label is invented: losing the "continuity" label costs nothing the
-        // surviving sentence does not already say, while losing the chapter link would have cost navigation.
+        // ...and keeps its OWN dimension label, verbatim. Nothing is relabelled and no merged label is invented:
+        // dropping "continuity" costs nothing the surviving sentence does not already say.
         Assert.Equal("character", survivor.Dimension);
         Assert.Equal(CrossDimCharacterAnchored, survivor.Rationale);
     }
@@ -636,10 +575,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_CrossDimension_TheSurvivorTakesTheMaxSeverityOfThePair()
     {
-        // The anchored copy is FORCED to win regardless of severity, so taking its severity verbatim would let an
-        // arbitrary anchor coin-flip silently DOWNGRADE a major finding to a minor one — the exact harm b4's
-        // severity-first rule exists to prevent. Severity is a scalar the user triages on, not prose: lifting it
-        // fabricates no text (no rationale, action or evidence is EVER merged across copies) and moves no key.
+        // The anchored copy wins regardless of severity, so keeping its severity would let an arbitrary anchor
+        // silently DOWNGRADE a major finding to a minor one. Severity is a scalar the user triages on, not prose:
+        // lifting it fabricates no text (no rationale, action or evidence is merged across copies) and moves no key.
         var characterAnchored = Candidate("character", 1, CrossDimCharacterAnchored, 2);
         var continuityNoAnchor = Candidate("continuity", 3, CrossDimContinuityNoAnchor, null);
 
@@ -647,15 +585,15 @@ public class BookFindingNearDuplicateCollapseTests
 
         Assert.Same(characterAnchored.Finding, survivor);
         Assert.Equal(3, survivor.Severity);
-        Assert.Equal(CrossDimCharacterAnchored, survivor.Rationale); // prose untouched — only the scalar moved
+        Assert.Equal(CrossDimCharacterAnchored, survivor.Rationale); // prose untouched: only the scalar moved
     }
 
     [Fact]
     public void Collapse_CrossDimension_TwoCopiesAnchoredToDifferentRealChapters_NeverMerge_EvenWhenByteIdentical()
     {
-        // b4b's precision fence buys NO exemption for crossing a dimension. Identical prose about chapter 3 and
-        // about chapter 9 is TWO findings whatever the model filed them under, and a false merge silently deletes
-        // one the user paid for — strictly worse than the visible duplicate it would be curing.
+        // The different-real-chapters fence holds across dimensions too. Identical prose about chapter 3 and about
+        // chapter 9 is TWO findings whatever the model filed them under, and a false merge silently deletes one,
+        // which is worse than the visible duplicate it would cure.
         var themeChapterThree = Candidate("theme", 2, ByteIdenticalTheme, 3);
         var plotChapterNine = Candidate("plot", 3, ByteIdenticalTheme, 9);
 
@@ -670,9 +608,8 @@ public class BookFindingNearDuplicateCollapseTests
     public void Collapse_CrossDimension_ABookWideCopyDoesNotLicenceMergingTwoAnchoredCopies()
     {
         // The transitivity trap: A (theme, ch3) and B (plot, ch9) may not merge, but a book-wide copy in a THIRD
-        // dimension near-duplicates BOTH. It must fold into exactly ONE of them (deterministically, the better
-        // target under the survivor order) and must NOT become a bridge that merges A with B — anchored copies are
-        // never absorbed as a side effect of someone else's fold, so both real findings survive.
+        // dimension near-duplicates BOTH. It folds into exactly ONE (the better survivor-order target) and must
+        // not bridge A with B, so both real findings survive.
         var themeChapterThree = Candidate("theme", 2, ByteIdenticalTheme, 3);
         var plotChapterNine = Candidate("plot", 3, ByteIdenticalTheme, 9);
         var bookWide = Candidate("continuity", 1, ByteIdenticalTheme, null);
@@ -690,7 +627,7 @@ public class BookFindingNearDuplicateCollapseTests
     {
         // MinContentTokens applies across DIMENSIONS exactly as it does within one. These two say OPPOSITE things
         // and share 2 of 3 content tokens; filing them under different dimensions must not open a back door around
-        // the guard any more than anchoring one of them did (b4b).
+        // the guard any more than anchoring one of them does.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("pacing", 2, "הקצב איטי מדי.", null),
@@ -703,26 +640,24 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_CrossDimensionPass_DoesNotChangeAnyWithinDimensionOutcome()
     {
-        // THE ASYMMETRY, STATED AS A TEST. The same 0.600 similarity means "one finding" inside a dimension and
-        // "two findings" across dimensions — because a shared vocabulary across two dimensions is WEAK evidence of
-        // a shared finding (the 0.818 fence pair proves it). So the cross-dimension pass runs at a SEPARATE, much
-        // higher cut-off and can only ever compare candidates whose dimensions DIFFER: it cannot raise b4's bar,
-        // and it cannot lower it.
+        // The same 0.600 means "one finding" inside a dimension and "two" across dimensions: shared vocabulary
+        // across dimensions is WEAK evidence (see the 0.818 fence pair). The cross-dimension pass has its own
+        // higher cut-off and compares only differing dimensions, so it leaves the within-dimension bar alone.
         var withinDimension = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("tone", 2, ToneA, 0),
-            Candidate("tone", 1, ToneC, 0), // scores 0.600 against ToneA — above 0.45, below 0.90
+            Candidate("tone", 1, ToneC, 0), // scores 0.600 against ToneA: above 0.45, below 0.90
         });
-        Assert.Single(withinDimension); // b4, unchanged
+        Assert.Single(withinDimension);
 
         var acrossDimensions = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("tone", 2, ToneA, 0),
             Candidate("theme", 1, ToneC, 0), // the SAME 0.600, now across dimensions
         });
-        Assert.Equal(2, acrossDimensions.Count); // b4c does not reach down to 0.45
+        Assert.Equal(2, acrossDimensions.Count); // the cross-dimension pass does not reach down to 0.45
 
-        // ...and the whole 20-row gold set still collapses to exactly the 10 real findings it did under b4.
+        // ...and the whole 20-row gold set still collapses to exactly its 10 real findings.
         Assert.Equal(10, NearDuplicateCollapser.Collapse(GoldSet()).Count);
     }
 
@@ -748,7 +683,7 @@ public class BookFindingNearDuplicateCollapseTests
             reversed.Select(f => f.Dimension + "|" + f.Rationale).OrderBy(s => s, StringComparer.Ordinal));
 
         // The anchored character copy survived (with the max severity), the book-wide continuity copy of it did
-        // not, and the DISTINCT continuity/plot pair is untouched — in both directions.
+        // not, and the DISTINCT continuity/plot pair is untouched, in both directions.
         foreach (var kept in new[] { forward, reversed })
         {
             Assert.Contains(kept, f => f.Rationale == CrossDimCharacterAnchored && f.Dimension == "character" && f.Severity == 3);
@@ -758,31 +693,25 @@ public class BookFindingNearDuplicateCollapseTests
         }
     }
 
-    // ═══ 8. be-c07 (P2-1) — THE STRICTER BAR FOR CLAIMING A USER-ACTED ROW ═══════════════════════════
-    //
-    // The persisted fuzzy tier is the ONE place this subsystem's fail-safe bias INVERTS. Every other wrong merge
-    // still leaves the user A CARD; a wrong claim on a DISMISSED row means the fresh finding is NOT INSERTED and the
-    // row stays dismissed, so a genuinely DISTINCT finding NEVER REACHES THE USER. And MayFold cannot help: a
-    // book-wide row's ComparisonOrder is null, which is a WILDCARD, so on such a row the THRESHOLD is the only guard.
-    //
-    // The bar therefore depends on the COST OF BEING WRONG about the row, not on the text: 0.60 for a user-acted row
-    // claimed across an anchor MISMATCH; 0.45 everywhere else. The two numbers below are the measured evidence.
+    // The persisted tier's stricter bar for claiming a user-acted row: a wrong claim on a DISMISSED row means
+    // the fresh finding is NOT INSERTED. MayFold cannot help (a book-wide ComparisonOrder is a null WILDCARD),
+    // so the threshold is the only guard: 0.60 for a user-acted row claimed across an anchor MISMATCH, else 0.45.
 
-    /// <summary>The REAL severity-3 factual contradiction from book A63A6E02 — the most valuable finding in the
-    /// corpus, and the pair that BINDS the precision side of the new bar.</summary>
+    /// <summary>A real severity-3 factual contradiction from book A63A6E02. With <c>Sev1DanielPraise</c> it
+    /// binds the precision side of the user-acted bar.</summary>
     private const string Sev3Contradiction =
         "קיימת סתירה עובדתית בין מצב הדמויות בפרקי המעקב (12-15) לבין פרקי העלילה המרכזיים; דמות 'דניאל' אינה מוזכרת בשום מקום אחר בספר, ואין קשר ברור בינה לבין תמר או אדם.";
 
-    /// <summary>A REAL, GENUINELY DISTINCT severity-1 praise from the SAME book and the SAME dimension. It scores
-    /// 0.462 against the contradiction — two findings of OPPOSITE polarity that a bag-of-words cannot separate.</summary>
+    /// <summary>A real, distinct severity-1 praise from the same book and dimension. It scores 0.462 against the
+    /// contradiction: two findings of OPPOSITE polarity that a bag-of-words cannot separate.</summary>
     private const string Sev1DanielPraise = "המשך מצב חוסר השינה של דניאל מפרק 14 ל-15 יוצר רצף פיזי ורגשי ברור.";
 
     [Fact]
     public void UserActedBar_TheTuningEvidence_TheDistinctPairIsBELOWIt_AndEveryRealRewordingIsABOVEIt()
     {
-        // THE PRECISION SIDE, and it is the whole reason the number exists. If the praise had been DISMISSED and left
-        // BOOK-WIDE (a MayFold wildcard — and since b7 the engine produces book-wide findings routinely), then at the
-        // ordinary 0.45 bar the CONTRADICTION would have claimed that row, never been inserted, and VANISHED.
+        // THE PRECISION SIDE, the reason the number exists: had the praise been DISMISSED and left BOOK-WIDE (a
+        // MayFold wildcard), at the ordinary 0.45 bar the CONTRADICTION would claim that row, never be inserted,
+        // and vanish.
         var distinctPair = NearDuplicateCollapser.Similarity(
             NearDuplicateCollapser.ContentTokens(Sev3Contradiction),
             NearDuplicateCollapser.ContentTokens(Sev1DanielPraise));
@@ -793,9 +722,9 @@ public class BookFindingNearDuplicateCollapseTests
             $"a real DISTINCT pair scored {distinctPair:0.000}, at/above the {NearDuplicateCollapser.UserActedAnchorMismatchThreshold} " +
             "user-acted bar — the most valuable finding in the corpus would be silently deleted");
 
-        // THE RECALL SIDE — b4b's actual promise ("a dismissed finding must not be resurrected by a rephrase") must
-        // survive. The real anchor-MISMATCHED re-wordings are the SEVEN cross-bucket pairs of book A63A6E02: every one
-        // of them a book-wide copy beside an anchored copy of the SAME finding. ALL of them must still clear the bar.
+        // THE RECALL SIDE: a dismissed finding must not come back when the model rephrases it. The real
+        // anchor-MISMATCHED re-wordings are the seven cross-bucket pairs of book A63A6E02, each a book-wide copy
+        // beside an anchored copy of the same finding, and all of them must still clear the bar.
         var worstRecall = 1.0;
         foreach (var (_, noAnchor, anchored, _) in RealCrossBucketPairs)
         {
@@ -809,15 +738,15 @@ public class BookFindingNearDuplicateCollapseTests
         }
         Assert.Equal(0.750, worstRecall, 3); // the LOWEST of the seven
 
-        // THE SAFE WINDOW IS (0.462, 0.750] AND 0.60 SITS AT ITS MIDPOINT (0.606). Pin a floor under BOTH margins so
-        // a change that merely SQUEAKS past the assertions above still fails loudly.
+        // The safe window is (0.462, 0.750] and 0.60 sits at its midpoint (0.606). A floor under BOTH margins makes
+        // a change that merely squeaks past the assertions above still fail.
         Assert.True(NearDuplicateCollapser.UserActedAnchorMismatchThreshold - distinctPair >= 0.10,
             $"precision margin collapsed to {NearDuplicateCollapser.UserActedAnchorMismatchThreshold - distinctPair:0.000}");
         Assert.True(worstRecall - NearDuplicateCollapser.UserActedAnchorMismatchThreshold >= 0.10,
             $"recall margin collapsed to {worstRecall - NearDuplicateCollapser.UserActedAnchorMismatchThreshold:0.000}");
 
-        // ...and the ORDINARY bar keeps its OWN measured window, which this change does not touch: the closest true
-        // re-wording in the 2cf6fcf2 gold set is 0.600 and the closest DISTINCT same-dimension pair is 0.273.
+        // ...and the ORDINARY bar keeps its own window from the gold set above: the closest true re-wording is
+        // 0.600 and the closest DISTINCT same-dimension pair is 0.273.
         Assert.True(NearDuplicateCollapser.UserActedAnchorMismatchThreshold > NearDuplicateCollapser.DefaultThreshold);
     }
 
@@ -827,17 +756,14 @@ public class BookFindingNearDuplicateCollapseTests
         const double ordinary = NearDuplicateCollapser.DefaultThreshold;                  // 0.45
         const double strict = NearDuplicateCollapser.UserActedAnchorMismatchThreshold;    // 0.60
 
-        // THE ANCHOR MISMATCH (exactly one side book-wide) — MayFold's WILDCARD, where the anchors say NOTHING.
-        // On a row the user ACTED on, this is the only fuzzy decision that can SUPPRESS a finding. Stricter.
+        // THE ANCHOR MISMATCH (exactly one side book-wide): MayFold's WILDCARD, where the anchors say nothing. On a
+        // row the user ACTED on, a claim here suppresses the fresh finding, so the bar is stricter.
         Assert.Equal(strict, NearDuplicateCollapser.RequiredPersistedThreshold(12, null, "dismissed"));
         Assert.Equal(strict, NearDuplicateCollapser.RequiredPersistedThreshold(null, 12, "dismissed"));
 
-        // DONE and ACKNOWLEDGED get the SAME bar as DISMISSED, deliberately. All three are rows the user has ACTED
-        // on: none is ever deleted (so each is a permanent absorption surface that only accumulates), and a fresh
-        // finding that claims one is NOT INSERTED and inherits a status saying the user is finished with it.
-        // `dismissed` is the extreme (the card is not even rendered); `done` arrives pre-resolved; `acknowledged`
-        // arrives pre-triaged. That is a difference of DEGREE, not of kind — and keying the rule on ONE "the user
-        // acted on this row" predicate means no FE or API rename can quietly move a row out of the fence.
+        // DONE and ACKNOWLEDGED get the SAME bar as DISMISSED: each is a row the user acted on, and a fresh
+        // finding that claims one is not inserted and inherits a "finished" status. One "user acted on this row"
+        // predicate keeps a FE or API rename from quietly moving a row out of the fence.
         Assert.Equal(strict, NearDuplicateCollapser.RequiredPersistedThreshold(12, null, "done"));
         Assert.Equal(strict, NearDuplicateCollapser.RequiredPersistedThreshold(12, null, "acknowledged"));
 
@@ -847,16 +773,15 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.Equal(strict, NearDuplicateCollapser.RequiredPersistedThreshold(12, null, null));
 
         // AN OPEN ROW KEEPS 0.45, IN BOTH ANCHOR REGIMES. Claiming an open row is not a suppression: the row is
-        // refreshed and the user still sees one card. Refusing would just delete it as vanished and insert the fresh
-        // copy — one card either way. No asymmetry, so no recall is paid for it. (b4b's cross-bucket fold, which is
-        // the ENTIRE reason the wildcard exists, lives here and is untouched.)
+        // refreshed and the user still sees one card. Refusing would delete it as vanished and insert the fresh
+        // copy: one card either way, so no recall is paid for a stricter bar.
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(12, null, "open"));
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(null, 12, "OPEN")); // case-insensitive
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(12, 12, "open"));
 
-        // A USER-ACTED ROW WHOSE ANCHORS *AGREE* ALSO KEEPS 0.45 — the same real chapter, or BOTH book-wide. That is
-        // b4's own bucket (one dimension, one chapter scope) and the anchor evidence AGREES rather than being absent,
-        // so it keeps b4's measured margins. Raising it would start resurrecting dismissed findings for no gain.
+        // A USER-ACTED ROW WHOSE ANCHORS AGREE ALSO KEEPS 0.45: the same real chapter, or both book-wide. That is
+        // pass 1's bucket (one dimension, one chapter scope) with agreeing anchor evidence, so it keeps the gold
+        // set's margins. Raising it would resurrect dismissed findings for no gain.
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(12, 12, "dismissed"));
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(null, null, "dismissed"));
         Assert.Equal(ordinary, NearDuplicateCollapser.RequiredPersistedThreshold(0, 0, "acknowledged")); // ch0 is REAL
@@ -865,7 +790,7 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void FindPersistedNearDuplicate_ADistinctFinding_CannotClaimABookWideDISMISSEDRow_ButAnOpenOneYes()
     {
-        // The same 0.462 pair, at the unit seam, in BOTH row states — so the difference is provably the STATUS and
+        // The same 0.462 pair, at the unit seam, in BOTH row states, so the difference is provably the STATUS and
         // nothing else. Book-wide row (ComparisonOrder null = the MayFold wildcard) vs an anchored fresh finding.
         var fresh = new BookFinding
         {
@@ -894,35 +819,23 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.NotNull(match);
         Assert.Same(open.Row, match!.Value.Row);
         Assert.True(similarity > 0);
-        Assert.Equal(NearDuplicateCollapser.DefaultThreshold, required); // open row -> the ordinary bar, not be-c07's 0.60
+        Assert.Equal(NearDuplicateCollapser.DefaultThreshold, required); // open row -> the ordinary bar, not the user-acted 0.60
     }
 
     [Fact]
     public void FindPersistedNearDuplicate_AnUNLABELLEDRow_IsNotFiledUnderPlot_SoItCannotSUPPRESSAPlotFinding()
     {
-        // final-r01 — THE TWO `NormalizeDimension`s DISAGREE, AND THE DISAGREEMENT IS THE SAFE ANSWER.
-        //
-        // BookReviewService.NormalizeDimension falls back to "plot" for an unknown/blank dimension. The collapser's
-        // own helper (now named BucketDimension, precisely so nobody reads them as the same function) deliberately
-        // does NOT: it case-folds and stops. be-c09 flagged the pair as drift and left the call to this review; the
-        // call is to KEEP THEM DIFFERENT, and this test is the fence around that decision.
-        //
-        // WHY. This value gates a SUPPRESSING operation. A fresh finding that claims a persisted row is NOT INSERTED
-        // — and when the row is DISMISSED, the finding never reaches the user at all (the P2-1 harm be-c07 raised the
-        // bar to 0.60 for). "Single-sourcing" the fallback would file every unlabelled row INTO THE PLOT BUCKET,
-        // where a real plot finding could then claim it. That is a WIDENING of what may be suppressed, dressed up as
-        // a tidy-up. Refusing to guess is fail-OPEN: the unlabelled row sits alone, nothing matches it, and the fresh
-        // copy is inserted as its own visible card. A duplicate, never a silence.
-        //
-        // This test goes RED the moment somebody makes the collapser adopt the "plot" fallback.
+        // NormalizeDimension falls back to "plot" for a blank dimension; BucketDimension deliberately only
+        // case-folds, because the "plot" fallback would let a real plot finding claim an unlabelled DISMISSED
+        // row and vanish. Not guessing is fail-open: the fresh copy shows as its own card.
         var freshPlot = new BookFinding
         {
             Dimension = "plot", Severity = 3, Rationale = Sev3Contradiction, Verdict = "improve", Status = "open",
             DedupKey = BookFinding.ComputeDedupKey("plot", 12, Sev3Contradiction),
         };
 
-        // A row a FOREIGN/legacy writer left with a blank dimension. Its prose is a NEAR-IDENTICAL re-wording of the
-        // fresh finding, so similarity is emphatically NOT what keeps them apart — only the bucket key is.
+        // A row a FOREIGN/legacy writer left with a blank dimension. Its prose is IDENTICAL to the fresh finding's,
+        // so similarity is not what keeps them apart: only the bucket key is.
         static NearDuplicateCollapser.PersistedCandidate Row(string dimension) =>
             NearDuplicateCollapser.Prepare(
                 new BookFinding
@@ -931,10 +844,10 @@ public class BookFindingNearDuplicateCollapseTests
                     Verdict = "improve", Status = "dismissed",
                     DedupKey = BookFinding.ComputeDedupKey(dimension, 12, Sev3Contradiction),
                 },
-                comparisonOrder: 12); // anchors AGREE with the fresh finding → the ordinary 0.45 bar, not be-c07's 0.60
+                comparisonOrder: 12); // anchors AGREE with the fresh finding → the ordinary 0.45 bar, not the user-acted 0.60
 
-        // PREMISE: the two really are the same prose, so they clear the bar with room to spare. If the bucket keys
-        // matched, this row WOULD be claimed — which is exactly what the control below proves.
+        // PREMISE: the two are the same prose, so they clear the bar with room to spare. If the bucket keys
+        // matched, this row WOULD be claimed, which is what the control below proves.
         var blank = Row("");
         Assert.True(
             NearDuplicateCollapser.Similarity(
@@ -944,20 +857,18 @@ public class BookFindingNearDuplicateCollapseTests
             "premise: identical prose clears the ordinary threshold");
 
         // THE FENCE: the blank-dimension row is NOT claimed. The fresh plot finding will be inserted as its own open
-        // card — visible. Under the "plot" fallback it would have claimed this DISMISSED row instead and vanished.
+        // card. Under the "plot" fallback it would claim this DISMISSED row instead and vanish.
         Assert.Null(NearDuplicateCollapser.FindPersistedNearDuplicate(
             freshPlot, freshOrder: 12, new[] { blank }, new HashSet<Guid>(), out _, out _));
 
-        // THE CONTROL — the identical row, correctly labelled "plot", IS claimed. So the test above cannot be passing
-        // for some unrelated reason (a threshold, MayFold, MinContentTokens): the ONLY difference is the bucket key.
+        // THE CONTROL: the identical row, labelled "plot", IS claimed, so the assertion above cannot pass for an
+        // unrelated reason (a threshold, MayFold, MinContentTokens). The only difference is the bucket key.
         var labelled = Row("plot");
         var match = NearDuplicateCollapser.FindPersistedNearDuplicate(
             freshPlot, freshOrder: 12, new[] { labelled }, new HashSet<Guid>(), out _, out _);
         Assert.NotNull(match);
         Assert.Same(labelled.Row, match!.Value.Row);
     }
-
-    // ── 4. The survivor rule ────────────────────────────────────────────────────────────────────────
 
     [Fact]
     public void Collapse_SurvivorIsTheHighestSeverityVariant_NotTheFirstOccurrence()
@@ -1002,13 +913,11 @@ public class BookFindingNearDuplicateCollapseTests
         Assert.Equal(forward.OrderBy(r => r, StringComparer.Ordinal), reversed.OrderBy(r => r, StringComparer.Ordinal));
     }
 
-    // ── 5. Degenerate / defensive ───────────────────────────────────────────────────────────────────
-
     [Fact]
     public void Collapse_VeryShortRationales_AreNeverFuzzyMerged_EvenWhenTheyLookSimilar()
     {
         // "the pacing is too slow" vs "the pacing is too fast": 2 of 3 content tokens shared (Jaccard 0.5,
-        // containment 0.67) — ANY useful threshold would merge two findings that say OPPOSITE things. The
+        // containment 0.67), so ANY useful threshold would merge two findings that say OPPOSITE things. The
         // MinContentTokens floor makes the pass inert exactly where the token metric stops being trustworthy.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
@@ -1037,13 +946,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void ContentTokens_StemmingIsConfluent_SoTheSameWordUnderDifferentParticlesIsTheSameToken()
     {
-        // The normalization that makes the metric work at all. "והמחיר" (and-the-price), "המחיר" (the-price) and
-        // "מחיר" (price) are ONE content word; "הדמות" (the-character) and "דמותו" (his-character) share a stem.
-        //
-        // REGRESSION FENCE. This is not a cosmetic assertion: an earlier draft capped the proclitic strip at TWO,
-        // which is NOT confluent — "והמחיר" (two particles) stemmed to "מחיר" while "המחיר" (one) stemmed to
-        // "חיר", so the very rewording the pass exists to absorb produced two different tokens. Stemming must run
-        // to a FIXED POINT; if someone re-caps that loop, this test is what fails.
+        // "והמחיר" (and-the-price), "המחיר" (the-price) and "מחיר" (price) are ONE content word; "הדמות"
+        // (the-character) and "דמותו" (his-character) share a stem. Stemming must run to a FIXED POINT: capped at
+        // two strips, "והמחיר" stems to "מחיר" but "המחיר" to "חיר", and the rewording slips through.
         Assert.Equal(
             NearDuplicateCollapser.ContentTokens("והמחיר"),
             NearDuplicateCollapser.ContentTokens("המחיר"));
@@ -1064,13 +969,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void ContentTokens_StemmingIsConfluent_EvenPastFourStackedProclitics()
     {
-        // P3-1 (extend past the two-particle case above). "וכשהמחיר" (and-when-the-price: ו + כש + ה + מחיר,
-        // four proclitic characters stacked on the SAME root as the test above) must still land on the identical
-        // stem as the bare root — a capped-at-two loop would have stopped one strip short and produced a
-        // different token. Both this word and "מחיר" alone happen to reduce to "חיר" (the root itself begins
-        // with a proclitic letter, מ — see Stem's remarks on symmetric over-stripping), which is exactly the
-        // fixed-point behaviour under test: however many particles are glued on, the loop keeps going until none
-        // of them are left to strip.
+        // "וכשהמחיר" (and-when-the-price: four proclitic characters on the root of the test above) must land on
+        // the same stem as the bare root. Both reduce to "חיר", because the root itself begins with a proclitic
+        // letter (see Stem on symmetric over-stripping): the loop strips until no proclitic is left.
         Assert.Equal(
             NearDuplicateCollapser.ContentTokens("וכשהמחיר"),
             NearDuplicateCollapser.ContentTokens("מחיר"));
@@ -1079,13 +980,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void ContentTokens_StemmingIsNotConfluentForA2LetterRoot_TheKnownLimitOfP31()
     {
-        // P3-1. The 3-letter FLOOR that makes the two tests above true is exactly what breaks confluence for a
-        // root shorter than 3 letters: the prefix-strip loop refuses to run once the token is already 3
-        // characters ("t.Length >= 4" in Stem), so a bare 2-letter root ("בן", son) and the SAME root with one
-        // proclitic attached ("הבן", the son — now 3 characters) land on DIFFERENT stems. This is a RECALL loss
-        // only — it can never cause a false merge, because two genuinely different 2-letter roots still stem to
-        // different tokens (the 4-way distinct check below). If this ever starts passing, the xmldoc's "true only
-        // for a 3+-letter root" caveat needs re-checking, not deleting.
+        // The 3-letter floor behind the two tests above breaks confluence for a 2-letter root: the prefix loop
+        // skips a 3-character token ("t.Length >= 4" in Stem), so "בן" (son) and "הבן" (the son) get DIFFERENT
+        // stems. A recall loss only: different 2-letter roots still stem apart (below).
         Assert.NotEqual(
             NearDuplicateCollapser.ContentTokens("בן"),
             NearDuplicateCollapser.ContentTokens("הבן"));
@@ -1099,12 +996,9 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void ContentTokens_AnEmbeddedUnicodeFormatChar_IsStrippedNotSplit_MatchingChapterAnchorResolver()
     {
-        // NIT-3. ChapterAnchorResolver.NormalizeTitle strips LRM/RLM/ZWJ/ZWNJ (Hebrew titles pick these up from
-        // Word/Syncfusion round-trips) rather than treating them as a word boundary. Before this fix ContentTokens
-        // disagreed: it fell into the "anything else ends the token" branch for the SAME character class, so a
-        // rationale carrying a stray RLM in the middle of a word split it into two tokens instead of one. Unicode
-        // escapes are used deliberately (rather than pasting an invisible character into the source) so the test
-        // is unambiguous about exactly which characters it is asserting on.
+        // ContentTokens drops Unicode format characters (LRM/RLM/ZWJ/ZWNJ, which Hebrew text picks up from
+        // Word/Syncfusion round-trips) as ChapterAnchorResolver.NormalizeTitle does, rather than ending the token
+        // on them, so a stray RLM inside a word does not split it in two.
         const char rlm = '‏'; // RIGHT-TO-LEFT MARK
         const char lrm = '‎'; // LEFT-TO-RIGHT MARK
 
@@ -1113,28 +1007,22 @@ public class BookFindingNearDuplicateCollapseTests
             NearDuplicateCollapser.ContentTokens("מילה"),
             NearDuplicateCollapser.ContentTokens("מי" + rlm + "לה"));
 
-        // And it must hold for a whole rationale, not just one isolated word — RLM and LRM both.
+        // And it must hold for a whole rationale, not just one isolated word: RLM and LRM both.
         Assert.Equal(
             NearDuplicateCollapser.ContentTokens("הקצב איטי מדי בפרק הזה"),
             NearDuplicateCollapser.ContentTokens("הקצב איטי מדי" + rlm + " בפרק" + lrm + " הזה"));
     }
 
-    // ── 7. Observability (P1-6 / be-f01): the coverage line must fire when the count is ZERO ──────────
-    //
-    // THE LESSON THIS SECTION GUARDS. b4c shipped with 136 GREEN tests while its own fold fired ZERO times on real
-    // data, and only a live rebuild caught it, because the coverage log was gated behind `if (collapsedTotal > 0)`
-    // — a guard that reports only its positive count is indistinguishable from a guard that never ran. The tests
-    // below assert the ZERO case specifically: a test that only checks the positive case would reproduce that exact
-    // bug. (Premise-verified by revert: re-wrapping the log in `if (collapsedTotal > 0)` fails every test here.)
+    // The coverage line must fire when nothing collapsed: a guard that reports only its positive count looks the
+    // same as one that never ran. Wrapping the log in `if (collapsedTotal > 0)` must turn the first test red.
 
     [Fact]
     public void Collapse_NothingCollapses_StillLogsOneInformationLine_WithZeroCounts()
     {
         var log = new CapturingLogger();
 
-        // Two genuinely distinct findings, different dimensions AND different chapters — nothing here can collapse
-        // under any pass (b4 within-bucket, b4b cross-bucket, b4c cross-dimension all require some similarity/fold
-        // condition that is absent by construction).
+        // Different dimensions AND different real chapters, so no pass can collapse them: pass 1 buckets by
+        // dimension, pass 2 needs a book-wide copy, and pass 3's MayFold refuses two real chapters.
         var kept = NearDuplicateCollapser.Collapse(new[]
         {
             Candidate("plot", 2, PlotA, 0),
@@ -1154,37 +1042,25 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_EmptyCandidateSet_NeverReachesTheLogger()
     {
-        // The degenerate empty-input short-circuit returns before the try block, so there is nothing to log — this
-        // is NOT a violation of the zero-coverage rule (there was no build to report on), unlike the case above
-        // where real candidates went in and zero collapsed.
+        // The empty-input short-circuit returns before the try block, so there is nothing to log. That does not
+        // break the zero-coverage rule: there was no build to report on, unlike the case above.
         var log = new CapturingLogger();
         Assert.Empty(NearDuplicateCollapser.Collapse(Array.Empty<NearDuplicateCollapser.Candidate>(), log));
         Assert.Empty(log.Entries);
     }
 
-    // ── 8. be-c08 — THE TWO DEFECTS IN THE PASSES' OWN MECHANICS (P3-5, P3-9) ─────────────────────────
-    //
-    // Both are about the ONE field these passes write: the survivor's Severity. It was written to the ENTITY, as the
-    // passes went — which made the fail-safe's "un-collapsed set" a half-mutated set (P3-5), and made an EARLIER fold
-    // able to change which target a LATER one picked, under a comment asserting the opposite (P3-9). Both are now
-    // STAGED: the passes work on an array, the tie-break reads the FROZEN arrival values, and the entities are written
-    // once, last, after everything that can fault.
+    // The one field the passes write is the survivor's Severity. They stage it on an array, the tie-break reads the
+    // frozen arrival severities, and the entities are written once, last, after everything that can fault.
 
     [Fact]
     public void Collapse_AFaultAfterTheFolds_LeavesEVERYSeverityExactlyAsItArrived()
     {
-        // P3-5. "Returning the un-collapsed set restores the pre-2026-07-12 behavior for this build" — it returned the
-        // un-collapsed LIST, but b4b and b4c had already LIFTED the severities of the survivors they folded into. So a
-        // fault shipped a set that was neither collapsed nor original: the duplicates were all still there AND some of
-        // them were now wearing a severity the model never gave them. Nothing lost, and nobody could have said what
-        // the state WAS — which is exactly the class of comment this subsystem keeps having to un-ship.
-        //
-        // The fault is injected at the LOGGER, deliberately: it is the last thing the method touches, so it proves the
-        // strongest form of the property — every statement in Collapse, right down to the coverage line, can fault
-        // without a single finding having been written to.
+        // On a fault Collapse returns the findings exactly as they arrived: every duplicate, each at its own
+        // severity, not at one a fold already lifted. The fault is injected at the logger's coverage line, the
+        // last statement before the staged severities are committed, so every pass has run when it faults.
         var candidates = new[]
         {
-            Candidate("theme", 1, TanariA, 3),  // the anchored copy: b4b's target
+            Candidate("theme", 1, TanariA, 3),  // the anchored copy: the fold's target
             Candidate("theme", 3, TanariB, null), // the book-wide copy at a HIGHER severity: the lift the fold makes
         };
         Assert.True(
@@ -1198,21 +1074,15 @@ public class BookFindingNearDuplicateCollapseTests
         // FAIL-SAFE: both findings come back, un-collapsed.
         Assert.Equal(2, kept.Count);
 
-        // ...and UNMUTATED. Pre-fix the anchored copy came back at severity 3 — lifted by a fold that the caller was
-        // simultaneously told had not happened.
+        // ...and UNMUTATED: the anchored copy keeps severity 1, though the fold had staged a lift to 3.
         Assert.Equal(1, candidates[0].Finding.Severity);
         Assert.Equal(3, candidates[1].Finding.Severity);
     }
 
-    // ── P3-9: THE TIE-BREAK MUST NOT READ A VALUE THE PASS ITSELF IS MUTATING ─────────────────────────
-    //
-    // These four rationales are SYNTHETIC, and deliberately so — the only synthetic ones in this file. Everything else
-    // here is tuned against real captured rows because the NUMBERS are what is on trial. Here the number is not: what
-    // is on trial is the tie-break's INPUTS, and the case needs an EXACT similarity tie between two anchored targets
-    // plus a prior fold onto one of them — a coincidence the real corpora do not contain and that it would be
-    // dishonest to pretend they do. The token sets are therefore built by construction (each word is one token; none
-    // is a stopword; Hebrew stemming leaves ASCII alone), and every premise below is asserted through the SHIPPED
-    // Similarity/ContentTokens rather than assumed.
+    // The tie-break must not read a value the pass itself mutates. These four rationales are SYNTHETIC: the case
+    // needs an exact similarity tie between two anchored targets plus a prior fold onto one of them, which the
+    // real corpora do not contain. Each word is one token (none is a stopword, and the Hebrew stemmer leaves ASCII
+    // alone), and every premise is asserted through the shipped Similarity/ContentTokens.
     private const string TieAnchoredSix = "narrator pacing sequence dialogue banter wit";           // A1, chapter 1
     private const string TieAnchoredSeven = "rhythm cadence momentum imagery symbol colour texture"; // A2, chapter 2
     private const string TieBookWideTies = "narrator pacing sequence rhythm cadence momentum";       // N: ties A1 vs A2
@@ -1221,21 +1091,14 @@ public class BookFindingNearDuplicateCollapseTests
     [Fact]
     public void Collapse_AnEarlierFold_DoesNotChangeWhichTargetALaterEquallySimilarCopyFoldsInto()
     {
-        // THE FALSE INVARIANT: "Anchored candidates are NEVER absorbed by this pass, so the set of possible targets
-        // does not shrink as we go and the outcome is independent of the order the no-anchor copies are visited in."
-        // True of the target SET — but the fold also LIFTS its target's severity, and IsBetterTarget READ that severity
-        // as its tie-break. So an earlier fold could change which target a later, equally-similar copy chose. (It was
-        // deterministic, since the copies are visited in DedupKey order — so it could never flap between builds. It was
-        // the stated REASON that was false, and a false reason is what stops the next reader from checking.)
-        //
-        // THE SETUP, all four premises asserted below:
-        //   A1 (ch1, sev 1, 6 tokens)  ← M folds into it BY SIMILARITY (0.600 vs 0.000) and LIFTS it to severity 3
-        //   A2 (ch2, sev 1, 7 tokens)  ← the tie-break's rightful winner: same base severity, MORE tokens
-        //   N  (book-wide, sev 2)      ← EXACTLY as similar to A1 as to A2 (0.500 each) → the TIE-BREAK decides
-        //   M  (book-wide, sev 3)      ← visited FIRST (its DedupKey sorts lower), and unrelated to N (0.000)
-        // Pre-fix, N saw A1 already lifted to 3 and folded into IT. Post-fix the tie-break reads the ARRIVAL severities
-        // (1 and 1), falls through to the token count, and N folds into A2 — which is where it goes with M absent, and
-        // that is the whole point: an unrelated fold elsewhere in the dimension no longer moves this decision.
+        // A fold lifts its target's severity, so a tie-break that read the live severity would let an earlier fold
+        // change which target a later, equally similar copy chooses. Setup, every premise asserted below:
+        //   A1 (ch1, sev 1, 6 tokens)  <- M folds into it by similarity (0.600 vs 0.000) and lifts it to severity 3
+        //   A2 (ch2, sev 1, 7 tokens)  <- the tie-break's winner: same arrival severity, more tokens
+        //   N  (book-wide, sev 2)      <- exactly as similar to A1 as to A2 (0.500 each), so the tie-break decides
+        //   M  (book-wide, sev 3)      <- visited first (its DedupKey sorts lower), unrelated to N (0.000)
+        // Reading the arrival severities (1 and 1), the tie-break falls through to the token count and N folds
+        // into A2, as it does with M absent: an unrelated fold in the dimension must not move this decision.
         var a1 = Candidate("tone", 1, TieAnchoredSix, 1);
         var a2 = Candidate("tone", 1, TieAnchoredSeven, 2);
         var n = Candidate("tone", 2, TieBookWideTies, null);
@@ -1258,25 +1121,24 @@ public class BookFindingNearDuplicateCollapseTests
             > NearDuplicateCollapser.ContentTokens(TieAnchoredSix).Count,
             "premise: at EQUAL base severity the tie-break prefers A2 (more content tokens)");
 
-        // CONTROL — with M absent, N folds into A2 (the tie-break's answer on the arrival severities).
+        // CONTROL: with M absent, N folds into A2 (the tie-break's answer on the arrival severities).
         var withoutM = new[] { Candidate("tone", 1, TieAnchoredSix, 1), Candidate("tone", 1, TieAnchoredSeven, 2), Candidate("tone", 2, TieBookWideTies, null) };
         Assert.Equal(2, NearDuplicateCollapser.Collapse(withoutM).Count);
         Assert.Equal(1, withoutM[0].Finding.Severity);          // A1 untouched
         Assert.Equal(2, withoutM[1].Finding.Severity);          // A2 took N's severity → N folded HERE
 
-        // THE TEST — add M, which folds into A1 and lifts it to 3. N's choice must NOT move.
+        // THE TEST: add M, which folds into A1 and lifts it to 3. N's choice must NOT move.
         var candidates = new[] { a1, a2, n, m };
         var kept = NearDuplicateCollapser.Collapse(candidates);
 
         Assert.Equal(2, kept.Count);                 // both book-wide copies folded away; both anchored copies remain
         Assert.Equal(3, a1.Finding.Severity);        // A1 lifted by M, as before
-        Assert.Equal(2, a2.Finding.Severity);        // ★ N STILL folded into A2. Pre-fix this was 1: N followed the
-                                                     //   severity M had just written and folded into A1 instead.
+        Assert.Equal(2, a2.Finding.Severity);        // N still folded into A2, not into the A1 that M lifted
     }
 
-    /// <summary>An ILogger that FAULTS. The only injectable fault surface in <c>Collapse</c> (every other statement in
-    /// it is null-safe by construction), and the strictest one: it fires at the very END, so a test that survives it
-    /// proves the entities were untouched right up to the last line of the method.</summary>
+    /// <summary>An ILogger that faults on everything but a warning. <c>Collapse</c> writes its coverage line after
+    /// every pass and immediately before it commits the staged severities, so a fault here comes as late as a
+    /// fault can and still finds no finding written to.</summary>
     private sealed class ThrowingLogger : ILogger
     {
         public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScopeShim.Instance;

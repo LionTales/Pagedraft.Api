@@ -4,10 +4,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 
-// Bound through using ALIASES, not a namespace import: this file must NOT pull
-// Pagedraft.Api.Tests.LanguageEngine into scope, because that is the namespace the standing
-// deterministic filter excludes and the whole point of this file's location is to be outside it.
-// Same rule (and same reason) as ProofreadAgreementGoldTests.
+// Aliases, not an import of Pagedraft.Api.Tests.LanguageEngine (the namespace the standing filter
+// excludes): this file sits outside it on purpose. Same convention as ProofreadAgreementGoldTests.
 using ProofreadQualityTests = Pagedraft.Api.Tests.LanguageEngine.ProofreadQualityTests;
 using HebrewRegressionCase = Pagedraft.Api.Tests.LanguageEngine.HebrewRegressionCase;
 using GoldPromptSurface = Pagedraft.Api.Tests.LanguageEngine.GoldPromptSurface;
@@ -17,47 +15,19 @@ using GoldCaseScore = Pagedraft.Api.Tests.LanguageEngine.GoldCaseScore;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// DETERMINISTIC, NO-MODEL, NO-GPU gate on the STANDING FLOOR (c3) - the no-regression bar Wave 2
-/// changes are measured against, and the three-surface partition that makes the bar readable.
+/// Deterministic, model-free gate on the standing proofread floor. The floor's other consumers are
+/// live-GPU tests that skip by default, so this class (with ProofreadStandingFloorRetiredInterventionTests)
+/// is what notices the floor going stale, losing a fixture, naming a gold row that no longer exists, or
+/// following a model swap. It pins the floor's data validity, the three-surface partition of the corpus
+/// (each chunked fixture's declared surface against the routing rule), each surface's composed-prompt
+/// features, the floor's arithmetic ties to the gold, and the decision function in both directions.
 ///
-/// WHY IT EXISTS. g1 measured the corpus once, on 2026-08-04, on Ollama / gemma4:12b. Those numbers
-/// are the bar, and their only consumers are live-GPU tests that are skip-by-default: nothing in a
-/// standing gate would notice the floor going stale, losing a fixture, naming a gold row that no
-/// longer exists, or - the expensive one - quietly following a model swap so that a new model's
-/// numbers are compared against an old model's bar. Everything below is what CAN be checked without a
-/// model, which is more than it sounds: the floor's internal arithmetic ties to the gold corpus in two
-/// independent places, and the decision function itself is pure.
+/// Every "no offenders" assertion first proves its population non-empty: <c>LoadProofreadGold</c>
+/// returns an EMPTY array, not a throw, when the JSON is missing from the output directory.
 ///
-/// WHAT IT PINS
-///  1. DATA VALIDITY. The floor covers every fixture and only real fixtures, states its model, n and
-///     provider, carries both outcome classes, and its per-chunk-prompt claim is derivable from the
-///     real chunker rather than remembered.
-///  2. THE THREE-SURFACE PARTITION. The corpus now spans THREE non-comparable prompt surfaces. Every
-///     standing case lands in exactly one bucket, no case falls out of all of them, and each chunked
-///     fixture's DECLARED surface agrees with the routing rule that actually decides it - the same
-///     anti-drift shape ProofreadAgreementGoldTests uses against BuildGoldRequest.
-///  3. THE COMPOSED PROMPT, per surface. Three surfaces is a claim about three DIFFERENT prompts, not
-///     a labelling convention, so the distinguishing features of each are asserted on real composed
-///     requests.
-///  4. THE FLOOR'S TIES TO THE GOLD. The punctuation split names gold rows; those rows must exist,
-///     the gershayim offenders must be exactly the gershayim-bearing rows, and two independent
-///     arithmetic identities (the 37.5% case rate and the 70% precision ceiling) must reproduce from
-///     the corpus. Edit the gold and the floor stops being measurable - loudly, here.
-///  5. THE DECISION FUNCTION, in both directions. An expected-pass that stops passing and a
-///     known-defect that starts passing are BOTH failures and are distinguishable from each other and
-///     from a floor that held.
-///
-/// Every "no offenders" assertion first proves its population is non-empty - the vacuity class that
-/// has bitten this corpus four times, sharpened by the fact that <c>LoadProofreadGold</c> returns an
-/// EMPTY array (rather than throwing) when the JSON is missing from the output directory.
-///
-/// FILE SIZE: this class is past the workspace's ~700-line soft ceiling, WAIVED ON PURPOSE rather than
-/// split, on the same grounds as <see cref="ProofreadAgreementGoldTests"/>. Everything here guards ONE
-/// artifact (ProofreadStandingFloor) through one shared, vacuity-guarded gold loader, and the split
-/// that suggests itself - "data validity" vs "the decision function" - would separate the tests that
-/// prove the floor's numbers are real from the tests that prove those same numbers are acted on, which
-/// is the seam a reader most needs to see whole. Revisit if a SECOND floor needs the same guards, at
-/// which point the loader and the corpus enumerator, not the tests, are what move.
+/// Past the ~700-line ceiling on purpose, like <see cref="ProofreadAgreementGoldTests"/>: everything
+/// guards one artifact through one gold loader, and splitting data validity from the decision function
+/// would separate the proof that the numbers are real from the proof that they are acted on.
 /// </summary>
 public class ProofreadStandingFloorTests
 {
@@ -77,8 +47,6 @@ public class ProofreadStandingFloorTests
 
     private static HebrewRegressionCase[] Bucket(string prefix) =>
         LoadGold().Where(c => c.Id.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
-
-    // ── 1. data validity ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>
     /// THE FLOOR COVERS THE CORPUS, IN BOTH DIRECTIONS. A fixture with no floor entry is measured
@@ -111,15 +79,10 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// EVERY ENTRY IS WELL-FORMED, AND BOTH OUTCOME CLASSES ARE POPULATED. The second half is the
-    /// non-vacuity floor for the whole two-sided design: if every entry were an ExpectedPass, the
-    /// KnownDefect semantics below would be untested against real data and the corpus would have
-    /// quietly stopped pinning the reproduced defect at all.
-    ///
-    /// The outcome must also AGREE with the measured numbers. g1 measured zero spread on all four
-    /// fixtures (0/15 twice, 15/15 twice), so a partial floor (say 9/15) is not a shape this corpus
-    /// has; allowing one would mean the bar's meaning ("passes" / "fails") had silently become
-    /// "passes often enough", which is not a claim n=15 on one case can support.
+    /// Both outcome classes must be populated, or the KnownDefect semantics go untested against real
+    /// data. The outcome must also match the measured numbers: every fixture measured with zero spread
+    /// (0/15 or 15/15), so a partial floor such as 9/15 is not a shape this corpus has, and allowing one
+    /// would turn "passes" into "passes often enough", which n=15 on one case cannot support.
     /// </summary>
     [Fact]
     public void EveryFloorEntry_IsWellFormed_AndBothOutcomeClassesArePopulated()
@@ -150,7 +113,7 @@ public class ProofreadStandingFloorTests
 
         Assert.True(defects.Count == 0, string.Join("\n  ", defects));
 
-        // NON-VACUITY for the two-sided semantics: the corpus really does hold both classes today.
+        // NON-VACUITY for the two-sided semantics: the corpus holds both classes.
         Assert.Contains(entries, e => e.Outcome == FloorOutcome.ExpectedPass);
         Assert.Contains(entries, e => e.Outcome == FloorOutcome.KnownDefect);
         Assert.Equal(2, entries.Count(e => e.Outcome == FloorOutcome.KnownDefect));
@@ -158,13 +121,9 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE FLOOR IS MODEL-CONDITIONAL AND MUST SAY WHICH MODEL. It records a LITERAL rather than
-    /// aliasing the shipped constant, precisely so that this test can fail when they diverge: a model
-    /// swap does not regress the floor, it VOIDS it, and comparing a new model's numbers against an old
-    /// model's bar is the most expensive silent mistake available here.
-    ///
-    /// If this fails, the fix is to RE-MEASURE (g1's commands are in the plan) and rewrite the floor
-    /// with the new model's numbers - never to edit this constant to make the test green.
+    /// The floor records its model as a LITERAL rather than aliasing the shipped constant, so this fails
+    /// when they diverge: a model swap does not regress the floor, it VOIDS it. The fix is to re-measure
+    /// and rewrite the floor with the new model's numbers, never to edit the literal to turn this green.
     /// </summary>
     [Fact]
     public void TheFloor_NamesTheShippedProofreadModel_AndItsProviderAndDate()
@@ -177,11 +136,8 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE PUBLISHED PROMPT-CAPTURE COUNT IS DERIVABLE, not remembered. g1's attribution rests on
-    /// "135/135 per-chunk prompts carried a byte-correct [CHARACTER_REGISTER]", and that denominator is
-    /// sum(realized chunk count) x n. Driving the REAL chunker to reproduce it ties the claim to the
-    /// corpus: a fixture that changes length (and therefore chunk count) makes the published figure
-    /// wrong, and this is what says so.
+    /// The published per-chunk prompt count is sum(realized chunk count) x n, recomputed through the REAL
+    /// chunker: a fixture that changes length, and so chunk count, makes the published figure wrong.
     /// </summary>
     [Fact]
     public void ThePublishedPerChunkPromptCount_IsWhatTheRealChunkerImplies()
@@ -195,13 +151,11 @@ public class ProofreadStandingFloorTests
             chunksPerRepetition * ProofreadStandingFloor.SingleCaseMinimumRuns);
     }
 
-    // ── 2. the three-surface partition ───────────────────────────────────────────────────────────
-
     /// <summary>
     /// One standing case: its id, the surface it rides, and which corpus it came from. The two corpora
     /// are stored separately (gold rows are single-shot cases in JSON; chunked cases are multi-chunk
     /// chapters driven through <c>RunAsync</c>, which <c>BuildGoldRequest</c> cannot compose), but they
-    /// are now tagged from ONE surface vocabulary, so they can be partitioned together.
+    /// are tagged from ONE surface vocabulary, so they can be partitioned together.
     /// </summary>
     private static IReadOnlyList<(string Id, GoldPromptSurface Surface, string Corpus)> StandingCorpus() =>
         LoadGold()
@@ -211,16 +165,11 @@ public class ProofreadStandingFloorTests
             .ToArray();
 
     /// <summary>
-    /// THE PROMOTION, and the hazard it had to clear. The standing corpus now spans THREE
-    /// non-comparable prompt surfaces; every case is tagged, every tag is one of the three, all three
-    /// are populated, and the ids stay unique ACROSS the two corpora so an id-keyed report cannot
-    /// conflate them.
-    ///
-    /// The third assertion is the one c1 wrote this promotion around: aggregating the standing corpus
-    /// through the real <c>Split</c> must account for every record in exactly one per-surface bucket.
-    /// With only two buckets the chunked records would have appeared ONLY in the mixed ALL block - the
-    /// silent mixing the split exists to prevent - so this is the test that fails if a fourth surface
-    /// is ever added to the enum without being added to the split.
+    /// The three surfaces are not comparable, so every case is tagged with one, all three are
+    /// populated, and ids stay unique ACROSS the two corpora so an id-keyed report cannot conflate them.
+    /// Aggregating through the real <c>Split</c> must put every record in exactly one per-surface
+    /// bucket: a surface added to the enum but not to the split would show up only in the mixed ALL
+    /// block, the silent mixing the split exists to prevent.
     /// </summary>
     [Fact]
     public void TheStandingCorpus_SpansAllThreeSurfaces_AndEveryCaseLandsInExactlyOneBucket()
@@ -260,14 +209,11 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE ANTI-DRIFT ASSERTION FOR THE CHUNKED SURFACE, mirroring
+    /// A chunked fixture's surface is DECLARED, so it is checked against the ROUTING RULE (word count
+    /// against the language-keyed chunk target), the chunked counterpart of
     /// <c>ProofreadAgreementGoldTests.PromptSurfacePredicate_AgreesWithBuildGoldRequest_ForEveryGoldCase</c>.
-    ///
-    /// A gold row's surface is DERIVED from the request builder. A chunked fixture's surface is
-    /// DECLARED - so what makes the declaration true is the ROUTING RULE, which depends only on the
-    /// fixture's word count against the language-keyed chunk target. The two are computed independently
-    /// here and compared, so a fixture that grows or shrinks past the threshold fails loudly instead of
-    /// changing regime while keeping its old label - and its floor with it.
+    /// A fixture that crosses the threshold fails here instead of changing regime under its old label
+    /// and its old floor.
     /// </summary>
     [Fact]
     public void EveryChunkedFixture_DeclaresTheSurfaceTheRoutingRuleActuallyGivesIt()
@@ -303,22 +249,14 @@ public class ProofreadStandingFloorTests
             e => Assert.Equal(ChunkedAgreementFixtures.ById(e.FixtureId).Surface, e.Surface));
     }
 
-    // ── 3. the composed prompt, per surface ──────────────────────────────────────────────────────
-
     /// <summary>
-    /// THREE SURFACES MEANS THREE DIFFERENT PROMPTS, asserted on real composed requests rather than
-    /// taken as a labelling convention. Each surface's distinguishing feature:
-    ///
-    ///  - SHORT PIPELINE ONLY: the caller leaves <c>Instruction</c> null, so the router sends the legacy
-    ///    short instruction alone. No register block exists to be read.
-    ///  - PRODUCTION LONG+SHORT: one call, a <c>[CHARACTER_REGISTER]</c> block, NO <c>[CONTEXT_BEFORE]</c>
-    ///    section, and the input NOT wrapped.
-    ///  - CHUNKED PER-CHUNK: several calls, a register block on every one, a <c>[CONTEXT_BEFORE]</c>
-    ///    overlap on every call after the first, and the input wrapped in <c>[TEXT_TO_CORRECT]</c>.
-    ///
-    /// The overlap and the wrapping are exactly what makes the chunked numbers non-comparable to the
-    /// single-shot ones: the model is being shown a fragment of a document plus context it is told not
-    /// to correct, and that is the regime g1's attribution is about.
+    /// Each surface's distinguishing feature, on real composed requests:
+    ///  - SHORT PIPELINE ONLY: <c>Instruction</c> is null, so the router sends the short instruction alone.
+    ///  - PRODUCTION LONG+SHORT: one call, a <c>[CHARACTER_REGISTER]</c> block, no
+    ///    <c>[CONTEXT_BEFORE]</c>, input not wrapped.
+    ///  - CHUNKED PER-CHUNK: several calls, a register block on each, a <c>[CONTEXT_BEFORE]</c> overlap
+    ///    on every call after the first, input wrapped in <c>[TEXT_TO_CORRECT]</c>. The overlap and the
+    ///    wrapping are what make chunked numbers non-comparable to single-shot ones.
     /// </summary>
     [Fact]
     public async Task TheThreeSurfaces_ComposeThreeDistinguishablePrompts()
@@ -340,11 +278,8 @@ public class ProofreadStandingFloorTests
             var request = ProofreadQualityTests.BuildGoldRequest(c);
             Assert.NotNull(request.Instruction);
             Assert.Contains("[CHARACTER_REGISTER]", request.Instruction!, StringComparison.Ordinal);
-            // The wrapping is a property of the INPUT, never of the instruction: the ProofreadHe body
-            // NAMES [TEXT_TO_CORRECT] in its own prose ("if the text contains a [TEXT_TO_CORRECT]
-            // marker..."), so asserting the marker's absence from the instruction would be asserting
-            // that the body stopped explaining itself. Same trap RecordingChunkRouter.Section was
-            // written around.
+            // Checked on the INPUT, never the instruction: the ProofreadHe body names [TEXT_TO_CORRECT]
+            // in its own prose, so its absence there is not what marks an unwrapped input.
             Assert.Equal(c.Input, request.InputText);
             Assert.DoesNotContain(RecordingChunkRouter.TextToCorrectOpen, request.InputText, StringComparison.Ordinal);
         });
@@ -390,18 +325,14 @@ public class ProofreadStandingFloorTests
             }
         }
 
-        // NON-VACUITY for the overlap claim: at least one call actually carried one, so "every later
-        // chunk has an overlap" was not satisfied by there being no later chunks.
+        // NON-VACUITY: "every later chunk has an overlap" is not satisfied by there being no later chunks.
         Assert.True(overlapCarryingCalls > 0, "no chunk carried a [CONTEXT_BEFORE] overlap");
     }
 
-    // ── 4. the punctuation floor's ties to the gold corpus ───────────────────────────────────────
-
     /// <summary>
-    /// EVERY GOLD ROW THE PUNCTUATION SPLIT NAMES STILL EXISTS, and the split's own shape is
-    /// consistent: a phenomenon row with edits names at least one row, a row with zero edits names
-    /// none, and every offender on the preservation subset is a <c>shouldHaveNoChanges</c> case (which
-    /// is what makes any edit there spurious BY DEFINITION rather than by judgement).
+    /// A phenomenon row with edits names at least one gold row, a row with zero edits names none, and
+    /// every preservation-subset offender is a <c>shouldHaveNoChanges</c> case, which is what makes an
+    /// edit there spurious by definition rather than by judgement.
     /// </summary>
     [Fact]
     public void ThePunctuationSplit_NamesOnlyRealGoldRows_AndItsZeroRowsNameNone()
@@ -449,15 +380,10 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE GERSHAYIM OFFENDERS ARE EXACTLY THE GERSHAYIM-BEARING GOLD ROWS. This is the strongest tie
-    /// the floor has to the corpus, and it binds in both directions: a named offender that lost its
-    /// gershayim can no longer produce the swap (the floor overstates the tax), and a gold row that
-    /// GAINS one becomes a new swap site nobody measured (the floor understates it). Either way the
-    /// 37.5% / 70% figures stop meaning what they say, and this is what refuses to let that happen
-    /// quietly.
-    ///
-    /// NON-VACUITY: the gershayim-bearing subset is proved non-empty before the sets are compared, so a
-    /// gold file that lost ALL its gershayim cannot satisfy "the two sets are equal" with two empties.
+    /// Binds in both directions: a named offender that lost its gershayim can no longer produce the
+    /// swap (the floor overstates the tax), and a gold row that gains one is a swap site nobody measured
+    /// (the floor understates it). Either way the 37.5% and 70% figures stop meaning what they say. Both
+    /// sets are proved non-empty first, so two empties cannot compare equal.
     /// </summary>
     [Fact]
     public void TheGershayimOffenders_AreExactlyTheGoldRowsThatCarryAGershayim()
@@ -481,9 +407,8 @@ public class ProofreadStandingFloorTests
 
         Assert.Equal(bearing, named);
 
-        // The OPPOSITE direction is still declared by the corpus, which is what makes the swap
-        // indefensible as "the model normalizes quotes": it converts ״ to " AND fails to convert " to ״
-        // when the gold explicitly asks (missed in every run of both g1 arms).
+        // The corpus also asks for the OPPOSITE conversion (" to ״), which is why the swap cannot be read
+        // as "the model normalizes quotes".
         var opposite = LoadGold().Single(c => c.Id == ProofreadStandingFloor.AsciiToGershayimGoldCaseId);
         Assert.NotNull(opposite.ExpectedCorrections);
         Assert.Contains(opposite.ExpectedCorrections!, e =>
@@ -491,17 +416,13 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE FLOOR'S TWO ARITHMETIC IDENTITIES, recomputed from the corpus. Neither is a restatement:
-    /// both derive a metric bar from the phenomenon split PLUS the gold corpus, so editing either side
+    /// Both identities derive a bar from the phenomenon split PLUS the gold, so editing either side
     /// alone breaks them.
-    ///
-    ///  (1) <c>agree-preserve.overCorrectionRate</c> = distinct offending rows / preservation cases.
-    ///      3 of 8 = 37.5%. Add a preservation case, or a ninth offender, and the rate the floor quotes
-    ///      is no longer the rate the corpus would produce.
+    ///  (1) <c>agree-preserve.overCorrectionRate</c> = distinct offending rows / preservation cases =
+    ///      3 of 8 = 37.5%.
     ///  (2) <c>agree-name.precision</c> = expected / (expected + spurious). The subset declares 7
-    ///      expected corrections and recall is floored at 100%, so every one is matched; the split
-    ///      attributes 3 spurious edits per run, all gershayim; 7/10 = 70%. That is the entire content
-    ///      of "100% of agree-name's precision loss is the gershayim swap" - and it is now checkable.
+    ///      expected corrections, all matched because recall is floored at 100%; the split attributes 3
+    ///      spurious edits per run, all gershayim; 7/10 = 70%.
     /// </summary>
     [Fact]
     public void TheMetricFloors_ReproduceFromTheCorpusAndThePhenomenonSplit()
@@ -522,8 +443,7 @@ public class ProofreadStandingFloorTests
         var expectedCorrections = name.Sum(c => c.ExpectedCorrections?.Length ?? 0);
         Assert.True(expectedCorrections > 0, "the agree-name subset declares no expected correction");
 
-        // The derivation assumes saturated recall, which the floor itself asserts - state the dependency
-        // rather than letting it hide inside the arithmetic.
+        // The derivation assumes saturated recall, which the floor itself asserts.
         Assert.Equal(1.00, ProofreadStandingFloor.Metric("agree-name.recall").Value, 9);
 
         var spurious = ProofreadStandingFloor.PhenomenonEditsPerRun("gershayim-swap", NamePrefix);
@@ -531,8 +451,8 @@ public class ProofreadStandingFloorTests
                                   "ceiling would be 100% and there would be nothing to floor");
         Assert.Equal(ProofreadStandingFloor.Metric("agree-name.spuriousEdits").Value, (double)spurious, 9);
 
-        // ...and NOTHING but the gershayim swap contributes to that subset's spurious edits, which is
-        // the claim "remove the swap and this subset is 100% precise" rests on.
+        // Nothing but the gershayim swap contributes to that subset's spurious edits, which is what
+        // "remove the swap and this subset is 100% precise" rests on.
         Assert.Equal(spurious, ProofreadStandingFloor.PunctuationPhenomena
             .Where(p => p.Subset == NamePrefix).Sum(p => p.EditsPerRun));
 
@@ -541,10 +461,9 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE SCALAR BARS ARE WELL-FORMED AND EVERY ONE STATES ITS SURFACE. Ids unique, meanings written,
-    /// gold-prefixed subsets resolving to a real non-empty bucket, and - the bit that keeps the corpus
-    /// honest about being three-surfaced - at least one bar on each of the three surfaces, since a
-    /// floor whose bars all sit on one surface would leave the others unmeasured while looking complete.
+    /// Ids unique, meanings written, gold-prefixed subsets resolving to a non-empty bucket, and at least
+    /// one bar on each surface: a floor whose bars all sit on one surface leaves the others unmeasured
+    /// while looking complete.
     /// </summary>
     [Fact]
     public void EveryMetricFloor_StatesItsSurfaceAndSubset_AndAllThreeSurfacesAreFloored()
@@ -583,8 +502,8 @@ public class ProofreadStandingFloorTests
                 "as a whole looks complete");
         }
 
-        // The two instrument tripwires must remain zeros: they are what makes the over-correction column
-        // the model's alone (whitespace) and what stops a transport failure reading as a model result.
+        // The two instrument tripwires stay at zero: they keep the over-correction column the model's
+        // alone (whitespace) and stop a transport failure reading as a model result.
         Assert.Equal(0d, ProofreadStandingFloor.Metric("chunked.whitespaceOnlySuggestions").Value, 9);
         Assert.Equal(0d, ProofreadStandingFloor.Metric("chunked.transportFailures").Value, 9);
         Assert.Equal(FloorBound.Exactly, ProofreadStandingFloor.Metric("chunked.whitespaceOnlySuggestions").Bound);
@@ -592,19 +511,11 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// EXACTLY ONE BAR DECLARES A BAND, AND EVERY OTHER MEASURES WHAT IT TOLERATES (be-c04).
-    ///
-    /// A band is the gap between what g1 MEASURED and what the floor TOLERATES, and it is deliberate
-    /// slack: <c>agree-preserve.agreementBearingOverCorrection</c> measured 0 but is barred at the older
-    /// baseline's 1, so the floor is not tightened onto a single flap. Slack is defensible; slack nobody
-    /// declared is not. Widening a bar is the cheapest way to make a regression stop failing, and with
-    /// <c>MeasuredValue</c> defaulting to <c>Value</c> a second widened bar would otherwise appear with
-    /// no ceremony at all - so the inventory is pinned by NAME here, and a future author has to come and
-    /// change this list rather than quietly adding a row to it.
-    ///
-    /// The coherence half is the other direction: a band must run from the measurement to the bar on the
-    /// GOOD side, and an <c>Exactly</c> tripwire may not have one, because "tolerate worse than the
-    /// tripwire" is a contradiction rather than slack.
+    /// A band is the gap between what a bar MEASURED and what it TOLERATES: deliberate slack, here only
+    /// <c>agree-preserve.agreementBearingOverCorrection</c> (measured 0, barred at an older baseline's 1).
+    /// Widening a bar is the cheapest way to make a regression stop failing, and <c>MeasuredValue</c>
+    /// defaults to <c>Value</c>, so the banded set is pinned by NAME. A band must also run from the
+    /// measurement to the bar on the GOOD side, and an <c>Exactly</c> tripwire may not carry one.
     /// </summary>
     [Fact]
     public void ExactlyOneBar_DeclaresABand_AndEveryOtherMeasuresWhatItTolerates()
@@ -631,8 +542,8 @@ public class ProofreadStandingFloorTests
 
             if (!m.HasBand)
             {
-                // Stated explicitly rather than left implied by HasBand: this is the property the nine
-                // unbanded bars are relied on for everywhere else in this file.
+                // Stated explicitly rather than left implied by HasBand: the rest of this file relies
+                // on every unbanded bar measuring what it tolerates.
                 if (m.MeasuredValue != m.Value)
                     defects.Add($"{m.Id}: measured {m.MeasuredValue} against a bar of {m.Value}");
                 continue;
@@ -652,8 +563,7 @@ public class ProofreadStandingFloorTests
 
         Assert.True(defects.Count == 0, string.Join("\n  ", defects));
 
-        // The banded row's own prose must carry BOTH numbers, or a reader has the bar without the
-        // measurement and is back to being unable to tell today's standing state from a gain.
+        // The banded row's prose carries BOTH numbers, or a reader cannot tell the standing state from a gain.
         var bar = ProofreadStandingFloor.Metric("agree-preserve.agreementBearingOverCorrection");
         Assert.Equal(1d, bar.Value, 9);
         Assert.Equal(0d, bar.MeasuredValue, 9);
@@ -662,24 +572,14 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// EVERY BAR HAS AN OWNER, AND THE ONES WITH NO EVALUATOR SAY SO IN THEIR OWN PROSE (be-c03).
-    ///
-    /// The defect this replaces was not a wrong number - it was a TRUE-SOUNDING CLAIM. The floor's
-    /// header said it is "the no-regression bar Wave 2 changes are measured against" while the scalar
-    /// half had no measuring consumer at all: <c>Metrics</c> / <c>EvaluateMetric</c> /
-    /// <c>PunctuationPhenomena</c> were read only by this file. Wiring most of them fixed most of it;
-    /// this test is what stops the gap re-opening, and it binds in three independent directions:
-    ///
-    ///  (1) PARTITION. The three owner lists are disjoint and cover <c>Metrics</c> exactly. A bar added
-    ///      to the table without being assigned an owner fails HERE - in the standing deterministic
-    ///      suite - rather than joining the unevaluated set silently. Both live consumers are
-    ///      skip-by-default and filter-excluded, so this is the only gate that can catch it.
-    ///  (2) PROSE. Every unevaluated bar's <c>Meaning</c> carries <c>UnevaluatedMarker</c>, and no
-    ///      EVALUATED bar does. Half of that is the one that matters: rewording an unevaluated row
-    ///      without the marker fails, and so does leaving the marker on a row that has since been wired.
-    ///  (3) NON-VACUITY. The evaluated sets are non-empty (or "everything is owned" would be satisfied
-    ///      by owning nothing), and the unevaluated set is a PROPER subset (or the floor as a whole
-    ///      would be unevaluated while this test stayed green).
+    /// Keeps "the floor is measured against" true per bar. Both live consumers skip by default and sit
+    /// in the filter-excluded namespace, so this standing test is the only gate that sees:
+    ///  (1) PARTITION: the three owner lists are disjoint and cover <c>Metrics</c> exactly, so a new bar
+    ///      cannot join the unevaluated set without an owner;
+    ///  (2) PROSE: every unevaluated bar's <c>Meaning</c> carries <c>UnevaluatedMarker</c> and no
+    ///      evaluated bar's does, in both directions;
+    ///  (3) NON-VACUITY: the owner lists are non-empty, and the unevaluated set is a PROPER subset;
+    ///  (4) PIN: the chunked owner list equals its two named ids.
     /// </summary>
     [Fact]
     public void EveryMetricBar_HasExactlyOneOwner_AndUnevaluatedBarsSayThatInTheirMeaning()
@@ -743,17 +643,9 @@ public class ProofreadStandingFloorTests
         // NON-VACUITY for (2): the marker really occurs, so the loop above was not comparing two empties.
         Assert.Contains(metrics, m => m.Meaning.Contains(marker, StringComparison.Ordinal));
 
-        // (4) THE CHUNKED OWNER LIST IS PINNED BY NAME, because its consumer cannot check itself.
-        //
-        // The gold consumer LOOPS GoldHarnessEvaluatedMetricIds and asserts it evaluated all of them, so
-        // an id added to that list without an observation wired for it fails there. The chunked consumer
-        // (ChunkedAgreementLiveTests.ReportAndGateTheStandingFloor) cannot do the same: its two tripwires
-        // read DIFFERENT observations and gate at different points (transport VOIDS the fixture before
-        // whitespace is looked at), so it names its two bars individually rather than iterating. That
-        // leaves exactly one gap - a third id added to the list would be claimed and never read, in a
-        // file that is skip-by-default and filter-excluded and so would never say so. Pinning the list
-        // here, in a gate that actually runs, is what forces that author to come and change the live
-        // consumer too.
+        // (4) The chunked owner list is pinned by NAME: ChunkedAgreementLiveTests.ReportAndGateTheStandingFloor
+        // reads its two bars individually (transport VOIDS a fixture before whitespace is read), so a third
+        // id added to the list would be claimed and never read.
         Assert.True(
             chunked.OrderBy(s => s, StringComparer.Ordinal).SequenceEqual(
                 new[] { "chunked.transportFailures", "chunked.whitespaceOnlySuggestions" },
@@ -767,14 +659,9 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE legacy93 BAR IS A SHARE OVER A NAMED CORPUS, AND THE CORPUS IS STILL THAT SIZE.
-    ///
-    /// <c>legacy93.recall</c> floors recall at 65.0% over "the 93 register-less gold cases". That is a
-    /// RATE, so adding or removing a register-less row changes what 65.0% is a bar for while leaving the
-    /// number - and every test of the number - untouched. Deriving the count from the same predicate the
-    /// harness partitions on (<c>GoldPromptSurfaces.SurfaceOf</c>) is what makes the corpus move visible.
-    ///
-    /// This runs deterministically, with no model, so unlike the live gold gate it actually executes.
+    /// <c>legacy93.recall</c> is a RATE over "the 93 register-less gold cases", so adding or removing
+    /// such a row changes what 65.0% bounds while every test of the number stays green. The count is
+    /// derived through the harness's own partition predicate, <c>GoldPromptSurfaces.SurfaceOf</c>.
     /// </summary>
     [Fact]
     public void TheLegacyRecallBar_StillDescribesTheCorpusItWasMeasuredOn()
@@ -789,7 +676,7 @@ public class ProofreadStandingFloorTests
             "The bar's value has not changed but the corpus it bounds has, so 65.0% no longer means what " +
             "it meant when g1 measured it. Re-measure and re-pin both, or revert the corpus change.");
 
-        // The bar really is the one this corpus claim belongs to (and its subset string still names it).
+        // The bar is the one this corpus claim belongs to, and its subset string still names the count.
         var bar = ProofreadStandingFloor.Metric("legacy93.recall");
         Assert.Equal(GoldPromptSurface.ShortPipelineOnly, bar.Surface);
         Assert.Contains(
@@ -797,11 +684,9 @@ public class ProofreadStandingFloorTests
             bar.Subset, StringComparison.Ordinal);
     }
 
-    // ── 5. the decision function, in both directions ─────────────────────────────────────────────
-
     /// <summary>
-    /// THE FLOOR AGREES WITH ITSELF. Feeding each entry the very numbers it was set from must produce a
-    /// non-failing verdict - and, for the two pinned defects, the verdict must be
+    /// Feeding each entry the very numbers it was set from must produce a non-failing verdict, and for
+    /// the two pinned defects the verdict must be
     /// <see cref="FloorVerdict.KnownDefectReproduced"/> rather than <see cref="FloorVerdict.Held"/>, so
     /// a run report can never say "everything passed" while half the corpus is a pinned failure.
     /// </summary>
@@ -819,7 +704,7 @@ public class ProofreadStandingFloorTests
         Assert.Equal(2, evaluations.Count(ev => ev.Verdict == FloorVerdict.Held));
         Assert.Equal(2, evaluations.Count(ev => ev.Verdict == FloorVerdict.KnownDefectReproduced));
 
-        // The two arms the plan singles out, by name rather than by count.
+        // The same verdicts by fixture name, not only by count.
         Assert.Equal(FloorVerdict.KnownDefectReproduced, Verdict(ChunkedAgreementFixtures.AntecedentInOverlapId, 0, 15));
         Assert.Equal(FloorVerdict.KnownDefectReproduced, Verdict(ChunkedAgreementFixtures.SeparatedAndDilutedId, 0, 15));
         Assert.Equal(FloorVerdict.Held, Verdict(ChunkedAgreementFixtures.DilutionOnlyId, 15, 15));
@@ -827,9 +712,8 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// REQUIREMENT (a): AN EXPECTED PASS THAT STOPS PASSING FAILS LOUDLY. One miss is enough - the
-    /// entries were measured at zero spread, so "14 of 15" is a movement, not noise, and rounding it
-    /// away would hide exactly the kind of partial degradation a prompt change produces.
+    /// One miss is enough: the entries were measured at zero spread, so "14 of 15" is a movement, not
+    /// noise, and rounding it away would hide the partial degradation a prompt change produces.
     /// </summary>
     [Fact]
     public void AnExpectedPassThatDrops_EvenByOneRun_IsAFailure()
@@ -851,17 +735,10 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// REQUIREMENT (b), AND THE CRUX OF THE WHOLE DESIGN: A KNOWN DEFECT THAT STARTS PASSING MUST NOT
-    /// BE INDISTINGUISHABLE FROM ONE THAT STILL FAILS.
-    ///
-    /// A floor written as "this fixture is allowed to fail" would green identically whether a Wave 2
-    /// referent-carry-forward fix landed or nothing happened at all - which would make the fix
-    /// invisible to the only instrument built to see it. So a hit on a pinned defect is a FAILURE with
-    /// its own verdict and its own message: the defect moved, re-measure and rewrite the floor.
-    ///
-    /// The three things asserted are the three ways this could go wrong: the verdicts must DIFFER, the
-    /// failure flags must differ, and the messages must differ (a shared message would defeat the point
-    /// even with distinct enum values, because the enum is not what a human reads at 2am).
+    /// A floor written as "this fixture is allowed to fail" would stay green whether a fix landed or
+    /// nothing happened, so a hit on a pinned defect is a FAILURE with its own verdict and message: the
+    /// defect moved, re-measure and rewrite the floor. Verdicts, failure flags AND messages must differ:
+    /// the message, not the enum, is what a person reads.
     /// </summary>
     [Fact]
     public void AKnownDefectThatStartsPassing_IsAFailure_AndIsDistinguishableFromOneThatStillFails()
@@ -893,10 +770,9 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// A VERDICT FROM TOO FEW RUNS IS REAL BUT PROVISIONAL. The baseline's rule (a claim resting on one
-    /// case flipping needs n &gt;= 15) binds here because every fixture IS one case. A short run still
-    /// produces a verdict - suppressing it would be the silent green this file exists to prevent - but
-    /// it is flagged, so nobody rewrites the floor off a single repetition.
+    /// A claim resting on one case needs n &gt;= 15, and every fixture IS one case. A short run still
+    /// gets a verdict, since suppressing it would be a silent green, but it is flagged so nobody rewrites
+    /// the floor off a single repetition.
     /// </summary>
     [Fact]
     public void AVerdictBelowTheSingleCaseN_IsStillGiven_ButIsFlaggedProvisional()
@@ -915,9 +791,8 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// AN UNMEASURED FLOOR HAS NO VERDICT. Zero runs is the shape a skipped or aborted live run
-    /// produces, and returning "held" for it is precisely how an unmeasured bar greens a gate. A count
-    /// outside its own denominator is a scoring bug and is refused for the same reason.
+    /// Zero runs is what a skipped or aborted live run produces, and "held" for it would let an
+    /// unmeasured bar green a gate. A count outside its own denominator is a scoring bug, refused alike.
     /// </summary>
     [Fact]
     public void AZeroRunOrOutOfRangeMeasurement_Throws_RatherThanReportingAVerdict()
@@ -935,10 +810,9 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// THE SCALAR BARS' DECISION FUNCTION, all three bounds and all three verdicts. The
-    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> arm is the metric-side counterpart of
-    /// "a known defect started passing": an improvement is not a failure, but it IS reported, because a
-    /// bar that silently absorbs slack is a bar the next regression can hide inside.
+    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> is the metric-side counterpart of "a known
+    /// defect started passing": not a failure, but reported, because a bar that silently absorbs slack is
+    /// one the next regression can hide inside.
     /// </summary>
     [Fact]
     public void TheMetricDecisionFunction_CoversBothDirectionsOfEveryBound()
@@ -964,45 +838,21 @@ public class ProofreadStandingFloorTests
             () => ProofreadStandingFloor.EvaluateMetric(recall, double.NaN));
         Assert.Throws<ArgumentOutOfRangeException>(() => ProofreadStandingFloor.Metric("no.such.metric"));
 
-        // ── EVERY bar, not just the three spot-checked above ────────────────────────────────────
-        //
-        // WHAT USED TO BE HERE, AND WHY IT WAS NOT A CHECK. One line evaluated every bar AT ITS OWN
-        // VALUE and claimed that caught "a bar authored with the wrong bound direction". It cannot:
-        // EvaluateMetric returns Held for observed == Value under ALL THREE bounds (every comparison
-        // guard falls through to the shared Held arm), so flipping any bar's Bound to its opposite left
-        // it green - measured on all 10 bars during review. It was an assertion true by construction
-        // wearing a real check's description.
-        //
-        // THE TWO ASSERTIONS THAT REPLACE IT catch different failures, and neither subsumes the other:
-        //
-        //  (1) DIRECTION vs BOUND (the review's option (a)). Taken because it is the ONLY one of the two
-        //      that can catch a wrong bound at all: a probe-based check reads each bar's DECLARED bound
-        //      and asserts the evaluator agrees with it, so it stays green whichever direction that
-        //      bound names. Catching the wrong direction needs a second, independent statement of which
-        //      way the metric is good, so ProofreadMetricFloor now carries MetricDirection.
-        //      DOES NOT CATCH: a wrong Direction. Two columns authored wrong the same way agree, and
-        //      nothing here knows from the world which way recall is good. It compares two authored
-        //      claims; it does not verify either against a measurement.
-        //
-        //  (2) BOUND vs BEHAVIOUR (the review's option (b), kept as well because it is what actually
-        //      exercises EvaluateMetric on all 10 bars rather than on the 3 literal cases above).
-        //      DOES NOT CATCH: authorial intent. It verifies that each bound BEHAVES the way its enum
-        //      says - that is (1)'s job, not this one's.
+        // Every bar, not just the three above. At its own Value every bound returns Held, so a flipped
+        // Bound stays green: the first helper checks each bound against the bar's separately authored
+        // Direction, the second that each bound behaves as its enum says off its band.
         AssertEveryBoundEncodesItsMetricsDirection();
         AssertEveryBoundBehavesTheWayItsEnumSays();
     }
 
     /// <summary>
-    /// (1) EVERY BAR'S BOUND ENCODES ITS METRIC'S OWN DIRECTION.
-    ///
-    /// The permitted encodings, and why <c>Exactly</c> is restricted rather than free:
-    ///  - <see cref="MetricDirection.HigherIsBetter"/> -> <see cref="FloorBound.AtLeast"/>. A quality
-    ///    figure bounded <c>AtMost</c> would call an improvement a regression.
+    /// Permitted encodings:
+    ///  - <see cref="MetricDirection.HigherIsBetter"/> -> <see cref="FloorBound.AtLeast"/>; <c>AtMost</c>
+    ///    would call an improvement a regression.
     ///  - <see cref="MetricDirection.LowerIsBetter"/> -> <see cref="FloorBound.AtMost"/>, or
-    ///    <see cref="FloorBound.Exactly"/> ONLY at 0. At the domain floor "at most 0" and "exactly 0"
-    ///    describe the same set and <c>Exactly</c> is the louder label, which is why the three tripwires
-    ///    use it. An <c>Exactly</c> on a NON-zero tax would report a genuine improvement as
-    ///    <see cref="MetricVerdict.Regressed"/> - the same class of authoring error, one bound over.
+    ///    <see cref="FloorBound.Exactly"/> ONLY at 0, where the two describe the same set (the three
+    ///    tripwires use it). <c>Exactly</c> on a non-zero tax would report an improvement as
+    ///    <see cref="MetricVerdict.Regressed"/>.
     /// </summary>
     private static void AssertEveryBoundEncodesItsMetricsDirection()
     {
@@ -1036,38 +886,17 @@ public class ProofreadStandingFloorTests
 
         Assert.True(defects.Count == 0, string.Join("\n  ", defects));
 
-        // NON-VACUITY: both directions really occur, so neither arm of the rule above is untested.
+        // NON-VACUITY: both directions occur, so neither arm of the rule above is untested.
         Assert.Contains(metrics, m => m.Direction == MetricDirection.HigherIsBetter);
         Assert.Contains(metrics, m => m.Direction == MetricDirection.LowerIsBetter);
     }
 
     /// <summary>
-    /// (2) EVERY BAR'S BOUND BEHAVES THE WAY ITS ENUM SAYS, probed OFF ITS BAND in both directions.
-    ///
-    /// THE PROBES ARE TAKEN FROM DIFFERENT ENDS, which is the be-c04 correction. A bar declares two
-    /// numbers - what it TOLERATES (<c>Value</c>) and what it MEASURED (<c>MeasuredValue</c>) - and the
-    /// two verdicts hang off different ends of the band between them:
-    ///  - the BAD probe steps past the TOLERATED bar and must be <see cref="MetricVerdict.Regressed"/>;
-    ///  - the GOOD probe steps past the MEASURED value and must be
-    ///    <see cref="MetricVerdict.ImprovedUpdateTheFloor"/>;
-    ///  - BOTH ENDS OF THE BAND are inside it - <see cref="MetricVerdict.Held"/>.
-    /// For the nine bars that measure what they tolerate the two ends coincide and this is the old probe
-    /// unchanged. For the one BANDED bar, stepping down from the bar lands ON the measured value, which
-    /// is the standing state and not a gain; probing it as an improvement is exactly the pre-fired
-    /// verdict be-c04 removed, so the probe is taken from the measured end instead of the bar being
-    /// special-cased out of the loop.
-    ///
-    /// <c>Exactly</c> HAS NO GOOD SIDE. A tripwire tolerates precisely what it measured, so BOTH
-    /// directions off it are regressions and there is no improvement probe to take.
-    ///
-    /// PROBES ARE BOUNDED TO OBSERVATIONS THE METRIC CAN ACTUALLY TAKE, which costs several bars a
-    /// direction each and it is worth saying which and why:
-    ///  - the counts floored at 0 (agree-preserve.overreach, the two chunked tripwires, and the banded
-    ///    bar whose MEASURED value is 0) have no downward probe - a negative count is not a measurement;
-    ///  - the two recall bars floored at 1.00 have no upward probe - a share above 1 is not one either.
-    /// A one-directional probe is weaker on purpose: at its domain floor an <c>Exactly</c> bar and an
-    /// <c>AtMost</c> bar are BEHAVIOURALLY IDENTICAL, so this cannot tell them apart. That is exactly the
-    /// gap (1) closes by permitting <c>Exactly</c> only at 0.
+    /// The BAD probe steps past the tolerated <c>Value</c> (Regressed); the GOOD probe steps past the
+    /// <c>MeasuredValue</c> (ImprovedUpdateTheFloor), since on a banded bar the measured value is the
+    /// standing state, not a gain; both band ends are Held. <c>Exactly</c> has no good side. Probes stay
+    /// in the metric's domain (no count below 0, no share above 1), and at 0 an <c>Exactly</c> and an
+    /// <c>AtMost</c> bar behave identically, which is why (1) permits <c>Exactly</c> only there.
     /// </summary>
     private static void AssertEveryBoundBehavesTheWayItsEnumSays()
     {
@@ -1081,8 +910,8 @@ public class ProofreadStandingFloorTests
 
         foreach (var m in metrics)
         {
-            // Both ends of the declared band are INSIDE it. On an unbanded bar these are one and the
-            // same observation, and the claim is only that the boundary is inclusive.
+            // Both band ends are inside it; on an unbanded bar they coincide and this only checks the
+            // boundary is inclusive.
             Check(m, m.Value, MetricVerdict.Held, "the tolerated bar (inclusive)");
             if (m.HasBand)
             {
@@ -1091,14 +920,14 @@ public class ProofreadStandingFloorTests
                     "the measured value (the standing state, NOT a gain)");
             }
 
-            // A share lives in [0, 1]; every other bar here is a non-negative count. Both limits are
-            // real, and probing past either would assert a verdict for a measurement nobody can report.
+            // A share lives in [0, 1]; every other unit here is non-negative. A probe past either limit
+            // would assert a verdict for a measurement nobody can report.
             var isShare = m.Unit.StartsWith("share", StringComparison.Ordinal);
             var delta = isShare ? 0.05 : 1.0;
 
             bool InDomain(double x) => x >= 0.0 && (!isShare || x <= 1.0);
 
-            // PAST THE TOLERATED BAR - a regression under every bound. Exactly has two bad sides.
+            // Past the tolerated bar: a regression under every bound. Exactly has two bad sides.
             var bad = m.Bound switch
             {
                 FloorBound.AtMost => new[] { m.Value + delta },
@@ -1107,7 +936,7 @@ public class ProofreadStandingFloorTests
                 _ => Array.Empty<double>()
             };
 
-            // PAST THE MEASURED VALUE - the only place a gain exists, and only where a good side does.
+            // Past the measured value: the only place a gain exists, and only where a good side does.
             var good = m.Bound switch
             {
                 FloorBound.AtMost => (double?)(m.MeasuredValue - delta),
@@ -1138,8 +967,7 @@ public class ProofreadStandingFloorTests
 
         Assert.True(defects.Count == 0, string.Join("\n  ", defects));
 
-        // NON-VACUITY for the two probe directions: a corpus that could only be probed one way would
-        // satisfy every loop above while leaving one half of each bound's behaviour untouched.
+        // NON-VACUITY: a corpus probed only one way would leave half of each bound's behaviour untested.
         Assert.True(badProbes > 0, "no bar was probed past its tolerated bar");
         Assert.True(goodProbes > 0, "no bar was probed past its measured value");
         Assert.True(bandedBarsProbed > 0,
@@ -1156,21 +984,11 @@ public class ProofreadStandingFloorTests
     }
 
     /// <summary>
-    /// A BANDED BAR HOLDS ACROSS ITS WHOLE BAND, AND ONLY IMPROVES PAST WHAT WAS MEASURED (be-c04).
-    ///
-    /// THE DEFECT THIS PINS. <c>agree-preserve.agreementBearingOverCorrection</c> is barred at 1 while g1
-    /// measured 0. With one number, <c>EvaluateMetric</c> called anything strictly better than the bar
-    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> - so a run REPRODUCING the measured 0 reported
-    /// "improved, update the floor" on the day the floor was written, and would have reported it forever.
-    /// A verdict that fires on the standing state cannot distinguish the standing state from a gain,
-    /// which is the whole and only thing it exists to do. It is the metric-side twin of the failure
-    /// <see cref="FloorVerdict.KnownDefectMoved"/> was designed to avoid on the fixture side.
-    ///
-    /// THE IMPROVEMENT ARM IS NOT REACHABLE ON THIS BAR and is proved elsewhere rather than faked: the
-    /// unit is a COUNT of case-runs per 40 and the measurement is 0, so no observation better than the
-    /// measured value exists in the metric's domain - a negative count is not a measurement. The arm is
-    /// therefore exercised on synthetic banded bars whose measured value sits off the domain floor, in
-    /// both bound directions.
+    /// <c>agree-preserve.agreementBearingOverCorrection</c> is barred at 1 and measured 0. A run that
+    /// reproduces the measured 0 is the standing state, not a gain, so it must be Held: an
+    /// <see cref="MetricVerdict.ImprovedUpdateTheFloor"/> that fires on the standing state cannot tell
+    /// it from a gain. The improvement arm is unreachable on this bar (nothing in a count's domain is
+    /// below 0), so it is exercised on synthetic banded bars in both bound directions.
     /// </summary>
     [Fact]
     public void ABandedBar_HoldsAcrossItsBand_AndOnlyImprovesPastTheMeasuredValue()
@@ -1179,15 +997,13 @@ public class ProofreadStandingFloorTests
         Assert.Equal(FloorBound.AtMost, banded.Bound);
         Assert.True(banded.HasBand, "this bar no longer declares a band, so every case below is vacuous");
 
-        // 0 is WHAT WAS MEASURED - the standing state, not news. This is the assertion that was red
-        // before be-c04 (it evaluated ImprovedUpdateTheFloor).
+        // 0 is what was measured: the standing state, not news.
         Assert.Equal(MetricVerdict.Held, ProofreadStandingFloor.EvaluateMetric(banded, 0));
-        // 1 is the TOLERATED bar - the far end of the band, inclusive.
+        // 1 is the tolerated bar, the far end of the band, inclusive.
         Assert.Equal(MetricVerdict.Held, ProofreadStandingFloor.EvaluateMetric(banded, 1));
-        // 2 is past it.
         Assert.Equal(MetricVerdict.Regressed, ProofreadStandingFloor.EvaluateMetric(banded, 2));
 
-        // ── the improvement arm, on bands whose good side is inside the domain ───────────────────
+        // The improvement arm, on bands whose good side is inside the domain.
         var syntheticAtMost = SyntheticBar(
             "synthetic.bandedAtMost", MetricDirection.LowerIsBetter, FloorBound.AtMost,
             value: 5, unit: "edits per run", measured: 2);
@@ -1208,7 +1024,7 @@ public class ProofreadStandingFloorTests
         Assert.Equal(MetricVerdict.ImprovedUpdateTheFloor,
             ProofreadStandingFloor.EvaluateMetric(syntheticAtLeast, 0.85));
 
-        // ── an incoherent band is refused, not silently resolved to one end ──────────────────────
+        // An incoherent band is refused, not silently resolved to one end:
         // (a) a tripwire cannot tolerate worse than it measured;
         var bandedTripwire = SyntheticBar(
             "synthetic.bandedExactly", MetricDirection.LowerIsBetter, FloorBound.Exactly,
@@ -1223,20 +1039,17 @@ public class ProofreadStandingFloorTests
         Assert.Throws<ArgumentOutOfRangeException>(
             () => ProofreadStandingFloor.EvaluateMetric(invertedBand, 0));
 
-        // NON-VACUITY for both throws: the same shapes with a coherent band do not throw.
+        // NON-VACUITY: the tripwire shape without a band does not throw.
         Assert.Equal(MetricVerdict.Held, ProofreadStandingFloor.EvaluateMetric(
             SyntheticBar("synthetic.exactly", MetricDirection.LowerIsBetter, FloorBound.Exactly,
                 value: 0, unit: "failures per run", measured: 0), 0));
     }
 
-    // ── 6. characterization, recorded but deliberately not gated ─────────────────────────────────
-
     /// <summary>
-    /// THE TWO REAL-WORD-TO-NON-WORD CORRUPTIONS g1 saw recurring, kept as a CHARACTERIZATION so a
-    /// later change surfaces movement rather than rediscovering them. No todo owns them and nothing
-    /// here asserts the model's behaviour - only that the corpus keeps them OBSERVABLE: the source word
-    /// must still occur in a fixture (or the phenomenon can never appear again), and the corrupted form
-    /// must NOT occur (or an observation would be the corpus's own text rather than the model's).
+    /// A characterization, deliberately not gated on the model: the recorded real-word-to-non-word
+    /// corruptions stay OBSERVABLE. The source word must still occur in a fixture, or the corruption can
+    /// never appear again, and the corrupted form must not, or an observation would be the corpus's own
+    /// text rather than the model's.
     /// </summary>
     [Fact]
     public void TheRecordedCorruptions_StayObservable_InTheFixtureCorpus()
@@ -1261,16 +1074,12 @@ public class ProofreadStandingFloorTests
         Assert.True(defects.Count == 0, string.Join("\n  ", defects));
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────────────────────────────
-
     private static FloorVerdict Verdict(string fixtureId, int hits, int runs) =>
         ProofreadStandingFloor.Evaluate(ProofreadStandingFloor.ForFixture(fixtureId), hits, runs).Verdict;
 
     /// <summary>
-    /// A bar that is NOT on the standing floor, used only to exercise decision-function arms the real
-    /// floor's own domains cannot reach (see <c>ABandedBar_HoldsAcrossItsBand_*</c>). It is deliberately
-    /// never added to <c>Metrics</c>: inventing a floor row to make a test reachable would put a number
-    /// nobody measured into the artifact this whole file exists to keep honest.
+    /// A bar that is NOT on the standing floor, for decision-function arms the real floor's domains
+    /// cannot reach. Never add it to <c>Metrics</c>: that would put a number nobody measured on the floor.
     /// </summary>
     private static ProofreadMetricFloor SyntheticBar(
         string id, MetricDirection direction, FloorBound bound, double value, string unit, double measured) =>
@@ -1283,10 +1092,8 @@ public class ProofreadStandingFloorTests
         };
 
     /// <summary>
-    /// A model-free stand-in for one scored case: the SURFACE is real, every metric is zero. The
-    /// partition is what is under test here, not the arithmetic (that is
-    /// <c>ProofreadAgreementGoldTests.PerSurfaceAggregation_*</c>'s job), so zeroing the metrics keeps
-    /// this test from passing or failing for a reason that has nothing to do with bucketing.
+    /// A model-free stand-in for one scored case: the SURFACE is real, every metric is zero, so only the
+    /// bucketing is under test (the arithmetic is <c>ProofreadAgreementGoldTests.PerSurfaceAggregation_*</c>'s).
     /// </summary>
     private static GoldCaseScore SurfaceOnlyRecord(string id, GoldPromptSurface surface) =>
         new(id, surface, Expected: 0, Produced: 0, Matched: 0,

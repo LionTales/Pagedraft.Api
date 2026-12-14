@@ -19,23 +19,19 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Character-register PROVENANCE + MERGE (character-register-editing plan, c1 / d1 §1 and §3).
-///
-/// Two things are pinned here and nothing else may be allowed to drift from them:
-///   1. BACKWARD COMPATIBILITY. Every register already persisted has none of the provenance
-///      properties. Absent provenance must deserialize as EXTRACTED. Defaulting the other way would
-///      freeze every currently-guessed gender as if a human had blessed it, silently and for every
-///      book at once.
-///   2. THE MERGE RULE, case for case. It exists so a re-extraction cannot erase an author's work;
-///      it lives in exactly one place (CharacterRegisterMerge) and every row of d1's table has a test.
+/// Character-register PROVENANCE + MERGE. The two central rules:
+///   1. BACKWARD COMPATIBILITY. A register persisted before provenance has none of its properties, and
+///      absent provenance must deserialize as EXTRACTED. Defaulting the other way would freeze every
+///      guessed gender as if a human had blessed it, silently and for every book at once.
+///   2. THE MERGE RULE, case for case. It exists so a re-extraction cannot erase an author's work, and
+///      it lives in one place, CharacterRegisterMerge.
 /// </summary>
 public class CharacterRegisterProvenanceTests
 {
     /// <summary>
-    /// A register EXACTLY as it is persisted today, before this feature: no provenance properties, no
-    /// isCharacter, no updatedAt. Seeded as a literal string on purpose — building it from the C#
-    /// record would silently acquire whatever new defaults the record grows, which is the one thing
-    /// this test is here to catch.
+    /// A register as persisted before provenance: no provenance properties, no isCharacter, no
+    /// updatedAt. Seeded as a literal string on purpose: building it from the C# record would silently
+    /// acquire whatever new defaults the record grows, which is the one thing this test is here to catch.
     /// </summary>
     private const string PreChangeRegisterJson = """
         {
@@ -47,12 +43,10 @@ public class CharacterRegisterProvenanceTests
         """;
 
     /// <summary>
-    /// The SAME legacy register in the casing the column actually holds. The pre-change writer was
-    /// <c>JsonSerializer.Serialize(extracted, JsonOpts)</c> with no naming policy, so every register
-    /// already on disk is PascalCase; it reads back only because the deserializer is
-    /// case-insensitive. If that option is ever dropped, every persisted register silently
-    /// deserializes to all-default values — which for provenance would mean every entry reading as a
-    /// blank, unnamed non-character. Pinned here so the option cannot be removed quietly.
+    /// The SAME legacy register in the casing the column holds: <c>CharacterRegisterService.Serialize</c>
+    /// writes with <c>RegisterJsonOptions</c>, which has no naming policy, so registers on disk are PascalCase
+    /// and read back only because the deserializer is case-insensitive. Drop that option and every persisted
+    /// register silently deserializes to all-default values.
     /// </summary>
     private const string PreChangeRegisterJsonPascalCase = """
         {
@@ -71,8 +65,6 @@ public class CharacterRegisterProvenanceTests
         return register!;
     }
 
-    // ── 1. Backward compatibility ───────────────────────────────────────────────────────────────
-
     [Fact]
     public void PreChangeRegister_DeserializesAsExtracted_NeverAsAuthorConfirmed()
     {
@@ -81,8 +73,8 @@ public class CharacterRegisterProvenanceTests
         Assert.Equal(2, register.Characters.Count);
 
         // The stamp is absent -> null. A null stamp means "NO staleness signal"; if this ever became
-        // DateTimeOffset.MinValue or UtcNow, every pre-existing AnalysisResult on every book would
-        // light up as stale purely because the feature shipped.
+        // DateTimeOffset.MinValue or UtcNow, every existing AnalysisResult on every book would read as
+        // stale at once.
         Assert.Null(register.UpdatedAt);
 
         foreach (var entry in register.Characters)
@@ -132,10 +124,8 @@ public class CharacterRegisterProvenanceTests
     public void ExplicitJsonNullCollections_CoerceToEmpty_NotNull()
     {
         // System.Text.Json NULL TRAP: a `= Array.Empty<T>()` initializer does NOT protect against an
-        // EXPLICIT null in the payload — the null is written straight through and the collection
-        // becomes null despite the initializer. PromptFactory.FormatCharacters reads `c.Aliases.Count`
-        // unguarded, so an explicit `"aliases": null` used to be one NRE away from taking down the
-        // whole analysis.
+        // EXPLICIT null in the payload, which is written straight through. PromptFactory.FormatCharacters
+        // reads `c.Aliases.Count` unguarded, so an explicit `"aliases": null` would NRE the analysis.
         var register = Deserialize("""
             { "characters": [ { "name": "רונית", "aliases": null } ] }
             """);
@@ -210,8 +200,6 @@ public class CharacterRegisterProvenanceTests
         Assert.False(entry.IsCharacter);
     }
 
-    // ── 2. The merge rule, one test per row of d1 §3's table ────────────────────────────────────
-
     private static readonly DateTimeOffset MergeNow = new(2026, 8, 5, 9, 0, 0, TimeSpan.Zero);
 
     private static CharacterRegister Reg(params CharacterRegisterEntry[] entries)
@@ -279,8 +267,8 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public void Merge_AuthorAddedEntry_IsLeftEntirelyUntouched()
     {
-        // Row 3: none of an author-added entry's fields originated from extraction, so the replace
-        // step must not reach ANY of them — not just the three provenance-flagged ones.
+        // None of an author-added entry's fields originated from extraction, so the replace step must
+        // not reach ANY of them, not just the three provenance-flagged ones.
         var local = Reg(new CharacterRegisterEntry
         {
             Name = "Mira",
@@ -488,12 +476,9 @@ public class CharacterRegisterProvenanceTests
         Assert.Equal(new[] { "רוני" }, entry.Aliases);
     }
 
-    // ── 2b. Duplicate ENTRY collapse (fix-plan c02) ─────────────────────────────────────────────
-    //
-    // Normalize used to de-duplicate only ALIASES, so one character could sit in the register twice.
-    // That broke the surface at both ends: NG0955 on the client (rows tracked by name) and, server
-    // side, ApplyOne's FindIndex resolving every edit to the FIRST occurrence forever. The collapse
-    // must lose NO author state, so each of these pins one field of the collapse rule.
+    // Duplicate ENTRY collapse: Normalize folds one character held twice into one entry, since against
+    // two, ApplyOne's FindIndex resolves every edit to the FIRST occurrence. The collapse must lose NO
+    // author state; the tests below pin it field by field.
 
     [Fact]
     public void Normalize_CollapsesTwoEntriesForOneCharacter_UnioningEveryAuthorFlag()
@@ -520,8 +505,8 @@ public class CharacterRegisterProvenanceTests
     public void Normalize_ConflictingConfirmedGenders_TheFirstOccurrenceWins_AndStaysConfirmed()
     {
         // THE DELIBERATE DECISION (argued at CollapseDuplicate): there is no per-field timestamp, so
-        // "most recent wins" is not available; first-in-order is what ApplyOne's FindIndex already
-        // resolved to, so it changes the fewest observable answers and keeps Normalize idempotent.
+        // "most recent wins" is not available; first-in-order is what ApplyOne's FindIndex picks, so it
+        // changes the fewest observable answers and keeps Normalize idempotent.
         var register = Reg(
             new CharacterRegisterEntry { Name = "דנה", Gender = "female", GenderConfirmed = true },
             new CharacterRegisterEntry { Name = "דנה", Gender = "male", GenderConfirmed = true });
@@ -529,8 +514,8 @@ public class CharacterRegisterProvenanceTests
         var entry = Assert.Single(CharacterRegisterMerge.Normalize(register));
 
         Assert.Equal("female", entry.Gender);
-        // The losing VALUE is dropped; the CONFIRMATION is not. The author can now re-edit the one
-        // surviving row, which is exactly what the duplicate made impossible.
+        // The losing VALUE is dropped; the CONFIRMATION is not. The author can re-edit the one
+        // surviving row, which the duplicate made impossible.
         Assert.True(entry.GenderConfirmed);
     }
 
@@ -594,13 +579,9 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public void Merge_TwoIncomingEntriesThatMatchOneLocalButNotEachOther_StillProduceOneEntry()
     {
-        // The collapse in Normalize did NOT make Merge's own already-appended guard redundant, because
-        // Matches is not TRANSITIVE. "Dana" and "Dani" do not match each other (different names,
-        // neither carrying the other as an alias), so Normalize leaves both; the local entry matches
-        // BOTH through its alias. The first consumes the local, and the second reaches the guard with
-        // no unconsumed local left. This is the case that keeps that guard alive, and the existing
-        // Merge_TheSameCharacterTwiceInOneExtraction test no longer reaches it (the collapse now
-        // answers that one upstream).
+        // Merge's already-appended guard is not redundant, because Matches is not TRANSITIVE: "Dana" and "Dani"
+        // do not match each other, so Normalize leaves both, yet the local entry matches BOTH through its alias.
+        // The second reaches the guard with no unconsumed local left.
         var local = Reg(new CharacterRegisterEntry { Name = "Dana", Aliases = new[] { "Dani" }, AliasesConfirmed = true });
         var incoming = Reg(
             new CharacterRegisterEntry { Name = "Dana" },
@@ -633,8 +614,6 @@ public class CharacterRegisterProvenanceTests
         Assert.Single(merged.Characters);
         Assert.Equal(stamped, merged.UpdatedAt);
     }
-
-    // ── 3. The invalidation stamp (d1 §4) ───────────────────────────────────────────────────────
 
     [Fact]
     public void Merge_StampsUpdatedAt_WhenTheMergeChangedSomething()
@@ -669,7 +648,7 @@ public class CharacterRegisterProvenanceTests
     public void Merge_OverALegacyRegister_LeavesTheStampNull_WhenNothingChanged()
     {
         // A register persisted before provenance shipped has no stamp. A no-op merge must not invent
-        // one — "never stale" is the correct default, not "stale as of now".
+        // one: "never stale" is the correct default, not "stale as of now".
         var local = Deserialize(PreChangeRegisterJson);
         var incoming = Reg(
             new CharacterRegisterEntry { Name = "רונית", Gender = "female", Role = "protagonist", Description = "הגיבורה", Aliases = new[] { "רוני" } },
@@ -679,8 +658,6 @@ public class CharacterRegisterProvenanceTests
 
         Assert.Null(merged.UpdatedAt);
     }
-
-    // ── 4. The FAIL-SAFE contract of LoadCharacterRegisterAsync (unchanged) ──────────────────────
 
     [Fact]
     public async Task LoadCharacterRegister_UnreadableJson_DegradesToNull_AndDoesNotFailTheAnalysis()
@@ -753,10 +730,9 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public async Task LoadCharacterRegister_LegacyMalformedRegister_ReachesTheAnalysisNormalized()
     {
-        // The analysis read used to be the ONE reader of a stored register that skipped Normalize, so a
-        // legacy register described the same character to the model twice while GET showed one collapsed
-        // row. Every seeded defect here is one Normalize repairs: a duplicate pair, a name matched only
-        // through the other side's aliases, an untrimmed name, and a blank-named entry.
+        // The analysis read normalizes the stored register as GET does, so the model is not told about one
+        // character twice. Seeded defects: a duplicate pair, a name matched only through the other side's
+        // aliases, an untrimmed name, a blank-named entry.
         using var provider = BuildProvider();
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapterId) = await SeedBookAsync(db);
@@ -773,11 +749,9 @@ public class CharacterRegisterProvenanceTests
         });
         await db.SaveChangesAsync();
 
-        // Non-vacuity, read BEFORE the analysis: the seeded column really did hold the malformed shape
-        // this asserts was repaired, so the test cannot pass by the register having been empty or
-        // unreadable all along. It has to be read here rather than after, because the coverage scan
-        // (be-c01) now legitimately REWRITES the column on this chapter's first analysis, persisting
-        // the very repair the assertion below observes.
+        // Non-vacuity, read BEFORE the analysis: the seeded column really held the malformed shape, so the
+        // test cannot pass on an empty or unreadable register. Read here, not after, because the coverage
+        // scan REWRITES the column on this chapter's first analysis, persisting the repair asserted below.
         var seeded = await db.BookBibles.AsNoTracking().FirstAsync(b => b.BookId == bookId);
         Assert.Equal(5, Deserialize(seeded.CharacterRegisterJson!).Characters.Count);
 
@@ -819,17 +793,9 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public async Task LoadCharacterRegister_AllSuppressedRegister_IsScannedOnce_AndTheSuppressionSurvivesTheLiveMerge()
     {
-        // HISTORY, because this test has now been wrong twice and the reason matters. Version 1 claimed
-        // an all-suppressed register falls through to the pre-pass and is rescued by the merge, and
-        // passed VACUOUSLY - the old one-shot gate counted stored entries whether suppressed or not, so
-        // the method returned early and nothing ran at all. Version 2 corrected it to assert Times.Never
-        // against that gate. be-c01 REMOVED that gate: a chapter absent from the scan ledger is scanned
-        // whatever the register already holds, so version 1's premise is finally true and version 2's
-        // assertion is finally false. What is pinned here now is the guarantee that actually protects
-        // the author, on the path that actually runs.
-        //
-        // The extraction proposes exactly the suppressed name, so the merge is genuinely under test:
-        // resurrect it and the analysis is handed a character the author struck out.
+        // A chapter absent from the scan ledger is scanned whatever the register holds, so the extraction
+        // runs even over an all-suppressed register. It proposes exactly the suppressed name, so the merge is
+        // genuinely under test: resurrect it and the analysis is handed a character the author struck out.
         using var provider = BuildProvider(out var router, extractedCharacterName: "רונית");
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapterId) = await SeedBookAsync(db);
@@ -857,7 +823,7 @@ public class CharacterRegisterProvenanceTests
             r => r.CompleteAsync(It.Is<AiRequest>(q => q.Instruction == extractionPrompt), It.IsAny<CancellationToken>()),
             Times.Once);
 
-        // A SUPPRESSED CHARACTER IS NEVER RESURRECTED - now measured against a live merge, not a unit.
+        // A SUPPRESSED CHARACTER IS NEVER RESURRECTED, measured against a live merge, not a unit.
         Assert.Empty(context.Characters!.Characters);
         var persisted = Deserialize(
             (await db.BookBibles.AsNoTracking().FirstAsync(b => b.BookId == bookId)).CharacterRegisterJson!);
@@ -883,12 +849,9 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public async Task LoadCharacterRegister_ReExtractionOverAnEmptyRegister_WritesThroughTheMerge()
     {
-        // The BOOTSTRAP state: a stored register with zero entries. (Before be-c01 it was the ONLY
-        // state that reached the merge at all; a chapter absent from the scan ledger now reaches it
-        // too, whatever the register holds.)
-        // Non-vacuity: a plain Serialize(extracted) overwrite would satisfy the character assertion just
-        // as well, so the discriminator is the STAMP - only CharacterRegisterMerge sets UpdatedAt, and
-        // it sets it only when the entry set actually changed.
+        // The BOOTSTRAP state: a stored register with zero entries. A plain Serialize(extracted) overwrite would
+        // satisfy the character assertion too, so the discriminator is the STAMP: on this path only
+        // CharacterRegisterMerge sets UpdatedAt, and only when the entry set changed.
         using var provider = BuildProvider(out var router, extractedCharacterName: "רונית");
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapterId) = await SeedBookAsync(db);
@@ -916,24 +879,12 @@ public class CharacterRegisterProvenanceTests
         Assert.NotNull(persisted.UpdatedAt);
     }
 
-    // ── 5. The re-extraction write must not clobber an author edit made DURING the pre-pass (c01) ─
-
     [Fact]
     public async Task LoadCharacterRegister_AuthorEditDuringThePrePass_SurvivesTheMergeWrite()
     {
-        // The register read at the top of LoadCharacterRegisterAsync is a snapshot taken BEFORE a
-        // multi-second local-model call. An author PATCH landing inside that window used to be read by
-        // nobody and overwritten wholesale by the merge write, with no error and no log line.
-        //
-        // DETERMINISTIC WITHOUT THREADS: the router mock's own callback performs the author edit, so
-        // the write is guaranteed to land strictly between the pre-call read and the merge. Same
-        // side-effecting-fake technique the tracker TOCTOU test used.
-        //
-        // SEEDING: an EMPTY (zero-entry) register. When this was written it was the one state that
-        // reached the merge at all, because the old one-shot gate returned early on any non-empty
-        // stored register, so seeding characters would have had the test pass against the un-fixed
-        // code for the wrong reason. be-c01 removed that gate, but the empty seed stays: it keeps the
-        // race under test independent of the ledger, so a coverage regression cannot green it.
+        // The register read at the top of LoadCharacterRegisterAsync predates a multi-second model call; an
+        // author PATCH in that window must survive the merge write. The router mock's callback performs the
+        // edit, so it lands deterministically between the read and the merge.
         using var provider = BuildProvider(out var router);
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapterId) = await SeedBookAsync(db);
@@ -995,7 +946,7 @@ public class CharacterRegisterProvenanceTests
         var persisted = Deserialize(bible.CharacterRegisterJson!);
 
         // The author's confirmed gender survived. The extraction said "female"; merging the PRE-CALL
-        // snapshot instead of the current value is what silently replaced it with the guess.
+        // snapshot instead of the current value would silently replace it with the guess.
         var ronit = persisted.Characters.SingleOrDefault(c => c.Name == "רונית");
         Assert.NotNull(ronit);
         Assert.Equal("male", ronit!.Gender);
@@ -1010,11 +961,9 @@ public class CharacterRegisterProvenanceTests
     [Fact]
     public async Task LoadCharacterRegister_BibleRowCreatedDuringThePrePass_IsAdoptedNotDuplicated()
     {
-        // Same race, but with NO BookBible row at the first read: the author's edit CREATES it. The
-        // re-read has nothing to reload, so it must query and ADOPT the new row. Adding a second one
-        // hits the unique index on BookId (AppDbContext.cs) with an unhandled DbUpdateException, i.e.
-        // a 500 on the analysis. The in-memory provider does not enforce that index, so this asserts
-        // the row COUNT, which is the condition the index would have rejected.
+        // Same race with NO BookBible row at the first read: the edit CREATES it and the re-read must ADOPT it,
+        // since a second row hits the unique BookId index (a 500). The in-memory provider does not enforce
+        // that index, so this asserts the row COUNT instead.
         using var provider = BuildProvider(out var router);
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, chapterId) = await SeedBookAsync(db);
@@ -1059,8 +1008,6 @@ public class CharacterRegisterProvenanceTests
         Assert.Contains(persisted.Characters, c => c.Name == "רונית");
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────────────────────────────
-
     private static async Task<(Guid BookId, Guid ChapterId)> SeedBookAsync(AppDbContext db)
     {
         var bookId = Guid.NewGuid();
@@ -1093,10 +1040,9 @@ public class CharacterRegisterProvenanceTests
         var services = new ServiceCollection();
         services.AddLogging();
 
-        // The database name is resolved ONCE, outside the options lambda, on purpose. AddDbContext
-        // registers DbContextOptions with a SCOPED lifetime by default, so a Guid generated inside the
-        // lambda gives every DI scope its OWN store - and a test that opens a second scope to stand in
-        // for a concurrent request would then write to a different database entirely and prove nothing.
+        // The database name is resolved ONCE, outside the options lambda: AddDbContext registers its options
+        // SCOPED by default, so a Guid generated inside the lambda gives every DI scope its own store, and a
+        // second scope standing in for a concurrent request would write to a different database entirely.
         var databaseName = Guid.NewGuid().ToString();
         services.AddDbContext<AppDbContext>(opt => opt.UseInMemoryDatabase(databaseName));
         services.AddSingleton<SfdtConversionService>();

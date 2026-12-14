@@ -15,39 +15,24 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE BYTE-IDENTITY PIN for every prompt surface <see cref="PromptFactory"/> composes.
+/// Byte-identity pin for every prompt surface <see cref="PromptFactory"/> composes. Measured gates
+/// (proofread gold, linguistic gold, the whole-book review coverage runs) belong to the exact composed
+/// string, so a tidied space, a re-indented raw literal or a reordered interpolation invalidates their
+/// numbers while substring and shape assertions stay green.
 ///
-/// WHY IT EXISTS. The prompt strings are the subject of standing measured gates (proofread gold,
-/// linguistic gold, the whole-book review coverage runs). A verdict recorded against a composed
-/// prompt belongs to THAT EXACT STRING, not to its intent, so a "tidied" space, a re-indented raw
-/// string literal, a reordered interpolation, or an editor stripping a trailing newline silently
-/// invalidates numbers nobody will re-measure. Those edits are invisible to every behavioural test
-/// in the suite, because every one of them asserts on a SUBSTRING or a shape.
+/// <para>One SHA-256 plus char length per surface, over the whole composed string: both GetPrompt slots
+/// for every AiTaskType, every AnalysisType instruction with and without a fully populated context, both
+/// per-chunk builders (the proofread one in both arm states), and every whole-book review surface.</para>
 ///
-/// WHAT IT PINS. One SHA-256 (plus the char length, so a failure says whether the string grew or
-/// merely changed) per composed surface, over the WHOLE composed string - system messages, the two
-/// GetPrompt slots for every AiTaskType, every AnalysisType instruction with and without a fully
-/// populated AnalysisContext (so the context preamble and every Format* helper are covered), both
-/// per-chunk builders in both arm states, and every whole-book review surface including the three
-/// map-reduce shapes and the anchor allowlist.
-///
-/// HOW TO READ A FAILURE. This test failing does NOT mean "update the pin". It means a composed
-/// prompt changed. If the change was intended, the measured numbers that prompt carries are now
-/// stale and must be RE-MEASURED before the pin is re-stamped; if it was not intended (a refactor,
-/// a file split, a line-ending or indentation slip), the change is the bug and the pin is right.
-/// On mismatch the actual manifest is written to the path named in the failure message, so
-/// re-stamping is a copy, not a transcription.
-///
-/// WHAT KEEPS "EVERY" HONEST. The manifest's enum axes are mechanical, but its method set is
-/// hand-written, and a hand-written list cannot hold a closed-set claim by itself - least of all now
-/// that PromptFactory is five partial-class files, none of which contains this pin.
-/// <see cref="EveryPromptReturningMember_AppearsInTheManifest"/> re-derives the surface set from the
-/// type by reflection and fails if any prompt-returning member is missing from the manifest.
+/// <para>A failure does not mean "update the pin". If the change was intended, re-measure the gates the
+/// prompt carries before re-stamping; if not (a refactor, a file split, an indentation slip), the change
+/// is the bug. The actual manifest is written to the path in the failure message.
+/// <see cref="EveryPromptReturningMember_AppearsInTheManifest"/> keeps "every" true by reflection.</para>
 /// </summary>
 public class PromptFactoryByteIdentityPinTests
 {
-    // ── Deterministic inputs. Every value here is arbitrary but FROZEN: changing one changes the
-    //    manifest without any prompt having changed, which would make this pin a liar. ──────────
+    // Deterministic inputs, arbitrary but frozen: changing one changes the manifest without any prompt
+    // having changed.
 
     private static readonly Guid FixedBookId = new("11111111-1111-1111-1111-111111111111");
     private static readonly Guid FixedChapterId = new("22222222-2222-2222-2222-222222222222");
@@ -148,11 +133,6 @@ public class PromptFactoryByteIdentityPinTests
         { "plot", "character", "pacing", "tone", "theme", "continuity", "unknown-dimension" };
 
     /// <summary>
-    /// Builds "key\tlength\tsha256" for every composed surface, in a fixed order. The key names the
-    /// call, not the file it lives in, so moving a template between partial-class files cannot move
-    /// the manifest.
-    /// </summary>
-    /// <summary>
     /// The one measurement every pinned row is taken with: "length\tsha256" of the value after its line
     /// endings are normalized to "\n". <see cref="BuildManifest"/> and
     /// <see cref="ThePin_MeasuresTheSamePrompt_WhicheverLineEndingsTheCheckoutHas"/> BOTH route through
@@ -167,9 +147,8 @@ public class PromptFactoryByteIdentityPinTests
     }
 
     /// <summary>
-    /// The pin must describe the PROMPT, not the working copy it was composed in. This is the property
-    /// that broke on this manifest's first push (green on a CRLF Windows checkout, red on the LF CI
-    /// runner), so it is pinned rather than left to the comment in <see cref="BuildManifest"/>.
+    /// The pin describes the prompt, not the working copy it was composed in: a CRLF checkout and an LF
+    /// one measure the same.
     /// </summary>
     [Fact]
     public void ThePin_MeasuresTheSamePrompt_WhicheverLineEndingsTheCheckoutHas()
@@ -186,42 +165,22 @@ public class PromptFactoryByteIdentityPinTests
             Measure(instruction.ReplaceLineEndings("\n")));
     }
 
+    /// <summary>
+    /// Builds "key\tlength\tsha256" for every composed surface, in a fixed order. The key names the
+    /// call, not the file it lives in, so moving a template between partial-class files cannot move
+    /// the manifest.
+    /// </summary>
     private static string BuildManifest()
     {
         var rows = new List<string>();
 
-        // LINE ENDINGS ARE NORMALIZED TO "\n" BEFORE MEASURING, and that is load-bearing rather than tidy.
-        // Nearly every template here is a multi-line raw string literal, and a raw string literal carries the
-        // line endings of its SOURCE FILE verbatim. With core.autocrlf the source is CRLF in a Windows working
-        // copy and LF on the Linux CI runner, so the SAME prompt composes one byte per line longer on a dev box
-        // than in CI. Pinning the raw bytes therefore pins the checkout, not the prompt: the manifest stamped
-        // here went green locally and red in CI on its very first push, at GetPrompt/LineEdit/he/instruction,
-        // 1160 chars against 1139, which is exactly that template's 21 line breaks.
-        //
-        // This follows the convention BookContextAssemblerTests already set for the same hazard (see the comment
-        // on BriefJson there: a CRLF checkout and the LF CI runner give its token budgets different bytes). Pinning
-        // the endings makes a row mean the same thing on every machine, whatever anyone's core.autocrlf is.
-        //
-        // THE COMPOSED PROMPTS ARE MIXED, which is why normalizing beats picking CRLF. Re-stamping this manifest
-        // in the all-CRLF form was tried first and does NOT reproduce the original pin: the first 81 rows match
-        // and then GetAnalysisPrompt/LineEdit/he/full/Book comes out 2010 against a pinned 1998. Those 12 chars
-        // are line breaks the CONTEXT PREAMBLE contributes as bare "\n" while the template around it contributes
-        // CRLF from the source file. So a composed prompt is not CRLF or LF, it is both at once, in a ratio that
-        // depends on how much preamble the call happens to build. There is no raw form to pin that is stable
-        // across machines, and "\n" is the only representation every row can agree on.
-        //
-        // WHAT THIS GIVES UP, stated so nobody reads the pin as stronger than it is: after normalizing, this
-        // test can no longer see a change that is PURELY line endings. That is the right trade only because the
-        // endings here are decided by git rather than by the prompt author, so a diff in them is not a change
-        // anyone made. It also means the standing gold and gate numbers, all measured on Windows, were measured
-        // against the CRLF form of these prompts, while a Linux build sends the LF form. Whether the composed
-        // prompt should be normalized AT THE SOURCE so the deployed bytes match the measured ones is a real and
-        // separate question, and a behavior change that needs its own re-measurement - not a cleanup edit.
+        // Measure normalizes line endings to "\n": a raw literal carries its checkout's endings (CRLF on
+        // Windows, LF on CI) and a composed prompt mixes both, so no raw form is stable across machines.
+        // A change that is purely line endings is therefore invisible here, by design.
         void Pin(string key, string value) => rows.Add($"{key}\t{Measure(value)}");
 
         var f = Unconfigured();
 
-        // ── Pipeline prompts: both slots, every task type, both languages ──
         foreach (var task in Enum.GetValues<AiTaskType>().OrderBy(t => t.ToString(), StringComparer.Ordinal))
         foreach (var lang in Languages)
         {
@@ -230,7 +189,6 @@ public class PromptFactoryByteIdentityPinTests
             Pin($"GetPrompt/{task}/{lang}/instruction", instruction);
         }
 
-        // ── Unified analysis instructions, bare and context-enriched at every scope ──
         foreach (var type in Enum.GetValues<AnalysisType>().OrderBy(t => t.ToString(), StringComparer.Ordinal))
         {
             foreach (var lang in Languages)
@@ -244,7 +202,6 @@ public class PromptFactoryByteIdentityPinTests
             }
         }
 
-        // ── Per-chunk proofread: both arm states x with/without each optional section ──
         foreach (var lang in Languages)
         {
             foreach (var (armName, factory) in new (string, PromptFactory)[] { ("armOff", f), ("armOn", WithOverlapLicence()) })
@@ -260,7 +217,7 @@ public class PromptFactoryByteIdentityPinTests
             }
         }
 
-        // ── Per-chunk line edit: first / middle / last chunk pick different context sources ──
+        // First, middle and last chunks pick different context sources.
         foreach (var lang in Languages)
         {
             var ctx = BuildFullContext(AnalysisType.LineEdit, AnalysisScope.Chapter);
@@ -274,7 +231,6 @@ public class PromptFactoryByteIdentityPinTests
                 f.BuildLineEditChunkPrompt(lang, ctx, null, null, isFirstChunk: true, isLastChunk: true));
         }
 
-        // ── Standalone instruction surfaces ──
         foreach (var lang in Languages)
         {
             Pin($"GetCharacterExtractionPrompt/{lang}", f.GetCharacterExtractionPrompt(lang));
@@ -291,7 +247,6 @@ public class PromptFactoryByteIdentityPinTests
                 f.GetStructuredChapterBriefPromptSeededWithUserSummary(lang, "   "));
         }
 
-        // ── Whole-book review: per-dimension, single-combined, and the three map-reduce shapes ──
         foreach (var lang in Languages)
         {
             foreach (var dim in ReviewDimensions)
@@ -313,7 +268,7 @@ public class PromptFactoryByteIdentityPinTests
             Pin($"BuildBookReviewContinuityReducePrompt/{lang}", f.BuildBookReviewContinuityReducePrompt(lang));
         }
 
-        // ── The BookReview character-register rendering (its own cap/priority rules) ──
+        // The BookReview register rendering has its own cap and role priority, so it is pinned on its own.
         Pin("FormatCharactersForBookReview", PromptFactory.FormatCharactersForBookReview(BuildRegister()));
 
         return string.Join("\n", rows);
@@ -337,36 +292,17 @@ public class PromptFactoryByteIdentityPinTests
         }
     }
 
-    // ── THE SURFACE ORACLE ───────────────────────────────────────────────────────────────────────
-    //
-    // BuildManifest's ENUM axes (AiTaskType, AnalysisType, AnalysisScope) are mechanical and cannot
-    // go stale. Its METHOD set is a HAND-WRITTEN list of calls, sitting under a class docstring that
-    // makes a CLOSED-SET claim - "every prompt surface PromptFactory composes". A hand-authored list
-    // cannot keep a closed-set claim on its own.
-    //
-    // WHAT RAISED THE RISK. PromptFactory is now five partial-class files (PromptFactory.cs,
-    // .AnalysisTemplates.cs, .BookTemplates.cs, .BookReview.cs, .BookReviewMapReduce.cs) and NONE of
-    // them contains this pin. Adding a prompt method now means opening a file with no visible tie to
-    // the manifest, so a new surface would be silently unpinned and the suite would stay green.
-    //
-    // WHAT THIS ORACLE DOES. It re-derives the surface set from the TYPE, by reflection, and asserts
-    // the hand-written manifest covers all of it. It never SKIPS a member it cannot account for: an
-    // unaccounted member is a failure, because "skip what you do not recognise" is precisely how the
-    // hand-written list would rot.
-    //
-    // SCOPE: invocable members declared ON PromptFactory that are public or internal - methods
-    // (property accessors included, so a future `public string XyzPrompt => Compose(...)` is caught
-    // as get_XyzPrompt) and constructors. FIELDS are out of scope by decision, not by oversight: a
-    // field STORES a fragment and composes nothing, and every fragment reaches an author only inside
-    // a composed surface this manifest already pins (the four internal Proofread* / Overlap* consts
-    // reach it through BuildProofreadChunkPrompt, pinned in both arm states).
+    // The surface oracle. BuildManifest's method set is hand-written and PromptFactory spans five partial-class
+    // files, so a new prompt method could land unpinned with the suite green. The oracle re-derives the surface
+    // from the type by reflection and fails on any member it cannot account for.
+    // Scope: public or internal methods (accessors included: `public string XyzPrompt => ...` is get_XyzPrompt)
+    // and constructors. Fields are out: a field composes nothing, and the four internal Proofread*/Overlap*
+    // consts reach the author through BuildProofreadChunkPrompt, pinned in both arm states.
 
     /// <summary>
-    /// The DELIBERATE "no" verdicts: public/internal members of <see cref="PromptFactory"/> that are
-    /// not prompt surfaces, each with the reason it is not one. Listing them explicitly is the point -
-    /// a reader can tell a considered exclusion from a member nobody looked at, and a member that is
-    /// in neither this list nor the manifest fails the oracle rather than passing quietly.
-    /// Keyed by member name (both constructors share the name ".ctor").
+    /// The deliberate "no" verdicts: public/internal members of <see cref="PromptFactory"/> that are not
+    /// prompt surfaces, each with its reason, so a considered exclusion reads differently from a member
+    /// nobody looked at. Keyed by member name (both constructors share ".ctor").
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string> NotPromptSurfaces =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -502,10 +438,9 @@ public class PromptFactoryByteIdentityPinTests
     }
 
     /// <summary>
-    /// STAMPED 2026-08-15 against the pre-split PromptFactory.cs, immediately before the file was
-    /// broken into partial-class partners. Each row is key \t char-length \t sha256-of-utf8.
-    /// Joined explicitly with \n rather than written as one multi-line literal, so a checkout that
-    /// rewrites this file's line endings cannot move the pin.
+    /// Each row is key \t char-length \t sha256-of-utf8, as <see cref="Measure"/> takes it. Joined
+    /// explicitly with \n rather than written as one multi-line literal, so a checkout that rewrites this
+    /// file's line endings cannot move the pin.
     /// </summary>
     private static readonly string ExpectedManifest = string.Join("\n", new[]
     {
@@ -529,29 +464,6 @@ public class PromptFactoryByteIdentityPinTests
         "GetPrompt/LinguisticAnalysis/he/instruction\t168\t14CEF296C3A3061F1E8CAC7E06A95189FB32B1A32B77890127BE3C015EAD5EE5",
         "GetPrompt/LinguisticAnalysis/en/system\t240\t362705C2BBAFBEE517BAA0B6CE2D59F853554278F7FBE8DBDBA0398E79F0A7A0",
         "GetPrompt/LinguisticAnalysis/en/instruction\t196\tF071C7B2350EBBA3EDAD63F144240D08B3A3BEDED7E10B422922A537B70891FE",
-        // RE-STAMPED BY g3, DELIBERATELY, AND THESE TWO ROWS ONLY. ProductChat's system surface is
-        // ProductChatPrompt's Union book-less message, whose book refusal told the author that answering
-        // about a specific book "is not available yet and is coming" - false since phase B taught Show to
-        // read the book, and measured reaching a real user on 5 of 102 turns in g3's live run. It now says
-        // what ProductChatService's deterministic path says: "I can only see a book while it is open".
-        // he 1082 -> 1061 chars, en 1429 -> 1368. The manifest was diffed row by row against the previous
-        // stamp and NOTHING ELSE MOVED (2 of 225 rows), which is what says the edit stayed inside the one
-        // block it was aimed at. The prose pins for the same change were re-typed by hand out of
-        // ProductChatPromptBlocks; a SHA cannot be, so this row is a re-measurement and is recorded as one.
-        //
-        // RE-STAMPED AGAIN BY g3b, THE SAME TWO ROWS AND NO OTHERS. Two blocks on this surface moved.
-        // (1) BookRefusalEn was given the Hebrew twin's construction - the finished first-person sentence
-        //     in quotes, word for word ProductChatService.OpenTheBookEn - because the English half had been
-        //     left as the imperative that BookRefusalHe's docstring records the model reading back verbatim;
-        //     and its closing clause stopped naming the source ("from the guides" -> "from what is written
-        //     below"). BookRefusalHe's closing clause moved the same way, its quoted sentence untouched.
-        // (2) CitationLineEn/He dropped the source noun from the DESCRIPTION around the label ("naming the
-        //     guide ids you used" -> "naming the ids you used"). The quoted label itself did not move, so
-        //     the parser and the reader's chips are unaffected; see that block for why it is not being bet.
-        // he 1061 -> 1055 chars, en 1368 -> 1432. Diffed row by row against the g3 stamp: 2 of 225 rows
-        // moved, which is what says a change aimed at the product route did not leak into another surface.
-        // Same discipline as above - the prose pins were re-typed by hand out of ProductChatPromptBlocks
-        // and only these SHAs are a re-measurement.
         "GetPrompt/ProductChat/he/system\t1055\t2ED9495919DEE32DC2DCCD982D2F983BFF9E0867FD7601813261CD073E7E3084",
         "GetPrompt/ProductChat/he/instruction\t0\tE3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
         "GetPrompt/ProductChat/en/system\t1432\tAC6630B944DBA899EABE02E330062DA3CFC7E3F1D553F4520A3D71650512A31C",

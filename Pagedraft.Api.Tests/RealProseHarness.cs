@@ -18,30 +18,20 @@ using Pagedraft.Api.Services.Analysis.Hebrew;
 
 namespace Pagedraft.Api.Tests;
 
-// ---------------------------------------------------------------------------------------------
-// RealProseHarness — drives a RealProsePassage through the PRODUCTION entry point under a chosen
-// per-chunk prompt ARM, and reports the run as an EDIT COMPOSITION rather than as a single total.
+// RealProseHarness drives a RealProsePassage through the PRODUCTION entry point under a chosen per-chunk
+// prompt ARM and reports the run as an EDIT COMPOSITION, not a single total.
 //
-// IT REUSES THE EXISTING CAPTURE INSTRUMENT. RecordingChunkRouter (ChunkedAgreementHarness.cs) already
-// records every per-chunk request/response at the IAiRouter seam, resolves each call to its chunk BY
-// IDENTITY, and captures a per-chunk THROW separately from a per-chunk response. All three matter
-// here, the last one most: RunProofreadChunkedAsync swallows a per-chunk exception and merges the
-// ORIGINAL chunk text, which on a PRECISION metric is byte-identical to "the model proposed no edits"
-// and therefore scores as a perfect run. That inversion is the single most likely way to get a wrong
-// POSITIVE out of this surface, so Failures is surfaced on every run and a consumer must void on it.
+// Capture is RecordingChunkRouter (ChunkedAgreementHarness.cs): every per-chunk request and response at
+// the IAiRouter seam, each call resolved to its chunk BY IDENTITY, and a per-chunk THROW kept apart from
+// a response. RunProofreadChunkedAsync swallows a per-chunk exception and merges the ORIGINAL chunk
+// text, which on a precision metric reads as "no edits", a perfect run; a consumer must void on Failures.
 //
-// THE ARM IS A CONSTRUCTOR ARGUMENT, NOT AN AMBIENT SWITCH. PromptFactory now takes
-// IOptions<ProofreadPromptOptions>, so both arms exist in ONE process and a session can alternate them
-// without a restart or a config file. ArmOf() is the only place an arm is turned into options, so
-// "which arm did this run use" is answerable from the run record rather than from the environment.
+// The arm is a constructor argument (PromptFactory takes IOptions<ProofreadPromptOptions>), so both arms
+// run in one process, and OptionsFor() is the only place an arm becomes options.
 //
-// WHY THE COMPOSITION AND NOT JUST A COUNT. The synthetic measurement showed the arm does not only
-// REMOVE edits: it also introduces a new spurious family (number truncation on nouns, wrong verb and
-// adjective edits) that a NET total hides completely, because a removal and an addition cancel. Every
-// run therefore reports edits bucketed by SHAPE, deterministically, with no model and no dependence on
-// the shipped phenomenon classifier (which was audited on 2026-08-05 and found degenerate here: it
-// emits only "agreement-repair" and "other").
-// ---------------------------------------------------------------------------------------------
+// Edits are bucketed by SHAPE, deterministically, because an arm can remove one spurious family and add
+// another (number truncation on nouns, wrong verb and adjective edits) and a net total cancels them. The
+// shipped phenomenon classifier is not used: on this corpus it emits only "agreement-repair" and "other".
 
 /// <summary>Which per-chunk prompt arm a run composes its instruction under.</summary>
 public enum ProofreadPromptArm
@@ -50,8 +40,8 @@ public enum ProofreadPromptArm
     Off,
 
     /// <summary>
-    /// ARM A of <c>referent-carry-forward-2026-08-04</c>: the <c>[CONTEXT_BEFORE]</c> line extended with
-    /// an explicit pronoun-resolution licence. See <c>ProofreadPromptOptions.OverlapReferentLicence</c>.
+    /// ARM A (<c>referent-carry-forward.ARM_A.OverlapLicence</c>): the <c>[CONTEXT_BEFORE]</c> line extended
+    /// with an explicit pronoun-resolution licence. See <c>ProofreadPromptOptions.OverlapReferentLicence</c>.
     /// </summary>
     OverlapReferentLicence
 }
@@ -115,7 +105,7 @@ public sealed record RealProseRun(
     /// </summary>
     public IReadOnlyList<ChunkCallFailure> Failures { get; init; } = Array.Empty<ChunkCallFailure>();
 
-    /// <summary>True when the production path took the CHUNKED route (the "chunked" ModelName sentinel).</summary>
+    /// <summary>True when the production path took the CHUNKED route (the "chunked" model-name sentinel).</summary>
     public bool RanChunked => string.Equals(Result.ModelName, "chunked", StringComparison.Ordinal);
 
     /// <summary>Suggestions whose ORIGINAL and SUGGESTED are both whitespace-only. Standing tripwire; expected 0.</summary>
@@ -162,8 +152,7 @@ public sealed record RealProseRun(
     /// <summary>
     /// Whether the arm's added text ACTUALLY RENDERED in every per-chunk instruction of this run.
     /// Verified against the captured prompts, not inferred from the options: an arm reported as ON that
-    /// rendered nothing would produce an OFF measurement under an ON label, which is the exact shape
-    /// this corpus already had to rule out once by hand.
+    /// rendered nothing would produce an OFF measurement under an ON label.
     /// </summary>
     public bool ArmRenderedInEveryCall =>
         Calls.Count > 0 && Calls.All(c => RealProseHarness.ArmIsPresent(Arm, c.Instruction));
@@ -187,27 +176,12 @@ public static class RealProseHarness
     public static AiOptions HarnessOptions() => new() { MaxParallelProofreadChunks = 1 };
 
     /// <summary>
-    /// THE SUGGESTION DIFF EVERY MEASUREMENT ON THIS SURFACE READS, and the ONE place its shape-guard
-    /// posture is decided. Deliberately NOT <c>new SuggestionDiffService()</c>: that takes the
-    /// <see cref="HebrewStyleOptions"/> CLASS DEFAULT, which ships
-    /// <c>DropOrthographicallyImpossibleSuggestions = true</c>.
-    ///
-    /// GUARD OFF, ON PURPOSE - this surface measures the MODEL, not the product. Every number this
-    /// harness feeds (<c>RealProseRun.EditCount</c>, <c>EditComposition</c>, and through them
-    /// <see cref="RealProseArmMeasurement"/>'s per-passage precision matrix and semantic families) is a
-    /// count of what the MODEL proposed. A layer that DELETES model output would subtract silently from
-    /// exactly those counts, and it would subtract unequally between arms: the corpus records one
-    /// suggestion the shipped guard reaches (צמצם -> צמץם) and it belongs to ARM A, so a guard-ON
-    /// harness would shrink ARM A's CORRUPTION family and leave the OFF column untouched, i.e. it would
-    /// move an arm COMPARISON by an amount that has nothing to do with the arm.
-    ///
-    /// Contrast the ktiv-male line in <c>RunAsync</c> below, which keeps the PRODUCTION default: that
-    /// layer only ADDS suggestions and the passages are gated ktiv-clean, so it contributes nothing to
-    /// either arm. This one removes them, and nothing gates the corpus against it.
-    ///
-    /// The guard's effect on this corpus is not lost by switching it off here - it is measured
-    /// separately and deterministically by <c>RealProseNonWordResidue.ShapeGuardReaches</c>, which
-    /// computes the reach from the guard itself. Posture pinned by
+    /// The suggestion diff every measurement on this surface reads, with the shape guard OFF
+    /// (<c>new SuggestionDiffService()</c> takes the class default, guard on). Every count here is what
+    /// the model proposed, and a layer that DELETES model output subtracts from those counts unequally
+    /// between arms (the corpus's one guard-reached suggestion, צמצם -> צמץם, is ARM A's). The ktiv-male
+    /// layer keeps its production default because the passages are gated ktiv-clean. The guard's reach is
+    /// computed by <c>RealProseNonWordResidue.ShapeGuardReaches</c>; posture pinned by
     /// <c>MeasurementHarnessGuardPostureTests</c>.
     /// </summary>
     public static SuggestionDiffService MeasurementDiffService() =>
@@ -219,19 +193,16 @@ public static class RealProseHarness
             HarnessOptions(), RealProsePrecisionFixtures.Language);
 
     /// <summary>
-    /// The passage text EXACTLY as production would hand it to <c>RunAsync</c>, i.e. after the stripper
-    /// every real target-resolution path applies (<c>AnalysisContextService.ResolveChapterAsync</c> and
-    /// friends). Applying it to only ONE side of the diff is what produced a page of phantom
-    /// whitespace-only "corrections" in an earlier harness, so it is applied here exactly where
-    /// production applies it.
+    /// The passage text EXACTLY as production hands it to <c>RunAsync</c>: after the watermark stripper the
+    /// target-resolution paths in <c>AnalysisContextService</c> apply. Stripping only ONE side of the diff
+    /// yields phantom whitespace-only "corrections".
     /// </summary>
     public static string ProductionTargetText(RealProsePassage passage, RealProseVariant variant) =>
         SyncfusionWatermarkStripper.StripSyncfusionWatermark(passage.TextFor(variant));
 
     /// <summary>
-    /// The chunker's output for a passage variant, computed MODEL-FREE through the production test seam.
-    /// This is the "assert the realized count by driving the real chunker" step the fixture tests gate
-    /// on before any GPU is spent.
+    /// The chunker's output for a passage variant, computed MODEL-FREE through the production test seam,
+    /// so the fixture tests can assert the realized chunk count before any GPU is spent.
     /// </summary>
     public static IReadOnlyList<(string Text, string SeparatorAfter, string? OverlapPrefix)> Chunk(
         RealProsePassage passage, RealProseVariant variant = RealProseVariant.Clean) =>
@@ -331,12 +302,9 @@ public static class RealProseHarness
     }
 
     /// <summary>
-    /// Run one passage variant through <c>UnifiedAnalysisService.RunAsync</c> - the real public entry
-    /// point, which decides chunked-vs-single-shot itself - under one prompt arm.
-    ///
-    /// THIS IS THE ENTRY POINT A LIVE SESSION CALLS. Pass <paramref name="inner"/> = the live
-    /// <c>AiRouter</c> for a model run; leave it null and the recording router replays, which keeps the
-    /// deterministic tests offline and GPU-free.
+    /// Run one passage variant through <c>UnifiedAnalysisService.RunAsync</c>, the real public entry point
+    /// that decides chunked-vs-single-shot itself, under one prompt arm. A live session passes the live
+    /// <c>AiRouter</c> as <paramref name="inner"/>; null replays, keeping deterministic tests offline.
     /// </summary>
     /// <param name="passage">The passage.</param>
     /// <param name="variant">Clean (precision) or Seeded (recall).</param>
@@ -360,18 +328,14 @@ public static class RealProseHarness
         var bookId = Guid.NewGuid();
         var chapterId = Guid.NewGuid();
 
-        // Pre-computed model-free so the router can stamp each capture with the chunk it actually
-        // carries. Without it the only correlation available is the call ordinal, which drifts the
-        // moment production swallows a per-chunk failure and carries on.
+        // Pre-computed so the router stamps each capture with the chunk it carries; the call ordinal
+        // drifts as soon as production swallows a per-chunk failure and carries on.
         var chunks = Chunk(passage, variant);
         var router = new RecordingChunkRouter(replay, inner, chunks.Select(c => c.Text).ToArray());
 
-        // NO [CHARACTER_REGISTER], ON PURPOSE. The arm under test extends the [CONTEXT_BEFORE] line and
-        // renders whether or not a register is present, so a register is not needed to reach it - while
-        // AUTHORING one would put unverified character genders into the prompt on a manuscript whose
-        // cast this corpus has not vetted, and a wrong gender would generate real agreement errors that
-        // the precision count would then charge to the model. A register-less book is also a shape
-        // production genuinely produces (character extraction is optional).
+        // NO [CHARACTER_REGISTER], on purpose: the arm renders without one, and an authored register would
+        // put unvetted character genders in the prompt, whose agreement errors the precision count would
+        // charge to the model. A register-less book is a real production shape (extraction is optional).
         var contextMock = new Mock<IAnalysisContextService>();
         contextMock
             .Setup(c => c.BuildContextAsync(
@@ -397,13 +361,10 @@ public static class RealProseHarness
             NullLogger<UnifiedAnalysisService>.Instance,
             new AnalysisProgressTracker(),
             contextMock.Object,
-            // GUARD OFF, not the production default: this surface measures the MODEL, and a layer that
-            // deletes model output would subtract from the very counts the arm measurement is made of.
-            // Argued in full on MeasurementDiffService.
+            // Shape guard OFF, not the production default: see MeasurementDiffService.
             MeasurementDiffService(),
-            // PRODUCTION DEFAULT (EnforceKtivMale = true), not a convenience "off": the passages are
-            // gated ktiv-clean instead, so this layer contributes nothing to either arm rather than
-            // contributing an equal constant nobody remembered to subtract.
+            // PRODUCTION DEFAULT (EnforceKtivMale = true): the passages are gated ktiv-clean, so this
+            // layer contributes nothing to either arm.
             new KtivMaleChecker(new HebrewStyleOptions()),
             new AnalysisRepairService(new Mock<IAiRouter>().Object, NullLogger<AnalysisRepairService>.Instance),
             new DynamicTermRepairService(new Mock<IAiRouter>().Object, NullLogger<DynamicTermRepairService>.Instance),

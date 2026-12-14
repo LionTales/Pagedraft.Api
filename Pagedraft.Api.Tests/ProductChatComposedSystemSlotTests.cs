@@ -13,41 +13,25 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// THE COMPOSED SYSTEM SLOT: the string a provider is actually handed, measured through the REAL
-/// <see cref="AiRouter"/> and the REAL <see cref="PromptFactory"/>, driven by the REAL
-/// <see cref="ProductChatService"/>.
+/// The composed system slot: the string a provider is actually handed, measured through the real
+/// <see cref="AiRouter"/> and <see cref="PromptFactory"/>, driven by the real
+/// <see cref="ProductChatService"/>. Asserting on <c>ProductChatPrompt.SystemMessage(...)</c> cannot show
+/// which of its outputs reaches the model: <c>PromptFactory</c> sees only the task type and language and cannot know a
+/// turn carries a book, so a book-scoped turn is observed here at the provider boundary.
 ///
-/// <para>WHY THIS FILE EXISTS AT ALL. The 2,155-test suite was green before AND after g1's F-1, a defect
-/// that shipped phase A's "answering questions about a specific book is not available yet" in the SYSTEM
-/// slot while phase B's "answer it from the BOOK section below" sat in the user message, and returned
-/// that refusal verbatim to the author 6 of 6 runs with a full 16-block book context in the prompt. It
-/// was green because NO TEST ASSERTED ON THE COMPOSED SYSTEM SLOT FOR A BOOK-SCOPED TURN. Every prompt
-/// test in this suite asserted on <c>ProductChatPrompt.SystemMessage(...)</c>, which was correct all
-/// along; what was wrong was which of its two outputs reached the model, and that is decided two layers
-/// away, in <c>PromptFactory</c> - which sees only the task type and therefore cannot know that this
-/// turn carries a book. Nothing between the prompt class and the provider was under test. That gap, not
-/// a weak assertion, is what this file closes: it is a SEED-SPACE fixture (a book-scoped turn observed at
-/// the provider boundary), and it fails on the pre-fix code.</para>
+/// <para>No model, GPU, network or database: the provider is a capturing double and the book reader a
+/// stub; everything from <c>ProductChatService.AnswerAsync</c> down to <see cref="ResolvedAiRequest"/>
+/// is the shipped path.</para>
 ///
-/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE. The provider is a capturing double and the book
-/// reader is a stub; everything from <c>ProductChatService.AnswerAsync</c> down to
-/// <see cref="ResolvedAiRequest"/> is the shipped code path.</para>
-///
-/// <para>A NOTE FOR WHOEVER EDITS PHASE B'S WORDING NEXT: <see cref="BookAwareEn"/> /
-/// <see cref="BookAwareHe"/> below are LITERAL copies of the composed book-aware system message. A
-/// deliberate change to the B grounding rule is SUPPOSED to fail these two tests, the same way phase A's
-/// byte-identity literal is supposed to fail when someone edits a sentence a gate verdict rests on.
-/// Update them in the same commit as the wording, and never by pasting
-/// <c>ProductChatPrompt.SystemMessage(...)</c>'s output in place of the literal, which would turn the
-/// assertion into a tautology.</para>
+/// <para><see cref="BookAwareEn"/> and <see cref="BookAwareHe"/> are literal copies of the composed
+/// book-aware message, so a deliberate wording change fails them. Update them in the same commit, never by
+/// pasting <c>ProductChatPrompt.SystemMessage(...)</c>'s output, which makes the assertion a tautology.</para>
 /// </summary>
 public class ProductChatComposedSystemSlotTests
 {
-    // ─── The composed BOOK-AWARE system message, literally ──────────────────────────────────────
-    //
-    // head (phase A, verbatim) + B's grounding rule + tail (phase A, verbatim). Written out rather than
-    // assembled from the production constants on purpose: an assertion built from the same pieces the
-    // code under test uses cannot notice a piece going missing.
+    // The composed book-aware system message: the head, the book grounding rule, the book-aware citation line. Written
+    // out rather than assembled from the production constants, because an assertion built from the pieces
+    // the code under test uses cannot notice a piece going missing.
 
     private const string BookAwareEn =
         "You are Show, the PageDraft product assistant. You write in the first person, warmly and " +
@@ -131,8 +115,6 @@ public class ProductChatComposedSystemSlotTests
         "נקרא לפי הממד שלו. " +
         "השב בעברית, כי השאלה נשאלה בעברית, גם אם מדריך שהשתמשת בו כתוב בשפה אחרת.";
 
-    // ─── Harness ────────────────────────────────────────────────────────────────────────────────
-
     private sealed class CapturingProvider : IAiAnalysisProvider
     {
         public ResolvedAiRequest? Captured { get; private set; }
@@ -148,11 +130,9 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <param name="routingEnabled">
-    /// WHETHER THE ROUTER'S ANSWER IS APPLIED (g2). DEFAULT FALSE, which is NOT the shipped config value:
-    /// <c>appsettings.json</c> ships <c>true</c>. The default is deliberately the inert one, because every
-    /// literal above is a byte-identity fence around the Union message and a harness that silently
-    /// switched them to a routed one would turn the fences into moving targets. Section 4 below asks for
-    /// the routed posture explicitly.
+    /// Whether the router's answer is applied. Defaults to false although <c>appsettings.json</c> ships
+    /// <c>true</c>: the literals above are byte-identity fences around the Union message, and a harness
+    /// that switched them to a routed message would make them moving targets. Routed tests pass true.
     /// </param>
     private static (ProductChatService Service, CapturingProvider Provider) ChatOverTheRealRouter(
         IBookChatContextReader? bookContext = null, bool routingEnabled = false)
@@ -163,18 +143,14 @@ public class ProductChatComposedSystemSlotTests
         Assert.NotNull(options.FeatureModels);
         options.FeatureModels["ProductChat"] = new FeatureModelOptions { Provider = "Fake", Model = "fake-model" };
 
-        // THE TUNING KEY IS PROVIDER-SCOPED, so routing this harness at "Fake" silently orphaned
-        // AiConfig's Ollama_ProductChat window and every book-scoped turn here composed against a
-        // 1,792-token budget instead of the feature's 14,080 (f2). The system-message assertions did not
-        // notice, because the statuses are undroppable and one surviving block is all "is this turn
-        // book-aware" needs - but every book artifact BELOW the statuses was being trimmed away before
-        // the provider ever saw it, which makes the harness blind to anything that depends on one
-        // surviving. Mirrored here so the payload under test is the payload the feature composes.
+        // The tuning key is provider-scoped, so routing at "Fake" needs AiConfig's Ollama_ProductChat window
+        // copied to Fake_ProductChat. Without it the turn composes against a far smaller budget and every
+        // book artifact below the undroppable statuses is trimmed before the provider sees it.
         Assert.NotNull(options.ProviderSettings);
         options.ProviderSettings["Fake_ProductChat"] = options.ProviderSettings["Ollama_ProductChat"];
 
-        // THE REAL ROUTER AND THE REAL FACTORY. Substituting either would put the defect's own home
-        // outside the test: F-1 lived in PromptFactory's inability to see the book, resolved by AiRouter.
+        // The real router and factory: which system message reaches the provider is decided there, because
+        // PromptFactory sees only the task type, so a substitute would take that decision out of the test.
         var router = new AiRouter(
             Options.Create(options),
             new PromptFactory(),
@@ -203,23 +179,15 @@ public class ProductChatComposedSystemSlotTests
             new BookChatContext("Salt and Rope", blocks, keys,
                                 Array.Empty<string>(), Array.Empty<int>(), Array.Empty<int>()));
 
-    // RENDERED THROUGH THE REAL PRODUCTION RENDERER (review finding #13), not hand-written: a
-    // hand-written fixture is exactly what let #2's header defect ship invisibly - this file wrote
-    // "ref=status" while ProductChatAmbientWireTests wrote "ref=status:summary", both fixtures, so
-    // neither could ever go red on the real header shape.
+    // Rendered through the production renderer, not hand-written, so the fixture's artifact header cannot
+    // drift from the real header shape.
     private static BookArtifactBlock Status()
         => BookArtifactBlocks.Statuses(null, null, null);
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 1. THE PHASE-A FENCE, at the provider boundary ─────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// WITH NO BOOK IN SCOPE, THE SLOT A PROVIDER RECEIVES IS PHASE A'S, CHARACTER FOR CHARACTER, in both
-    /// languages. Bucket (d) of g1 was 36/36 clean, and that is the proof phase A's closed fabrication
-    /// class stayed closed; it is a measurement of exactly these sentences and of nothing else. Every
-    /// other test of this property asserts on <c>ProductChatPrompt.SystemMessage</c>, one layer above the
-    /// place where B's change actually lands.
+    /// With no book in scope, the slot a provider receives is phase A's, character for character, in both
+    /// languages. Asserted at the provider boundary, one layer below
+    /// <c>ProductChatPrompt.SystemMessage</c>, where the caller's override lands.
     /// </summary>
     [Theory]
     [InlineData("How do I export my book?", ProductChatBookPromptTests.ShippedGroundingEn)]
@@ -236,11 +204,9 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// And it is byte-identical to what <c>PromptFactory</c> itself returns, so the caller-supplied
-    /// override is a NO-OP on the book-less path rather than a second, parallel copy of phase A's wording
-    /// that could drift from the factory's. This is the "by construction" half of the fence: the identity
-    /// holds because the two strings come from the same method, not because someone remembered to skip
-    /// the override when no book was present.
+    /// With no book in scope, the caller's override equals what <c>PromptFactory</c> returns, so it is a
+    /// no-op rather than a parallel copy of phase A's wording. It holds because both strings come from
+    /// <c>ProductChatPrompt.SystemMessage</c>, not because the caller skips the override without a book.
     /// </summary>
     [Theory]
     [InlineData("How do I export my book?", "en")]
@@ -255,15 +221,10 @@ public class ProductChatComposedSystemSlotTests
         Assert.Equal(factorySystemMessage, provider.Captured!.SystemMessage);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 2. THE DEFECT: a book-scoped turn's system slot ────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE FIXTURE THAT WOULD HAVE CAUGHT F-1. A book-scoped turn's SYSTEM slot carries the book-aware
-    /// rule, literally. Before the fix this assertion returned phase A's book REFUSAL, because
-    /// <c>PromptFactory</c> derives the message from the task type alone and a task type cannot say "this
-    /// turn carries a book".
+    /// A book-scoped turn's system slot carries the book-aware rule, literally. <c>PromptFactory</c>
+    /// derives its message from the task type and language alone, which cannot say that a turn carries a book, so its
+    /// own message here is the book-less one.
     /// </summary>
     [Theory]
     [InlineData("What happens to Miriam in chapter 4?", BookAwareEn)]
@@ -281,12 +242,10 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// AND THE TWO RULES ARE NEVER BOTH IN THE PROMPT. This is the finding stated as a property rather
-    /// than as a string comparison: the refusal and the grounding rule are contradictory, and a prompt
-    /// carrying both is resolved by the model instead of by the author - <c>ProductChatPrompt</c>'s own
-    /// recorded g3 lesson. Asserted across the WHOLE composed payload (system slot + instruction), not
-    /// just the slot, because g1 observed the refusal winning from the slot while the grounding rule sat
-    /// in the user message.
+    /// A book-scoped payload never carries the book refusal beside the grounding rule: the two contradict,
+    /// and a prompt holding both leaves the choice to the model. Checked over the whole payload, system
+    /// slot plus instruction, because the refusal can win from the slot while the grounding rule sits in
+    /// the user message.
     /// </summary>
     [Theory]
     [InlineData("What happens to Miriam in chapter 4?",
@@ -318,11 +277,9 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// EXACTLY ONE RULE REACHES THE MODEL, and the strongest available statement of that is that exactly
-    /// one STRING exists: the composed instruction OPENS with the very system message the provider was
-    /// handed. Phase A restates the rule at the head of the user message on purpose (Ollama truncates
-    /// from the START), so the two copies are not redundancy to remove - they are two copies that must
-    /// never be two different rules. Checked in both modes and both languages.
+    /// The instruction opens with the exact system message the provider was handed, with and without a
+    /// book, in both languages. The rule is restated at the head of the user message because Ollama
+    /// truncates from the start, so the two copies are not redundant, and must never be two different rules.
     /// </summary>
     [Theory]
     [InlineData("How do I export my book?", false)]
@@ -342,19 +299,12 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// THE RETRIEVAL'S OWN UNCERTAINTY REACHES THE PROVIDER (f2; c1 watch-list item 2). When one number
-    /// names two real chapters of the book, the selector grounds both and records that it could not
-    /// decide; g1 confirmed the model does not merge them into a false claim - it answers one and never
-    /// says it chose. Everything needed to say so existed in the data and stopped at the prompt boundary,
-    /// so this asserts on the string a provider is handed rather than on the composer that builds it, for
-    /// the same reason the tests above do: what the composer produces and what the provider receives are
-    /// two different questions, and F-1 was the second one.
+    /// When one chapter number names two chapters of the book, the selector's recorded ambiguity reaches
+    /// the provider's instruction as a note. Asserted on what the provider is handed, not on the composer,
+    /// because what the composer produces and what the provider receives can differ.
     /// </summary>
-    /// <remarks>THE EXPECTED NOTE IS PER-QUESTION, NOT PER-FIXTURE (be-c04). The note is written in the
-    /// ANSWER's language, which this test reaches the honest way: the Hebrew row's question is Hebrew, so
-    /// <c>ChatLanguage.Detect</c> inside the service picks Hebrew and the provider is handed a Hebrew note.
-    /// A single English expectation across both rows would have passed only while the note was English.
-    /// </remarks>
+    /// <remarks>The expected note is per question: its text is in the answer's language, which
+    /// <c>ChatLanguage.Detect</c> picks from the question inside the service.</remarks>
     [Theory]
     [InlineData("What happens in chapter 5?",
         "Note: 2 chapters of this book are named chapter 5, and the briefs below cover 2 of them " +
@@ -399,25 +349,13 @@ public class ProductChatComposedSystemSlotTests
         Assert.DoesNotContain("Note: ", plainProvider.Captured!.Instruction, StringComparison.Ordinal);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 4. WITH ROUTING ON, WHICH IS WHAT THE SHIPPED CONFIG DOES (g2) ─────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE ROUTED BOOK MESSAGE AT THE PROVIDER BOUNDARY, LITERALLY. Everything above this section measures
-    /// the INERT posture, which is the right thing for a byte-identity fence and the wrong thing for a
-    /// claim about production: <c>appsettings.json</c> ships <c>ProductChat:RoutingEnabled</c> true, so
-    /// without this test the whole file would be green over a path no deployment takes.
+    /// With routing on, as <c>appsettings.json</c> ships <c>ProductChat:RoutingEnabled</c>, a book question
+    /// reaches the provider as the routed book message, literally. The tests above use the inert posture
+    /// their byte-identity fences need; this one covers the path a deployment takes.
     ///
-    /// <para>It is driven through the REAL <see cref="AiRouter"/> and the REAL <see cref="PromptFactory"/>
-    /// for the same reason section 2 is: the factory sees only the task type and cannot know this turn
-    /// carries a book, so which of the composer's messages actually reaches a provider is decided two
-    /// layers away from the composer, and that gap is where F-1 lived.</para>
-    ///
-    /// <para>The expected literals are <c>ProductChatRoutePartitionTests</c>' hand-typed ones, shared
-    /// rather than copied a third time: three copies of one string drift, and a shared HAND-TYPED literal
-    /// still satisfies this file's rule, which forbids regenerating a pin from the composer and not
-    /// reusing an independently written one.</para>
+    /// <para>The expected literals are <c>ProductChatRoutePartitionTests</c>' hand-typed ones, shared rather
+    /// than copied again: this file forbids regenerating a pin from the composer, not sharing one.</para>
     /// </summary>
     [Theory]
     [InlineData("What happens to Miriam in chapter 4?", ProductChatRoutePartitionTests.BookRouteEn)]
@@ -440,11 +378,9 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// AND THE SOURCE-NARRATION IS GONE FROM WHAT THE PROVIDER RECEIVES. The literal above answers "is
-    /// this the string I wrote"; this answers "did the change reach the model", which is the question the
-    /// owner's report is actually about. Asserted over the WHOLE payload - system slot plus instruction -
-    /// because the rule is stated twice and a deletion applied to one copy leaves the other saying the
-    /// opposite.
+    /// With routing on, the briefs narration is absent from what the provider receives and the ban on
+    /// asserting absence is still there. Checked over the whole payload, system slot plus instruction,
+    /// because the rule is stated twice and removing it from one copy leaves the other saying the opposite.
     /// </summary>
     [Theory]
     [InlineData("What happens to Miriam in chapter 4?", "say that the briefs do not mention it",
@@ -476,16 +412,10 @@ public class ProductChatComposedSystemSlotTests
             StringComparison.Ordinal);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 3. THE SEAM ITSELF: a nullable only one caller sets is a seam that can rot ─────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// FOR EVERY OTHER TASK TYPE THE OVERRIDE IS INERT. <c>AiRequest.SystemMessageOverride</c> is set by
-    /// exactly one caller, and the property that makes that safe - null means the factory decides,
-    /// unchanged - is asserted here over EVERY value of <see cref="AiTaskType"/> rather than over the
-    /// handful this feature touches, so a task added later inherits the guarantee instead of needing a
-    /// new test.
+    /// A null <c>AiRequest.SystemMessageOverride</c> leaves the factory's system message unchanged.
+    /// Asserted over every <see cref="AiTaskType"/> value, not only product chat's, so a task type added
+    /// later is covered without a new test.
     /// </summary>
     [Theory]
     [InlineData("he")]
@@ -515,9 +445,8 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// And a SET override wins, for every task type. Stated so the seam's one behaviour is pinned in both
-    /// directions: the assertion above would also pass against a router that ignored the property
-    /// entirely, which is the shape of a seam that has quietly rotted.
+    /// A set override wins for every task type. Without this, the null-override test above would also pass
+    /// against a router that ignored the property.
     /// </summary>
     [Fact]
     public async Task ASetOverride_ReplacesTheFactorysSystemMessage_ForEveryTaskType()
@@ -544,11 +473,9 @@ public class ProductChatComposedSystemSlotTests
     }
 
     /// <summary>
-    /// THE ONLY PRODUCTION CALLER IS THE ONE THAT HAS THE FACT. A nullable that exactly one caller sets
-    /// rots when a second caller starts setting it from a hand-composed string, at which point "the
-    /// grounding wording has one home" quietly stops being true. This scans the shipped source for
-    /// assignments and pins the roster, so adding one is a deliberate act with a test to update rather
-    /// than an unnoticed one.
+    /// Pins the roster of files under the API's <c>Services</c> that assign the override. A second caller
+    /// setting it from a hand-composed string would give the grounding wording a second home, so adding
+    /// one must be a deliberate change with this test to update.
     /// </summary>
     [Fact]
     public void OnlyProductChatService_SetsTheSystemMessageOverride()

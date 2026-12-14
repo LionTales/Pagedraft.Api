@@ -21,10 +21,8 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Loads the SHIPPED <c>Ai:AnalysisRepair</c> block straight out of the API project's appsettings files, so a
-/// test can assert against the config that actually ships rather than against a hand-authored options object.
-/// Mirrors <c>AnalysisRepairConfigParityTests.FindUpward</c> / <c>LanguageEngine/AnalysisRepairSmokeTests</c>
-/// (the established config-file-truth idiom in this suite).
+/// Loads the shipped <c>Ai:AnalysisRepair</c> block straight out of the API project's appsettings files, so a
+/// test asserts against the config that ships rather than a hand-authored options object.
 /// </summary>
 internal static class ShippedAnalysisRepairConfig
 {
@@ -64,53 +62,17 @@ internal static class ShippedAnalysisRepairConfig
 }
 
 /// <summary>
-/// e1-enable-the-approved-types, the DELIBERATE NON-CHANGE — as narrowed by f2.
-///
-/// e1's instruction was "wire ONLY the types q1 passed". q1 passed NONE, so e1's enable-set was EMPTY and no
-/// config key, dispatch arm or seam change was made. These tests are what makes that negative result durable:
-/// they PIN the still-unrepaired analysis types as unrepaired, at every surface that would have to change to
-/// enable one, so a later "it's just two config keys" edit turns RED with the reason.
-///
-///   • <c>Custom</c> — EXCLUDED by d1 (2026-07-28), reasoning NARROWED by c1 (same date): its instruction is
-///     user-authored, so the output is legitimately English / bilingual / quoted / tabular, which falsifies
-///     the layer's "foreign script = model leakage" premise; and the layer costs one sequential model call per
-///     foreign WORD with no cap, so a legitimately-English answer would be both silently mistranslated and a
-///     several-hundred-call GPU wedge. c1 then MEASURED the real corpus and found the BENEFIT side empty too
-///     (n=16 rows, script fraction 1.0000 on every row, max REPAIR-run count 0).
-///   • <c>Proofread</c> — excluded BY DESIGN and documented (docs section 4): its output quotes verbatim
-///     manuscript spans, and repairing them would corrupt the suggestion diff.
-///
-/// <b><c>Synopsis</c> IS NO LONGER PINNED HERE — it is now REPAIRED.</b> q1 HALTED it on 83% preservation
-/// (5/6) with 1 false positive (the repair model TRANSLITERATED "Chekhov" -> "צ'כוב" at a paragraph head).
-/// c3 then landed ForeignRunClassifier rule (7b) — a Title-Case Latin run at a LINE HEAD is LEAVE, additive
-/// by construction; be-c03 restated it as a LINE head (ONE hard line break, a blank line is NOT required,
-/// which is what the persisted production prose actually uses) — and q2 (2026-07-28) re-measured on q1's OWN
-/// fixtures: preservation
-/// <b>100% (6/6)</b>, false positives <b>0</b>, over-rewrite <b>0</b>, cleaning 100% (3/3), LOCAL
-/// Ollama|gemma4:12b and cloud gemma-4-31b-it identical, with ZERO recall cost on the shipped eight (d5 10/10,
-/// model calls held at exactly 10; d6 21/21). f2 therefore wired it: PerType key `true` in both files plus a
-/// plain-text dispatch arm in both DETERMINISTIC switches. The pins that used to assert Synopsis was untouched have been
-/// FLIPPED, not deleted — see <see cref="ShippedSynopsisCoverage_IsWiredAtEveryDeterministicEnablingSurface"/> below and
-/// BookIntelligenceProfileRepairTests.BuildBookProfileAsync_UnderTheShippedConfig_RepairsSynopsis. READ THAT
-/// 100% AS A GATE PROPERTY: 0 of the 6 values reach the model, so rule (7b) does not make gemma4:12b better at
-/// proper nouns, it stops asking it.
-///
-/// f2 wired Synopsis into the two DETERMINISTIC dispatch switches only; the THIRD switch (the value-scoped
-/// LLM stage behind GuardOnly=false) excludes it DELIBERATELY, pinned by
-/// <see cref="ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage"/> (be-c01).
-///
-/// Three independent surfaces are pinned, because enabling a type needs a change at each and a test that only
-/// covered one would stay green for a half-enable:
-///   (1) the ALLOWLIST — the shipped PerType map in BOTH config files, and the gate predicate it drives;
-///   (2) the DISPATCH SWITCHES — there are THREE: GlossaryRepairPass.Apply (deterministic glossary stage),
-///       DynamicTermRepairService.ApplyAsync (span-scoped dynamic stage) and
-///       AnalysisRepairService.RepairAnalysisAsync (value-scoped LLM stage, reached only when
-///       GuardOnly=false). The two deterministic ones run under the shipped config; the third is state (3);
-///   (3) the REAL PRODUCER SEAM — UnifiedAnalysisService.RunAsync for Custom (Synopsis's real producer is the
-///       profile build, covered by BookIntelligenceProfileRepairTests' full profile-build harness).
-/// Every byte-identity assertion is paired with a SUMMARIZATION CONTROL on the same fixture and the same call,
-/// so "unchanged" can never pass vacuously: the control proves the fixture really is repairable and the layer
-/// really was live.
+/// Pins the unrepaired analysis types (<c>Custom</c>, <c>Proofread</c>) as unrepaired at every surface that
+/// would have to change to enable one, so a "just two config keys" edit turns red with the reason. Enabling a
+/// type needs a change at each surface, so each is pinned on its own:
+///   (1) the allowlist: the shipped PerType map in both config files, and the gate predicate it drives;
+///   (2) the dispatch switches: GlossaryRepairPass.Apply and DynamicTermRepairService.ApplyAsync, for both
+///       types, under the shipped config;
+///   (3) the producer seam: UnifiedAnalysisService.RunAsync, for Custom.
+/// Each byte-identity assertion is paired with a Summarization control, so "unchanged" cannot pass
+/// vacuously. Synopsis is repaired and asserted open here, except in AnalysisRepairService.RepairAnalysisAsync
+/// (reached only when GuardOnly=false), where it is pinned closed. Decisions and measurements:
+/// docs/ANALYSIS_OUTPUT_REPAIR.md section 4.1.
 /// </summary>
 public class AnalysisRepairExclusionRegressionTests
 {
@@ -120,23 +82,21 @@ public class AnalysisRepairExclusionRegressionTests
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    /// <summary>Hebrew prose carrying "(Action)", a CLOSED-GLOSSARY term (LiteraryTermGlossary.Terms["action"]
-    /// = "פעולה"). Deterministic: the glossary stage rewrites it with zero model calls, so a byte-identity
-    /// assertion over this text is falsifiable the moment a dispatch arm exists.</summary>
+    /// <summary>Hebrew prose carrying "(Action)", a closed-glossary term (LiteraryTermGlossary.Terms["action"]
+    /// = "פעולה"). The glossary stage rewrites it with no model calls, so a byte-identity assertion over this
+    /// text fails the moment a dispatch arm exists.</summary>
     private const string HebrewProseWithGlossaryLeak = "התקציר מתאר (Action) מרכזית בעלילת הספר.";
 
-    /// <summary>Hebrew prose opening with a Latin proper noun. Title-Case but VALUE-INITIAL, so
+    /// <summary>Hebrew prose opening with a Latin proper noun. Title-Case but value-initial, so
     /// ForeignRunClassifier rule 7 does not spare it (sentence-initial capitalization is orthography, not a
-    /// name signal) and neither does c3's rule (7b), which deliberately does NOT claim the value start — a
-    /// short value can plausibly OPEN with a capitalized leak, and there is no paragraph boundary to argue
-    /// from. With an empty entity set the dynamic stage therefore classifies it REPAIR, i.e. exactly one
-    /// term-repair model call, which makes it the non-vacuity CONTROL for the paragraph-head pin below.
-    /// Reuses RunRawAnalysisRepairTests' proven Daniel/דניאל pair so the replacement is one the service's
-    /// validation definitely accepts.</summary>
+    /// name signal) and rule (7b) does not claim the value start, since a short value can open with a
+    /// capitalized leak. With no entity set the dynamic stage classifies it REPAIR, exactly one term-repair
+    /// model call: the non-vacuity control for the paragraph-head pin below. The Daniel/דניאל pair is one the
+    /// service's validation accepts.</summary>
     private const string HebrewProseWithSentenceInitialLatinName = "Daniel נכנס אל החדר האפל ומצא את המכתב.";
 
-    /// <summary>WHY each type stays unrepaired. This string is what a failing assertion prints, so it must
-    /// carry the measurement/decision rather than "expected true".</summary>
+    /// <summary>Why each type stays unrepaired. A failing assertion prints this string, so it carries the
+    /// decision rather than "expected true".</summary>
     private static readonly IReadOnlyDictionary<string, string> ExclusionReasons = new Dictionary<string, string>
     {
         [nameof(AnalysisType.Custom)] =
@@ -154,8 +114,7 @@ public class AnalysisRepairExclusionRegressionTests
             "its output quotes verbatim manuscript spans, so repairing them would corrupt the suggestion diff."
     };
 
-    /// <summary>The types this plan leaves unrepaired: (typeName, reason). Synopsis was here until f2 and is
-    /// now REPAIRED - see <see cref="ShippedSynopsisCoverage_IsWiredAtEveryDeterministicEnablingSurface"/>.</summary>
+    /// <summary>The unrepaired types: (typeName, reason).</summary>
     public static IEnumerable<object[]> UnrepairedTypes()
     {
         foreach (var pair in ExclusionReasons) yield return new object[] { pair.Key, pair.Value };
@@ -170,14 +129,10 @@ public class AnalysisRepairExclusionRegressionTests
         }
     }
 
-    // ── Surface (1): the ALLOWLIST, as it ships ────────────────────────────────────────────────────────────
-
     /// <summary>
-    /// The shipped <c>PerType</c> map must not enable any of the three. Asserted against BOTH files because
-    /// appsettings.Production.json fully OVERRIDES (never merges with) the base Ai:AnalysisRepair block, so a
-    /// key added to one file alone drifts the gate between environments. "Not enabled" accepts ABSENT or
-    /// PRESENT-AND-FALSE: h3 may make Custom's exclusion explicit as <c>"Custom": false</c> (d1's deliverable),
-    /// which AnalysisRepairGate.Evaluate treats identically to absence.
+    /// The shipped <c>PerType</c> map, in both files, does not enable these types. "Not enabled" accepts
+    /// absent or present-and-false (<c>"Custom": false</c> ships explicitly), which
+    /// AnalysisRepairGate.Evaluate treats identically.
     /// </summary>
     [Theory]
     [MemberData(nameof(UnrepairedTypesInBothFiles))]
@@ -193,11 +148,10 @@ public class AnalysisRepairExclusionRegressionTests
     }
 
     /// <summary>
-    /// The allowlist assertion, restated at the PREDICATE the four gate call sites actually consult
-    /// (<see cref="AnalysisRepairGate.Evaluate"/>, the single source of truth h1 extracted). This is the
-    /// assertion that goes red on a CONFIG-ONLY enable — adding the key without a dispatch arm changes no
-    /// behaviour, so the seam tests below would stay green while the config claimed coverage it cannot deliver
-    /// (the "dead config" failure docs/ANALYSIS_OUTPUT_REPAIR.md:231-236 warns about).
+    /// The allowlist, restated at the predicate the gate call sites consult
+    /// (<see cref="AnalysisRepairGate.Evaluate"/>). This goes red on a config-only enable: a key without a
+    /// dispatch arm changes no behaviour, so the seam tests below would stay green while the config claimed
+    /// coverage it cannot deliver (the dead config docs/ANALYSIS_OUTPUT_REPAIR.md section 4 warns about).
     /// </summary>
     [Theory]
     [MemberData(nameof(UnrepairedTypes))]
@@ -213,13 +167,10 @@ public class AnalysisRepairExclusionRegressionTests
             $"The shipped repair gate is now OPEN for {typeName}. {reason}");
     }
 
-    // ── Surface (2): the two per-type DISPATCH SWITCHES ────────────────────────────────────────────────────
-
     /// <summary>
-    /// The glossary stage has no dispatch arm for any of the three: <c>GlossaryRepairPass.Apply</c> falls to
-    /// its <c>_ =&gt;</c> NoOp and returns the inputs byte-identical, even on a Hebrew book with a leak the
-    /// closed glossary would otherwise rewrite deterministically. The Summarization control on the SAME text
-    /// proves the fixture is genuinely repairable, so the byte-identity above is a real assertion.
+    /// The glossary stage has no dispatch arm for these types: <c>GlossaryRepairPass.Apply</c> falls to its
+    /// <c>_ =&gt;</c> NoOp and returns the inputs byte-identical, even with a leak the closed glossary would
+    /// rewrite. The Summarization control on the same text proves the fixture is repairable.
     /// </summary>
     [Theory]
     [MemberData(nameof(UnrepairedTypes))]
@@ -242,13 +193,11 @@ public class AnalysisRepairExclusionRegressionTests
     }
 
     /// <summary>
-    /// The dynamic span-scoped stage has no dispatch arm for any of the three either:
-    /// <c>DynamicTermRepairService.ApplyAsync</c> falls to its <c>_ =&gt;</c> arm, returns the inputs
-    /// byte-identical, and — the sharper assertion — makes ZERO term-repair model calls. The Summarization
-    /// control makes exactly one on the same text, so the zero is a property of the missing arm, not of the
-    /// fixture. Both DETERMINISTIC switches matter: they are documented mirrors of each other
-    /// (DynamicTermRepairService.cs:451-457) and the shipped Mode=GlossaryThenDynamic runs BOTH stages, so
-    /// adding one arm alone would ship half the layer.
+    /// The dynamic span-scoped stage has no dispatch arm for these types: <c>DynamicTermRepairService.ApplyAsync</c>
+    /// falls to its <c>_ =&gt;</c> arm, returns the inputs byte-identical and makes no term-repair model call.
+    /// The Summarization control makes exactly one on the same text, so the zero is a property of the missing
+    /// arm. The two deterministic switches mirror each other and the shipped Mode=GlossaryThenDynamic runs
+    /// both stages, so adding one arm alone would ship half the layer.
     /// </summary>
     [Theory]
     [MemberData(nameof(UnrepairedTypes))]
@@ -277,42 +226,24 @@ public class AnalysisRepairExclusionRegressionTests
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // ── f2: SYNOPSIS, the type that MOVED OUT of the exclusion set (2026-07-28) ────────────────────────────
-    //
-    // These are the flipped counterparts of the three pins above. q1 HALTED Synopsis on 83% preservation with
-    // one false positive; c3 landed ForeignRunClassifier rule (7b) and q2 re-measured 100% (6/6) / 0 FP /
-    // 0 over-rewrite / 0 values reaching the model, with ZERO recall cost on the shipped eight. f2 wired it.
-    // A stale "Synopsis is untouched" pin would now be actively wrong, so the assertions are INVERTED rather
-    // than deleted: the same three surfaces are asserted OPEN, and a silent un-wiring turns them red.
+    // Synopsis is repaired: the same surfaces are asserted open, so a silent un-wiring turns them red.
 
-    /// <summary>Synopsis-shaped Hebrew prose whose SECOND PARAGRAPH opens with a Latin proper noun - the exact
-    /// shape of q1's measured false positive (`Chekhov` at a paragraph head, transliterated by the repair
-    /// model). Rule (7b) now classifies that position LEAVE deterministically, so this value must come back
-    /// byte-identical with ZERO model calls even though Synopsis is fully wired. This is the property that
-    /// let Synopsis ship, so it is pinned at the dispatch seam rather than only in the classifier's own
-    /// unit tests.</summary>
+    /// <summary>Synopsis-shaped Hebrew prose whose second paragraph opens with a Latin proper noun, the shape
+    /// of the measured false positive (`Chekhov` at a paragraph head, transliterated by the repair model).
+    /// Rule (7b) classifies that position LEAVE, so this value comes back byte-identical with no model calls
+    /// even though Synopsis is wired. Pinned at the dispatch seam, not only in the classifier's tests.</summary>
     private const string SynopsisProseWithParagraphHeadName =
         "התקציר פותח בתיאור הרקע ההיסטורי של היצירה ובמצבה של הגיבורה.\n\n" +
         "Chekhov הוא ההשוואה המתבקשת לסגנון הסיפור ולקצב שלו.";
 
     /// <summary>
-    /// Surface (1) + (2) for Synopsis, asserted OPEN. The shipped <c>PerType</c> map must enable it in BOTH
-    /// files (Production fully OVERRIDES the base block, so a one-file enable drifts the gate between
-    /// environments), <see cref="AnalysisRepairGate.Evaluate"/> must return <c>Allowed</c> for it, and both
-    /// DETERMINISTIC dispatch switches must carry the plain-text arm - the shipped
-    /// <c>Mode=GlossaryThenDynamic</c> runs both stages, so one arm alone would ship half the layer.
-    ///
-    /// SCOPE, be-c01: "every enabling surface" means every surface that is ENABLED for Synopsis, which is the
-    /// two DETERMINISTIC switches and the allowlist that opens them. The THIRD dispatch switch
-    /// (<c>AnalysisRepairService.RepairAnalysisAsync</c>, the value-scoped LLM stage behind
-    /// <c>GuardOnly=false</c>) is a NAMED EXCLUSION for Synopsis, pinned in the opposite direction by
-    /// <see cref="ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage"/>. This test asserted two
-    /// surfaces under the name "every enabling surface" before that distinction was recorded; the name now
-    /// says which two.
-    ///
-    /// Every assertion is paired with its own falsifier: the glossary half asserts the leak was REWRITTEN (not
-    /// merely "did not throw"), and the dynamic half asserts the router was called EXACTLY ONCE, so a missing
-    /// arm cannot look like a clean value.
+    /// The allowlist and both deterministic dispatch switches, asserted open for Synopsis: the
+    /// <c>PerType</c> map enables it in both files, <see cref="AnalysisRepairGate.Evaluate"/> returns
+    /// <c>Allowed</c>, and both switches carry the plain-text arm (the shipped <c>Mode=GlossaryThenDynamic</c>
+    /// runs both stages, so one arm alone would ship half the layer). The third switch is a named exclusion,
+    /// pinned by <see cref="ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage"/>. The glossary half
+    /// asserts the leak was rewritten and the dynamic half asserts exactly one router call, so a missing arm
+    /// cannot look like a clean value.
     /// </summary>
     [Fact]
     public async Task ShippedSynopsisCoverage_IsWiredAtEveryDeterministicEnablingSurface()
@@ -328,7 +259,7 @@ public class AnalysisRepairExclusionRegressionTests
             "AnalysisRepairConfigParityTests.DecisionFor - do not leave a half-wired type. See the plan's " +
             "`## q2 quality-gate results` and `## f2 outcome`.";
 
-        // (1a) the shipped allowlist, in BOTH files.
+        // (1a) The shipped allowlist, in both files.
         foreach (var file in new[] { ShippedAnalysisRepairConfig.BaseFile, ShippedAnalysisRepairConfig.ProductionFile })
         {
             var perType = ShippedAnalysisRepairConfig.LoadPerType(file);
@@ -337,21 +268,21 @@ public class AnalysisRepairExclusionRegressionTests
                 $"{file} no longer ships Ai:AnalysisRepair:PerType:Synopsis = true. {why}");
         }
 
-        // (1b) the predicate the four gate call sites actually consult.
+        // (1b) The predicate the gate call sites consult.
         var shipped = ShippedAnalysisRepairConfig.Load();
         Assert.True(shipped.Enabled, "The shipped repair layer is disabled outright; this test is vacuous.");
         Assert.True(
             AnalysisRepairGate.Evaluate(shipped, nameof(AnalysisType.Synopsis)) == AnalysisRepairGateReason.Allowed,
             $"The shipped repair gate is CLOSED for Synopsis. {why}");
 
-        // (2a) the GLOSSARY dispatch arm: the closed-glossary leak is deterministically rewritten.
+        // (2a) The glossary dispatch arm: the closed-glossary leak is deterministically rewritten.
         var glossary = GlossaryRepairPass.Apply(
             AnalysisType.Synopsis, null, HebrewProseWithGlossaryLeak, "he", JsonOpts);
         Assert.True(glossary.FieldsChanged > 0 && glossary.CleanContent.Contains("(פעולה)"),
             $"GlossaryRepairPass.Apply no longer has a dispatch arm for Synopsis. {why}");
 
-        // (2b) the DYNAMIC dispatch arm: a VALUE-INITIAL Latin name is a REPAIR run (rule (7b) deliberately
-        //      does NOT claim the value start), so the arm must produce exactly one term-repair model call.
+        // (2b) The dynamic dispatch arm: a value-initial Latin name is a REPAIR run (rule (7b) does not claim
+        //      the value start), so the arm makes exactly one term-repair model call.
         var router = TermRepairRouter();
         var dynamic = await NewDynamicTermRepair(router).ApplyAsync(
             AnalysisType.Synopsis, null, HebrewProseWithSentenceInitialLatinName, "he", JsonOpts,
@@ -363,13 +294,11 @@ public class AnalysisRepairExclusionRegressionTests
     }
 
     /// <summary>
-    /// WHY Synopsis was allowed to ship, pinned at the dispatch seam: rule (7b) gates the paragraph-head
-    /// proper noun DETERMINISTICALLY, so the value q1 lost never reaches the repair model at all. The
-    /// value-initial control in the SAME test proves the pin is not vacuous - the arm is live and does call the
-    /// model when the classifier says REPAIR.
-    ///
-    /// This is also the honest reading of q2's 100%: it is a property of the GATE, not of gemma4:12b. If a
-    /// future change reopens rule (7b), THIS test goes red before any Synopsis false positive reaches a user.
+    /// Why Synopsis can ship, pinned at the dispatch seam: rule (7b) gates the paragraph-head proper noun
+    /// deterministically, so it never reaches the repair model. Synopsis's preservation is a property of the
+    /// gate, not of the model; a change that reopens rule (7b) turns this red before a false positive reaches
+    /// a user. The value-initial control proves the arm is live and calls the model when the classifier says
+    /// REPAIR.
     /// </summary>
     [Fact]
     public async Task ShippedSynopsis_ParagraphHeadProperNoun_NeverReachesTheRepairModel()
@@ -390,8 +319,8 @@ public class AnalysisRepairExclusionRegressionTests
         router.Verify(
             r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
 
-        // NON-VACUITY: the same arm, the same router, a position rule (7b) does NOT claim (value-initial) -
-        // there the model IS called. So the Times.Never above is a property of (7b), not of a dead arm.
+        // Non-vacuity: same arm and router at a position rule (7b) does not claim (value-initial), where the
+        // model is called. So the Times.Never above is a property of (7b), not of a dead arm.
         var control = TermRepairRouter();
         var reached = await NewDynamicTermRepair(control).ApplyAsync(
             AnalysisType.Synopsis, null, HebrewProseWithSentenceInitialLatinName, "he", JsonOpts,
@@ -402,42 +331,26 @@ public class AnalysisRepairExclusionRegressionTests
         control.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    /// <summary>Hebrew prose carrying a NON-glossary, non-proper-noun English leak ("confusion" - the real
-    /// leak `OutputQualityDiagnostic` caught in the wild, docs section 11). Deliberately outside
-    /// `LiteraryTermGlossary.Terms`, so it isolates the VALUE-SCOPED LLM stage: the deterministic glossary
-    /// cannot touch it, and `LatinInHebrewContentDetector.HasNonAllowlistedLatin` flags it, which is exactly
-    /// the guard `AnalysisRepairService.RepairPlainTextAsync` consults before calling the model.</summary>
+    /// <summary>Hebrew prose carrying a non-glossary, non-proper-noun English leak ("confusion", a real leak,
+    /// docs section 11). Outside `LiteraryTermGlossary.Terms`, so it isolates the value-scoped LLM stage: the
+    /// glossary cannot touch it, and `LatinInHebrewContentDetector.HasNonAllowlistedLatin`, the guard
+    /// `AnalysisRepairService.RepairPlainTextAsync` consults before calling the model, flags it.</summary>
     private const string HebrewProseWithNonGlossaryLeak = "התקציר מתאר confusion מרכזי בעלילת הספר.";
 
     /// <summary>The repaired form the scripted router returns. Passes every `IsAcceptableRepair` guard
-    /// (non-empty, predominantly Hebrew, introduces no NEW Latin run, length ratio ~0.90 inside [0.6, 1.6]),
-    /// so an arm that DOES exist really does change the value rather than failing validation and looking
-    /// like a no-op.</summary>
+    /// (non-empty, predominantly Hebrew, no new Latin run, length ratio ~0.90 inside [0.6, 1.6]), so an
+    /// existing arm changes the value rather than failing validation and looking like a no-op.</summary>
     private const string HebrewProseRepaired = "התקציר מתאר בלבול מרכזי בעלילת הספר.";
 
     /// <summary>
-    /// be-c01, THE NAMED EXCLUSION PIN. There are THREE per-type dispatch switches, not two, and `f2` wired
-    /// Synopsis into only the two DETERMINISTIC ones. The third,
-    /// <c>AnalysisRepairService.RepairAnalysisAsync</c>, is the VALUE-SCOPED LLM stage that
-    /// <c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c> invokes when <c>GuardOnly=false</c> (documented
-    /// state (3), one config line away). Synopsis stays OUT of it DELIBERATELY, and this pins that decision.
-    ///
-    /// WHY: q1 HALTED Synopsis at 83% preservation with one false positive - the repair model TRANSLITERATED
-    /// "Chekhov" at a paragraph head. What cleared the section-18.2 bar in q2 was ForeignRunClassifier rule
-    /// (7b) turning that position into a deterministic LEAVE, so 0 of 6 legitimate values reach a model at
-    /// all. Rule (7b) is consulted ONLY by DynamicTermRepairService; this stage never touches the classifier
-    /// and hands the WHOLE value to the model, and its validator (no NEW Latin run, length ratio 0.6-1.6)
-    /// does not catch a transliteration - it REMOVES a Latin run and barely moves the length. An arm here
-    /// would therefore ship precisely the configuration q1 measured as a HALT. Full argument and reversal
-    /// condition at that switch's <c>default:</c> arm.
-    ///
-    /// NON-VACUITY: the Summarization control runs the SAME stage over the SAME fixture with the SAME
-    /// scripted router and IS repaired, with the model called exactly once - so the Synopsis zero is a
-    /// property of the missing arm, not of a clean fixture or a dead stage.
-    ///
-    /// This test drives <c>AnalysisRepairService</c> directly rather than <c>RunAsync</c> because that IS the
-    /// value-scoped stage; the wiring premise (the gate is OPEN for Synopsis, so <c>GuardOnly=false</c> is
-    /// the only thing between the shipped config and this call) is asserted separately below.
+    /// Synopsis is deliberately not an arm of the third dispatch switch,
+    /// <c>AnalysisRepairService.RepairAnalysisAsync</c>: the value-scoped LLM stage
+    /// <c>UnifiedAnalysisService.ApplyAnalysisRepairAsync</c> invokes when <c>GuardOnly=false</c>. Synopsis is
+    /// safe only because ForeignRunClassifier rule (7b) makes a paragraph-head proper noun a deterministic
+    /// LEAVE, and only DynamicTermRepairService consults the classifier. This stage hands the whole value to
+    /// the model, and its validator does not catch a transliteration, which removes a Latin run and barely
+    /// moves the length. The reversal condition sits at that switch's <c>default:</c> arm; the measurements
+    /// are in docs/ANALYSIS_OUTPUT_REPAIR.md section 4.1.
     /// </summary>
     [Fact]
     public async Task ShippedSynopsis_IsDeliberatelyOutsideTheValueScopedLlmStage()
@@ -452,9 +365,8 @@ public class AnalysisRepairExclusionRegressionTests
             "SERVICE first, and update AnalysisRepairConfigParityTests.DispatchCoverageFor. See that " +
             "switch's `default:` arm and docs/ANALYSIS_OUTPUT_REPAIR.md sections 4.1 / 4.2.";
 
-        // (0) THE WIRING PREMISE: the shipped allowlist opens the gate for Synopsis, so ApplyAnalysisRepairAsync
-        //     reaches `if (!cfg.GuardOnly) -> _analysisRepair.RepairAnalysisAsync(...)` for it. The exclusion
-        //     below is therefore a real decision about a REACHABLE path, not a note about dead code.
+        // (0) The shipped allowlist opens the gate for Synopsis, so with GuardOnly=false
+        //     ApplyAnalysisRepairAsync reaches RepairAnalysisAsync for it: the exclusion covers a reachable path.
         var shipped = ShippedAnalysisRepairConfig.Load();
         Assert.True(shipped.Enabled, "The shipped repair layer is disabled outright; this test is vacuous.");
         Assert.True(
@@ -462,8 +374,8 @@ public class AnalysisRepairExclusionRegressionTests
             "The shipped repair gate is CLOSED for Synopsis, so this exclusion pin no longer covers a " +
             "reachable path. Re-check f2 before trusting it.");
 
-        // (1) CONTROL FIRST, so a failure says whether the stage was even live: Summarization, same fixture,
-        //     same scripted router - the value IS repaired and the model IS called exactly once.
+        // (1) Control first, so a failure says whether the stage was live: Summarization, same fixture and
+        //     router, is repaired with exactly one model call.
         var controlRouter = ValueScopedRepairRouter();
         var control = await NewAnalysisRepair(controlRouter).RepairAnalysisAsync(
             AnalysisType.Summarization, structuredJson: null, HebrewProseWithNonGlossaryLeak, "he", JsonOpts,
@@ -474,8 +386,7 @@ public class AnalysisRepairExclusionRegressionTests
             $"  expected: {HebrewProseRepaired}\n  actual:   {control.CleanContent}");
         controlRouter.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Once);
 
-        // (2) THE PIN: Synopsis falls to the `default:` arm - byte-identical value, all counters 0, and the
-        //     sharper assertion, ZERO model calls.
+        // (2) Synopsis falls to the `default:` arm: byte-identical value, all counters 0, no model calls.
         var router = ValueScopedRepairRouter();
         var actual = await NewAnalysisRepair(router).RepairAnalysisAsync(
             AnalysisType.Synopsis, structuredJson: null, HebrewProseWithNonGlossaryLeak, "he", JsonOpts,
@@ -491,7 +402,7 @@ public class AnalysisRepairExclusionRegressionTests
         router.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    /// <summary>A router scripted for the VALUE-SCOPED stage: it returns a whole repaired Hebrew value (not a
+    /// <summary>A router scripted for the value-scoped stage: it returns a whole repaired Hebrew value (not a
     /// span-repair JSON envelope), which is what <see cref="AnalysisRepairService"/> expects.</summary>
     private static Mock<IAiRouter> ValueScopedRepairRouter()
     {
@@ -505,8 +416,8 @@ public class AnalysisRepairExclusionRegressionTests
         => new(router.Object, NullLogger<AnalysisRepairService>.Instance);
 
     /// <summary>A term-repair router whose reply passes DynamicTermRepairService's replacement validation
-    /// (native script, one word, well inside the length cap), so a dispatch arm that DOES exist really does
-    /// change the value rather than failing validation and looking like a no-op.</summary>
+    /// (native script, one word, inside the length cap), so an existing dispatch arm changes the value rather
+    /// than failing validation and looking like a no-op.</summary>
     private static Mock<IAiRouter> TermRepairRouter()
     {
         var mock = new Mock<IAiRouter>();
@@ -518,21 +429,14 @@ public class AnalysisRepairExclusionRegressionTests
     private static DynamicTermRepairService NewDynamicTermRepair(Mock<IAiRouter> router)
         => new(router.Object, NullLogger<DynamicTermRepairService>.Instance);
 
-    // ── Surface (3): Custom's REAL PRODUCER SEAM (UnifiedAnalysisService.RunAsync) ─────────────────────────
-
     /// <summary>
     /// Custom's real path: the editor type picker and the async-job path both land on
-    /// <c>UnifiedAnalysisService.RunAsync</c> with the user's prompt as the instruction. Under the SHIPPED
-    /// config (Enabled=true, GuardOnly=true, Mode=GlossaryThenDynamic — loaded from appsettings.json, not
-    /// hand-authored) the persisted <c>ResultText</c> must be byte-identical to what the model returned.
-    ///
-    /// Non-vacuity is proved inside the same test by the Summarization control: the SAME service, the SAME
-    /// model output, the SAME Hebrew book — and there the leak IS rewritten. So a green here means "the layer
-    /// ran and skipped Custom", never "the layer was off".
-    ///
-    /// Also pinned: <c>StructuredResult</c> is null for Custom (TryParseStructured's <c>_ =&gt; null</c> arm),
-    /// which is WHY enabling it would make the entire ResultText repairable prose with no field whitelist —
-    /// the widest seam in the layer, and half of d1's reason for excluding it.
+    /// <c>UnifiedAnalysisService.RunAsync</c> with the user's prompt as the instruction. Under the shipped
+    /// config loaded from appsettings.json, the persisted <c>ResultText</c> is byte-identical to what the
+    /// model returned. The Summarization control (same service, model output and book) is rewritten, so a
+    /// green means "the layer ran and skipped Custom", never "the layer was off". <c>StructuredResult</c> is
+    /// null for Custom (TryParseStructured's <c>_ =&gt; null</c> arm), so enabling it would make the whole
+    /// ResultText repairable prose with no field whitelist.
     /// </summary>
     [Fact]
     public async Task RunAsync_Custom_UnderTheShippedConfig_LeavesResultTextByteIdentical()
@@ -546,7 +450,7 @@ public class AnalysisRepairExclusionRegressionTests
             AnalysisScope.Chapter, AnalysisType.Custom, chapterId,
             customPrompt: "סכם את הפרק במשפט אחד.", language: "he", jobId: null, ct: CancellationToken.None);
 
-        // Control FIRST, so a failure tells you whether the layer was even live.
+        // Control first, so a failure tells you whether the layer was live.
         var control = await svc.RunAsync(
             AnalysisScope.Chapter, AnalysisType.Summarization, chapterId,
             customPrompt: null, language: "he", jobId: null, ct: CancellationToken.None);
@@ -561,7 +465,7 @@ public class AnalysisRepairExclusionRegressionTests
             "model leakage' premise — and the layer makes one sequential model call per foreign WORD with no " +
             "cap, so an English answer would be both mistranslated and a several-hundred-call GPU wedge.");
 
-        // The reason the blast radius would be the WHOLE text: Custom has no structured payload to whitelist.
+        // Why the blast radius would be the whole text: Custom has no structured payload to whitelist.
         Assert.Null(custom.StructuredResult);
     }
 
@@ -570,8 +474,8 @@ public class AnalysisRepairExclusionRegressionTests
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options);
 
-    /// <summary>A directly-constructed <see cref="UnifiedAnalysisService"/> wired to the SHIPPED
-    /// Ai:AnalysisRepair block, mirroring AnalysisRunLogTests' construction of the same service.</summary>
+    /// <summary>A directly constructed <see cref="UnifiedAnalysisService"/> wired to the shipped
+    /// Ai:AnalysisRepair block.</summary>
     private static UnifiedAnalysisService NewUnifiedAnalysisService(
         AppDbContext db, string modelOutput, out Guid chapterId)
     {

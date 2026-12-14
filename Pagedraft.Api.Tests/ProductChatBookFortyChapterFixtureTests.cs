@@ -12,41 +12,19 @@ using Xunit.Abstractions;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// F-9's missing measurement (chatbot phase B gate fixes, f0): g1 seeded three books (8/6/4 chapters),
-/// the trim cascade never fired in 222 real-endpoint calls, and <c>LogTrim</c> never emitted
-/// <c>TRIMMED</c> or <c>STILL exceeds</c> - so d1's prediction that book-scoped traffic would hit the
-/// cascade "far more often", and the NumCtx-widening question d1 section (5) deferred to that data, both
-/// had NO DATA behind them. This is the 40-chapter Hebrew book d1's own density arithmetic was about,
-/// driven through <see cref="ProductChatBudget.Compose"/> DETERMINISTICALLY: no GPU, no model call, no
-/// database, no live endpoint.
+/// A 40-chapter Hebrew book driven through <see cref="ProductChatBudget.Compose"/> DETERMINISTICALLY (no
+/// model, GPU, network or database), to measure the trim cascade on book-scoped traffic at real density.
+/// Blocks, ranks, keys and excerpts come from the same pure static methods
+/// <c>BookChatContextReader.ReadAsync</c> calls, in its block order; only the database I/O is replaced.
+/// The fixture data and the <c>Assemble</c>/<c>ComposeFor</c> helpers are the other half of this
+/// partial class, <c>ProductChatBookFortyChapterFixture.cs</c>.
 ///
-/// <para><b>THE DENSITY TRAP, HONOURED.</b> Every chapter's structured content is round-tripped through
-/// a REAL <c>ChunkSummary.StructuredJson</c> string: built as <c>StructuredChunkSummaryData</c>,
-/// serialized, and read back through the SAME <c>StructuredChunkSummaryParser.Parse</c> the freshness
-/// gate and L1 composition use (see the fixture half, <c>ProductChatBookFortyChapterFixture.cs</c>,
-/// <c>BuildBriefs</c>), then mapped into <c>ChapterBrief</c> EXACTLY as
-/// <c>BookSummaryService.ComposeChapterBriefsAsync</c> does it: <c>Summary</c> stays null, and the five
-/// structured lists (PlotEvents, CharacterStates, ThematicMarkers, ToneNotes, OpenThreads) carry the
-/// whole signal. A fixture that put its density in a field <c>BookContextAssembler.FormatChapterBrief</c>
-/// never reads (a flat summary string, an unused property) would render near-empty and green every
-/// assertion below vacuously - the exact trap this class exists to avoid, reproduced one layer up from
-/// the DB column it is named for since this suite has no database.</para>
-///
-/// <para><b>EVERY BLOCK IS THE REAL RENDERER, EVERY RANK IS THE REAL RANKER.</b>
-/// <see cref="BookArtifactBlocks"/> (which calls <c>BookContextAssembler.FormatChapterBrief</c>
-/// internally), <see cref="BookChatContextReader.RankChapterBriefs"/>,
-/// <see cref="BookChatContextReader.FindingRank"/>, <see cref="BookArtifactSelector.Select"/> and
-/// <see cref="BookChatExcerpts.Build"/> are the SAME static, pure methods
-/// <c>BookChatContextReader.ReadAsync</c> calls in production - only the database I/O around them is
-/// replaced by this fixture (the fixture half's <c>Assemble</c> mirrors <c>ReadAsync</c>'s block order),
-/// so the composition measured here is the composition the live endpoint would produce for this book.</para>
-///
-/// <para>THIS FILE holds the [Fact]s. The fixture itself (the 40-chapter content banks, the L0-&gt;L1
-/// round trip, findings, register, statuses, and the <c>Assemble</c>/<c>ComposeFor</c> helpers) lives in
-/// the other half of this `partial class`, <c>ProductChatBookFortyChapterFixture.cs</c> - split purely to
-/// stay under this codebase's ~700-line file-size guidance, not a second concern.</para>
-///
-/// <para>NO MODEL, NO GPU, NO NETWORK, NO DATABASE.</para>
+/// <para><b>THE DENSITY TRAP.</b> Each chapter is round-tripped through a real
+/// <c>ChunkSummary.StructuredJson</c> string and <c>StructuredChunkSummaryParser.Parse</c>, then mapped
+/// into <c>ChapterBrief</c> as <c>BookSummaryService.ComposeChapterBriefsAsync</c> does (<c>Summary</c>
+/// null, the structured fields carry the signal). Density in a field
+/// <c>BookContextAssembler.FormatChapterBrief</c> never reads would render near-empty and green every
+/// assertion below vacuously.</para>
 /// </summary>
 public partial class ProductChatBookFortyChapterFixtureTests
 {
@@ -54,17 +32,12 @@ public partial class ProductChatBookFortyChapterFixtureTests
 
     public ProductChatBookFortyChapterFixtureTests(ITestOutputHelper output) => _output = output;
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 1. THE DENSITY MEASUREMENT ─────────────────────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE NUMBER THIS WHOLE FIXTURE STANDS OR FALLS ON, measured (not assumed) against the REAL
-    /// <c>BookContextAssembler.FormatChapterBrief</c> and the REAL <see cref="ProductChatBudget.EstimateTokens"/>
-    /// - the same renderer and the same estimator production uses. d1 measured a real 5-chapter sample of
-    /// the dev DB at 1,141-1,617 formatted characters, ~700-800 tokens per chapter; this asserts the
-    /// 40-chapter fixture landed in the same order of magnitude, with a floor far enough above zero that
-    /// a degenerate (near-empty) brief would fail it rather than pass silently.
+    /// THE NUMBER THIS WHOLE FIXTURE STANDS OR FALLS ON, measured through the REAL
+    /// <c>BookContextAssembler.FormatChapterBrief</c> and <see cref="ProductChatBudget.EstimateTokens"/>.
+    /// A real dev-DB sample formats to ~700-800 tokens per chapter; this asserts the fixture lands in the
+    /// same order of magnitude, with a floor far enough above zero that a degenerate (near-empty) brief
+    /// fails rather than passes silently.
     /// </summary>
     [Fact]
     public void TheFixture_HitsRealStructuredDensity_ThroughTheRealFormatChapterBrief()
@@ -100,10 +73,6 @@ public partial class ProductChatBookFortyChapterFixtureTests
             "accidentally-empty chapter rather than a representative one.");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 2. THE FIVE QUESTION-SHAPE MEASUREMENTS ────────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
     /// SHAPE 1: book-level backbone only. No chapter, character or dimension key - "what happens in my
     /// book" grounds in the statuses, the book brief, and (per <c>RankChapterBriefs</c>'s no-keys
@@ -135,7 +104,7 @@ public partial class ProductChatBookFortyChapterFixtureTests
     /// SHAPE 2: a multi-chapter question via a CHARACTER, not a chapter number. מרים כהן's name is
     /// planted in every chapter whose order is a multiple of 3 (14 of 40 chapters) with no location cue,
     /// so this grounds in up to <see cref="BookChatContextReader.MaxChapterBriefs"/> of THOSE briefs and
-    /// triggers NO escalation - the shape the todo distinguishes from "escalating a whole chapter".
+    /// triggers NO escalation.
     /// </summary>
     [Fact]
     public void Shape2_MultiChapterViaCharacter_PullsSeveralBriefs_WithNoEscalation()
@@ -169,10 +138,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
     }
 
     /// <summary>
-    /// SHAPE 3: a question escalating a WHOLE chapter. "chapter 40" resolves ONLY to order 39 (order 40
-    /// does not exist; w9 resolves a bare number to the one chapter the author counted to, not a
-    /// manufactured order-pair), and chapter 39's raw text is short enough to fit the whole 7,200-token
-    /// escalation slice.
+    /// SHAPE 3: a question escalating a WHOLE chapter. "chapter 40" resolves ONLY to order 39: the author
+    /// counts from 1, so a bare number names the one chapter they counted to, and order 40 does not exist.
+    /// Order 39's raw text is short enough to fit the whole 7,200-token escalation slice.
     /// </summary>
     [Fact]
     public void Shape3_EscalatesAWholeChapter_AndTheEscalatedTextSurvivesTrimming()
@@ -193,7 +161,7 @@ public partial class ProductChatBookFortyChapterFixtureTests
         Assert.Equal(new[] { order }, assembled.Keys.EscalationChapterOrders);
         Assert.Equal(new[] { order }, assembled.EscalatedWhole);
         Assert.Empty(assembled.EscalatedExcerpt);
-        // The escalated chapter's OWN brief must not also be selected (d1: the escalation excludes it).
+        // The escalated chapter's OWN brief must not also be selected: the escalation excludes it.
         Assert.DoesNotContain(order, BookChatContextReader
             .RankChapterBriefs(briefs, assembled.Keys, assembled.EscalatedWhole)
             .Select(r => r.Brief.Order));
@@ -207,9 +175,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
 
     /// <summary>
     /// SHAPE 4: a question escalating an OVER-BUDGET chapter. "chapter 0" resolves ONLY to order 0 (order
-    /// -1 does not exist), and chapter 0's raw text (~14,000 tokens, matching d1's measured real max of
-    /// ~14,006) alone exceeds the whole 7,200-token escalation slice, so it must degrade to a labeled
-    /// excerpt rather than ride along whole.
+    /// -1 does not exist), and chapter 0's raw text (~14,000 tokens, the size of the longest real chapter
+    /// measured, ~14,006) alone exceeds the whole 7,200-token escalation slice, so it must degrade to a
+    /// labeled excerpt rather than ride along whole.
     /// </summary>
     [Fact]
     public void Shape4_EscalatesAnOverBudgetChapter_AndDegradesToAnExcerpt()
@@ -246,14 +214,10 @@ public partial class ProductChatBookFortyChapterFixtureTests
     /// <summary>
     /// SHAPE 5: a dimension question pulling many findings. Ten seeded "pacing" findings exceed
     /// <see cref="BookChatContextReader.MaxFindings"/> (8), so the selection CAP has something real to
-    /// trim, and pacing-anchored chapters (every 5th) outrank the rest for the chapter-brief slots too.
-    ///
-    /// <para>THAT SECOND CLAUSE WAS FALSE UNTIL A CR BOT CAUGHT IT. The fixture plants the Hebrew marker
-    /// on every fifth brief, and <c>RankChapterBriefs</c> compared it against the canonical English slug,
-    /// so the planted markers scored nothing and this shape exercised only the findings half of what it
-    /// describes. The unit that pins the ranking itself is
-    /// <c>ProductChatBookServiceTests.ADimensionQuestion_RanksBriefsWhoseMarkersNameItInEitherLanguage</c>,
-    /// which asserts both languages because the English half is what made the defect invisible here.</para>
+    /// trim, and chapters whose themes carry the Hebrew pacing marker (every 5th) outrank the rest for the
+    /// chapter-brief slots too. This test asserts only the findings half; the brief ranking in both
+    /// languages is pinned by
+    /// <c>ProductChatBookServiceTests.ADimensionQuestion_RanksBriefsWhoseMarkersNameItInEitherLanguage</c>.
     /// </summary>
     [Fact]
     public void Shape5_DimensionQuestion_CapsAtMaxFindings_RankedByTheDimension()
@@ -288,21 +252,11 @@ public partial class ProductChatBookFortyChapterFixtureTests
         Assert.Contains(BookArtifactRefs.StatusSummary, composed.BookBlocks.SelectMany(b => b.References));
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 3. THE STATUS BLOCK, UNDER REAL PRESSURE ───────────────────────────────────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE MEASUREMENT F-9 WAS MISSING, all five shapes plus one combined-pressure case, reported via
-    /// <see cref="ITestOutputHelper"/> (<c>dotnet test -v normal</c> prints it) so the numbers are
-    /// inspectable from every run, not just a failing one.
-    ///
-    /// <para>d1's §5 question, answered with data: at real 40-chapter structured density, NONE of the
-    /// five shapes trips <c>StillOverBudget</c> or drops a single book artifact under the SHIPPED
-    /// 14,080-token window - the cascade g1 could not observe on 8/6/4-chapter books does not fire here
-    /// either, in a single-turn request. The sixth row combines the heaviest single shape (an
-    /// over-budget escalation) with phase A's own full 8-turn Hebrew history worst case (g1 F2), the one
-    /// combination none of the five shapes alone tests, to see whether THAT is what it takes.</para>
+    /// All five shapes plus one combined-pressure case, reported through <see cref="ITestOutputHelper"/>
+    /// (<c>dotnet test -v normal</c> prints it) so the numbers are inspectable from every run, not just a
+    /// failing one. The sixth row adds the full 8-turn Hebrew history to the heaviest single shape
+    /// (the over-budget escalation), the one combination no single shape tests.
     /// </summary>
     [Fact]
     public void AcrossAllFiveShapes_TheStatusBlockSurvives_AndReportsTheRealNumbers()
@@ -344,14 +298,13 @@ public partial class ProductChatBookFortyChapterFixtureTests
 
             if (withHistory)
             {
-                // The combined-pressure row's real story: history is what absorbs it, per d1's drop
-                // order, and the composition still fits - it must not be silently identical to shape 4
-                // for the wrong reason (e.g. FullHebrewHistory() producing zero turns).
+                // History absorbs the combined pressure: every turn drops. The turn count is checked too,
+                // so this row cannot match shape 4 for the wrong reason (FullHebrewHistory() yielding none).
                 Assert.Equal(ProductChatService.MaxHistoryTurns, history!.Count);
                 Assert.Equal(ProductChatService.MaxHistoryTurns, composed.DroppedTurns);
             }
 
-            // THE ONE INVARIANT THIS TEST PINS, for real, across every shape including the combined one:
+            // THE INVARIANT THIS TEST PINS, for real, across every shape including the combined one:
             // the tutoring floor never goes missing while a bookId is in scope.
             Assert.True(statusSurvived, $"shape '{name}' lost the never-droppable status block");
         }
@@ -368,23 +321,13 @@ public partial class ProductChatBookFortyChapterFixtureTests
         });
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 4. WHAT THE F-7 FIX COSTS, measured against this same 40-chapter book ──────────────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE PRICE OF MAKING THE AUTHOR'S OWN SUMMARY REACHABLE (g1 F-7), measured rather than argued.
-    /// An escalated chapter's structured brief is still withheld; what is added is the author's own flat
-    /// summary as a block of its own, and this is the WORST case for it - the over-budget escalation from
-    /// shape 4, which already spends the whole 7,200-token escalation slice, run WITH phase A's full
-    /// 8-turn Hebrew history on top of it.
-    ///
-    /// <para>The measurement matters because "we cannot afford to carry both" would have been the obvious
-    /// argument against fixing F-7, and f0 already showed it does not hold on a 40-chapter book at real
-    /// density: the cascade never fires. The delta is reported through
-    /// <see cref="ITestOutputHelper"/> so the number is inspectable from any run, and the assertions pin
-    /// the two things that must be true regardless of the number: the status block still survives, and no
-    /// book artifact is dropped to pay for it.</para>
+    /// THE PRICE OF CARRYING THE AUTHOR'S OWN SUMMARY for an escalated chapter, whose structured brief is
+    /// withheld: the summary rides as a block of its own. This is its WORST case, shape 4's over-budget
+    /// escalation (the whole 7,200-token slice) plus the full 8-turn Hebrew history. The delta is
+    /// reported through <see cref="ITestOutputHelper"/>; the assertions pin what holds regardless of the
+    /// number: the summary is in the prompt, the status block survives, and the cost lands only in the
+    /// lowest drop tiers.
     /// </summary>
     [Fact]
     public void TheAuthorSummaryOfAnEscalatedChapter_CostsLittle_AndDropsNothing()
@@ -392,8 +335,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
         const string question = "מה קורה בפרק 0 עם הספינה הטבועה?";
         const int order = 0;
 
-        // A REAL author summary length, not a token: d1 measured the flat surface as prose the author
-        // wrote, so a one-line stub would under-report the cost it is here to measure.
+        // A REAL author summary length, not a token: the flat surface is prose the author wrote, so a
+        // one-line stub would under-report the cost it is here to measure.
         var authorSummary = string.Join(" ", Enumerable.Repeat(
             "בסיכום שלי כתבתי שמרים מגלה את היומן בתא ההגה ומבינה שכתב היד אינו של אביה, " +
             "ושכל מה שסופר לה על הלילה ההוא היה גרסה אחת בלבד מתוך כמה.", 3));
@@ -416,7 +359,7 @@ public partial class ProductChatBookFortyChapterFixtureTests
         Assert.Contains(BookArtifactRefs.ChapterSummary(order), with.BookBlocks.SelectMany(b => b.References));
         Assert.DoesNotContain(BookArtifactRefs.ChapterSummary(order), without.BookBlocks.SelectMany(b => b.References));
 
-        // The exclusion the fix had to preserve: no structured brief for the escalated chapter, either way.
+        // An escalated chapter's structured brief is not carried, with the summary or without it.
         Assert.DoesNotContain(BookArtifactRefs.ChapterBrief(order), with.BookBlocks.SelectMany(b => b.References));
 
         var delta = with.EstimatedTokens - without.EstimatedTokens;
@@ -429,51 +372,15 @@ public partial class ProductChatBookFortyChapterFixtureTests
             $"[{string.Join(", ", with.DroppedBookRefs.Select(DescribeRefKind).Distinct())}]; " +
             $"still over budget: {with.StillOverBudget}");
 
-        // IT IS REALLY IN THE PROMPT, asserted on the author's own WORDS in the composed instruction
-        // rather than on the token delta. The delta is not a cost measurement here: this fixture composes
-        // AT the budget, so the trimmer answers every added block by dropping a cheaper one, and the sign
-        // of the difference is decided by which two things happened to swap. (It is currently NEGATIVE:
-        // the summary displaces two findings that together cost more than it does.) The words are in the
-        // string or they are not, and that is the thing "the summary is unreachable" was ever about.
+        // Asserted on the author's own WORDS in the instruction, not on the token delta: this case
+        // composes AT the budget, so the trimmer answers every added block by dropping a cheaper one and
+        // the delta's sign depends on which blocks swapped.
         Assert.Contains(authorSummary[..80], with.Instruction, StringComparison.Ordinal);
         Assert.DoesNotContain(authorSummary[..80], without.Instruction, StringComparison.Ordinal);
 
-        // AND WHAT IT COSTS COMES OUT OF THE TIER d1 SAID IT WOULD, which is the property worth pinning
-        // and the one that survives an unrelated edit. f2 rewrote the book-aware rule and its citation
-        // sentence (F-3, F-5, F-6, F-8), paid for TWICE - system slot plus instruction head - which grew
-        // that part by 189 tokens in English and 238 in Hebrew. On a deliberately saturated case that is
-        // enough to
-        // turn "nothing at all is dropped to pay for the summary" into "two more FINDINGS are", and the
-        // original equal-count assertion was measuring the headroom that happened to be left rather than
-        // anything about the summary: at a full budget no added block can be free, whatever it is.
-        //
-        // The tier is what d1 actually promised. Findings drop FIRST by design, because a finding's claim
-        // can be pointed at ("see your findings ledger") without its full text riding along, and the
-        // analysis HISTORY metadata drops second, because it is the only block that grounds nothing about
-        // the manuscript's content. So the assertion is that the cost lands in those two tiers and nowhere
-        // above them: the statuses, the escalated raw text, the author's own summary and the book brief are
-        // all still in the prompt. That is strictly STRONGER than counting drops.
-        //
-        // be-c02 MOVED THE LINE ONE TIER FURTHER DOWN, and the number is worth recording rather than
-        // quietly absorbing: the chapter-numbering translation sentence costs ~65 tokens in English and
-        // ~106 in Hebrew, paid TWICE, and on this deliberately saturated case that was enough to turn
-        // "every dropped ref is a finding" into "every finding, and then the history block". Both are
-        // inside the designed sacrifice order (BookArtifactKind's numeric order IS the drop order), which
-        // is why the assertion is written against the ORDER rather than against whichever tier the budget
-        // currently happens to stop at. What must NOT drop is asserted positively just above.
-        //
-        // final-r02 MOVED IT ONE TIER FURTHER AGAIN, TO ChapterBrief, AND THE COST WAS BOUNDED BEFORE IT
-        // WAS ACCEPTED. The author-facing name line (BookArtifactBlocks.AuthorFacingChapterName) rides on
-        // every chapter-scoped block, so it is paid once per carried brief; that is ~17 tokens each, and
-        // this composition carries several. THE HEADROOM IT HAD WAS 25 TOKENS: with the line reduced to a
-        // 2-character stub this case measured 14,080 of 14,080 exactly, dropping only [finding]. So there
-        // is no wording of a real line that fits here - it was measured at the floor, not assumed - and
-        // the narrowed grounding clause that paid for part of it (-16 en / -30 he tokens, x2) was already
-        // in place when that floor was taken. The tier it lands in is still inside the designed order, and
-        // the escalated chapter's own TEXT, the author's own summary, the register, the book brief and the
-        // statuses all still ride: what is given up is one of several structured briefs for chapters the
-        // question did not name, which is the one thing in this composition that another block already
-        // covers. Bounded by the widened assertion below plus the positive list above.
+        // At a full budget no added block is free, so the cost must land in the designed drop order
+        // (BookArtifactKind's numeric order): findings, then the analysis history, then structured briefs
+        // of chapters the question did not name. What must NOT drop is asserted positively below.
         Assert.False(with.StillOverBudget);
 
         var carried = with.BookBlocks.SelectMany(b => b.References).ToList();
@@ -482,8 +389,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
         Assert.Contains(BookArtifactRefs.ChapterSummary(order), carried);
         Assert.Contains(BookArtifactRefs.BookBrief, carried);
 
-        // AND THE TIER DIRECTLY ABOVE THE ONE THAT NOW DROPS, asserted so the widening below is a line and
-        // not an open door: the register is BookArtifactKind 4, the first tier the trimmer must not reach.
+        // The register is BookArtifactKind 4, the first tier the trimmer must not reach: asserted so the
+        // allowed drops below are a line and not an open door.
         Assert.Contains(BookArtifactRefs.Register, carried);
 
         // VACUITY GUARD: something WAS given up here, so the claim below is a statement about a non-empty
@@ -501,16 +408,11 @@ public partial class ProductChatBookFortyChapterFixtureTests
     }
 
     /// <summary>
-    /// be-f05: PIN THE CEILING, DO NOT RE-MEASURE IT. <see cref="BookChatExcerpts.EscalationBudgetTokens"/>
-    /// is bounded above only by prose: the docblock says 8,000 was measured RED against
-    /// <see cref="TheAuthorSummaryOfAnEscalatedChapter_CostsLittle_AndDropsNothing"/> above (the trimmer
-    /// reached past findings and history and dropped the register, BookArtifactKind 4, the first tier that
-    /// test says must not drop), but nothing enforced that a smaller raise - say 7,500 - could not drift
-    /// past it silently, because that fixture test only runs the constant AS IT STANDS. This is a cheap
-    /// constant guard, not a re-derivation: it does not recompose the 40-chapter fixture (that measurement
-    /// is expensive and the fixture above already owns it), it just pins the number so a raise is a
-    /// deliberate two-file edit - this constant AND a re-run of the fixture test above - rather than a
-    /// one-character one.
+    /// PIN THE CEILING, DO NOT RE-MEASURE IT. At 8,000, <see cref="BookChatExcerpts.EscalationBudgetTokens"/>
+    /// turns <see cref="TheAuthorSummaryOfAnEscalatedChapter_CostsLittle_AndDropsNothing"/> red (the
+    /// trimmer drops the register, BookArtifactKind 4), and that test only runs the constant as it
+    /// stands, so a smaller raise could drift past the bound unseen. This guard does not recompose the
+    /// fixture; it makes a raise a deliberate edit of this pin plus a re-run of that test.
     /// </summary>
     [Fact]
     public void EscalationBudgetTokens_DoesNotDriftAboveTheMeasuredCeiling()
@@ -529,26 +431,13 @@ public partial class ProductChatBookFortyChapterFixtureTests
             "DroppedBookRefs allow-list) before moving this pin. Do not just edit this number.");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-    // ─── 5. THE DIGIT BOUNDARY, which only a book with more than nine chapters can see ──────────
-    // ═══════════════════════════════════════════════════════════════════════════════════════════
-
     /// <summary>
-    /// THE CLASS OF DEFECT A SMALL BOOK CANNOT EXPRESS (review finding #8, be-c01).
-    /// <see cref="BookChatContextReader.FindingRank"/> used to test a finding's anchors by looking for the
-    /// raw substring <c>"order":N</c> in the persisted JSON. <c>"order":1</c> is a substring of
-    /// <c>"order":10</c>, <c>"order":12</c> and <c>"order":19</c>, so a question about chapter 1 scored
-    /// every finding anchored anywhere in chapters 10-19 as a chapter match, and
-    /// <see cref="BookChatContextReader.MaxFindings"/> then chose the prompt's findings on that inflated
-    /// rank. Every gate this feature ran used 4-to-8-chapter books, where no such pair EXISTS - the bug is
-    /// unreachable there, which is why the theory below runs on this 40-chapter fixture and not a smaller
-    /// one.
-    ///
-    /// <para>It is a THEORY over two decades (chapter 1 against 10-19, chapter 2 against 20-29) because
-    /// the defect is a class and not an instance; a single pair would be satisfied by a special case for
-    /// the one number it names. Each case asserts all three halves of the property: the collider ranks
-    /// exactly as an unanchored control does, the GENUINE anchor still outranks that control (a fix that
-    /// broke real matching would be worse than the bug), and the control's rank is really the floor.</para>
+    /// <c>"order":1</c> is a substring of <c>"order":10</c> to <c>"order":19</c>, so a substring probe of
+    /// the anchors JSON in <see cref="BookChatContextReader.FindingRank"/> would score findings anchored at
+    /// orders 10-19 as matches for order 1; only a book with ten or more chapters can show it. A THEORY
+    /// over two decades because the defect is a class, not an instance. Each case asserts the collider
+    /// ranks exactly as an unanchored control, the GENUINE anchor still outranks it (a fix that broke real
+    /// matching would be worse than the bug), and the control is the floor.
     /// </summary>
     [Theory]
     [InlineData(1)]  // the fixture anchors findings at 10, 14 and 17
@@ -587,10 +476,9 @@ public partial class ProductChatBookFortyChapterFixtureTests
                 $"{collider.ChapterAnchorsJson}");
         }
 
-        // The same claim on the review's own example, written in the PRODUCTION anchor shape
-        // (BookReviewService.ProjectToEntity serializes a List<FindingChapterAnchor>, so chapterId and
-        // title ride along) rather than the fixture's compact one - the digit boundary must hold whatever
-        // the surrounding JSON looks like.
+        // The same claim in the PRODUCTION anchor shape (BookReviewService.ProjectToEntity serializes a
+        // List<FindingChapterAnchor>, so chapterId and title ride along): the digit boundary must hold
+        // whatever the surrounding JSON looks like.
         var anchoredAtTwelve = new BookFinding
         {
             Dimension = "plot",
@@ -614,8 +502,8 @@ public partial class ProductChatBookFortyChapterFixtureTests
         }
     }
 
-    /// <summary>True when <paramref name="order"/>'s decimal form begins with <paramref name="named"/>'s -
-    /// exactly the relation the old substring probe could not tell apart from equality.</summary>
+    /// <summary>True when <paramref name="order"/>'s decimal form begins with <paramref name="named"/>'s:
+    /// the relation a substring probe of the anchors JSON cannot tell apart from equality.</summary>
     private static bool SharesLeadingDigits(int order, int named) =>
         $"{order}".StartsWith($"{named}", StringComparison.Ordinal);
 

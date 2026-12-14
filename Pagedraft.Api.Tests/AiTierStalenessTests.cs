@@ -19,16 +19,12 @@ using Xunit;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Shared harness for the p3-3 staleness/cache-coherence suite (model-tier-fast-thinking plan).
-///
-/// THE ROUTER MOCK IS TIER-AWARE ON PURPOSE, and that is what makes these tests able to fail. In production
-/// the provider sets <see cref="AiResponse.Model"/> from the SAME selection <see cref="AiRouter"/> resolved,
-/// so "the model that came back" is a function of the tier that was STAMPED on the request. The mock
-/// reproduces exactly that: it reads <see cref="AiRequest.Tier"/> and answers with the tier's model. A build
-/// whose request was NOT stamped therefore comes back with the LOCAL model id and gets stamped into
-/// <c>BuiltWithModel</c>, which the tier-aware freshness gate then rejects - i.e. the "permanently stale"
-/// failure the atomic pairing exists to prevent shows up as a red test rather than as an extra LLM call per
-/// chapter in production.
+/// Shared harness for the tier staleness suite. The router mock is tier-aware, which is what lets these
+/// tests fail: in production the provider sets <see cref="AiResponse.Model"/> from the selection
+/// <see cref="AiRouter"/> resolved, so the returned model follows the tier stamped on the request. The mock
+/// reads <see cref="AiRequest.Tier"/> and answers with that tier's model, so an unstamped build comes back
+/// with the local model id, the tier-aware freshness gate rejects it, and "permanently stale" shows up as a
+/// red test rather than an extra LLM call per chapter in production.
 /// </summary>
 internal static class AiTierTestHarness
 {
@@ -57,25 +53,12 @@ internal static class AiTierTestHarness
         { "plotEvents": ["seeded event"], "characterStates": [], "thematicMarkers": [], "toneNotes": "seeded tone", "openThreads": [] }
         """;
 
-    /// <summary>
-    /// DI graph with a shared-name in-memory DB (StyleBaselineService creates a per-chapter DI scope, so the
-    /// name must be fixed for those scopes to see the seed data), and a FeatureModels block wired exactly the
-    /// way the shipped one is: a bare <c>LinguisticAnalysis</c> key, a <c>LinguisticAnalysis_thinking</c>
-    /// counterpart on a DIFFERENT provider, and a <c>Summarization</c> key with NO tier counterpart (which is
-    /// what <c>AiTierConfigParityTests</c> enforces for every non-allowlisted task).
-    /// </summary>
-    /// <param name="onRequest">
-    /// be-c02: a SIDE-EFFECTING SEAM invoked inside the router, before it answers, with the request and the
-    /// built root provider. It is how a mid-build tier flip is made deterministic without threads: the
-    /// side effect fires at a known point in the build (during chapter N's model call), exactly the way
-    /// <c>OneShotSideEffectTimeProvider</c> makes the tracker's check-then-act race deterministic. Null for
-    /// every pre-existing caller, which leaves the router's behaviour byte-identical.
-    /// </param>
-    /// <param name="maxParallelChapters">
-    /// Overrides <see cref="AiOptions.MaxParallelStyleBaselineChapters"/> (default 2). A test that needs the
-    /// chapters built in a KNOWN order - so "flip between chapter 1 and chapter 2" means what it says -
-    /// passes 1; anything else would let both chapters resolve the tier before the flip and pass vacuously.
-    /// </param>
+    /// <summary>DI graph over a fixed-name in-memory DB, so StyleBaselineService's per-chapter scopes see the
+    /// seed data, with FeatureModels shaped like the shipped block (see <see cref="BuildOptions"/>).</summary>
+    /// <param name="onRequest">Invoked inside the router before it answers, so a mid-build tier flip fires at
+    /// a known point (chapter N's model call) without threads.</param>
+    /// <param name="maxParallelChapters">Pass 1 to build chapters in a known order; otherwise both chapters
+    /// can resolve the tier before a flip and pass vacuously.</param>
     internal static ServiceProvider Build(
         out List<AiRequest> captured,
         out Mock<IAiRouter> routerMock,
@@ -107,7 +90,7 @@ internal static class AiTierTestHarness
 
                 onRequest?.Invoke(req, built!);
 
-                // Mirror production: the answer names the model the STAMPED tier resolves to.
+                // As in production, the answer names the model the stamped tier resolves to.
                 var (provider, model) = LinguisticModelResolver.ResolveForTask(
                     BuildOptions(), req.TaskType, req.Language, req.Tier ?? AiTier.Fast);
 
@@ -155,8 +138,8 @@ internal static class AiTierTestHarness
                 new FeatureModelOptions { Provider = LocalProvider, Model = LocalLinguisticModel },
             ["LinguisticAnalysis_thinking"] =
                 new FeatureModelOptions { Provider = CloudProvider, Model = CloudLinguisticModel },
-            // Summarization is NOT allowlisted, so it deliberately has no _thinking counterpart. That
-            // absence is the whole reason the ChunkSummary dual-surface trap cannot fire.
+            // Summarization is not allowlisted, so it has no _thinking counterpart; that absence is why the
+            // ChunkSummary dual-surface trap cannot fire.
             ["Summarization"] =
                 new FeatureModelOptions { Provider = LocalProvider, Model = SummarizationModel }
         }
@@ -203,27 +186,20 @@ internal static class AiTierTestHarness
 }
 
 /// <summary>
-/// POSITIVE STALENESS (model-tier-fast-thinking plan, p3-3). Flipping a book's tier must make THAT BOOK's
-/// LinguisticAnalysis provenance read stale, restamp it on rebuild, and leave every other book alone.
-///
-/// THERE IS NO INVALIDATION ENGINE HERE, and that is the design. p3-1 established that the cross-model gate
-/// (<see cref="ChapterStyleProfileFreshness.IsFresh"/>, one definition, five entities) is already a per-row
-/// <c>BuiltWithModel == activeModel</c> comparison with a rendered Refresh affordance, so the ONLY change
-/// p3-3 makes is that <c>activeModel</c> becomes a function of the BOOK's tier - in exactly two places,
+/// Flipping a book's tier makes that book's LinguisticAnalysis provenance read stale, restamps it on
+/// rebuild, and leaves every other book alone. There is no invalidation engine: the cross-model gate
+/// (<see cref="ChapterStyleProfileFreshness.IsFresh"/>) is a per-row <c>BuiltWithModel == activeModel</c>
+/// comparison, and <c>activeModel</c> is a function of the book's tier in
 /// <c>AnalysisContextService.ActiveLinguisticModelFor</c> and
-/// <c>StyleBaselineService.ResolveLinguisticProviderAndModel</c>. These tests assert the consequence rather
-/// than the mechanism, so they stay honest if the mechanism is refactored.
-///
-/// Class named *AiTier* so the standing deterministic filter picks it up.
+/// <c>StyleBaselineService.ResolveLinguisticProviderAndModel</c>. These tests assert the consequence, not
+/// the mechanism, so they hold through a refactor.
 /// </summary>
 public class AiTierStalenessTests
 {
     /// <summary>
-    /// THE PRIMARY ASSERTION. A book built on the fast tier and then moved to thinking reads STALE on every
-    /// surface the FE renders: the per-chapter count, the persisted book baseline's cross-model flag, and the
-    /// <c>ActiveModel</c> the status DTO advertises. A SECOND book on the same database is untouched, which is
-    /// the property per-book scope was chosen for (p3-1 option B: the tier's unit and the invalidation unit
-    /// coincide).
+    /// A book built on fast and moved to thinking reads stale on the per-chapter count, the persisted
+    /// baseline's cross-model flag and the status DTO's <c>ActiveModel</c>. A second book on the same database
+    /// is untouched: the tier's unit and the invalidation unit are both the book.
     /// </summary>
     [Fact]
     public async Task FlippingOneBooksTier_MakesThatBookStale_AndLeavesEveryOtherBookFresh()
@@ -263,17 +239,12 @@ public class AiTierStalenessTests
     }
 
     /// <summary>
-    /// THE ATOMIC PAIRING, asserted as one behaviour. p3-2 deliberately did NOT stamp
-    /// <c>AnalysisContextService.ComputeChapterLinguisticMetricsAsync</c>, because stamping the request while
-    /// the freshness gate still resolved the LOCAL active model would leave every thinking-tier profile
-    /// PERMANENTLY stale - one extra LLM call per chapter per analysis, forever. This test is the proof that
-    /// both halves landed together: after a rebuild on the thinking tier the profiles carry the CLOUD model,
-    /// the status reads fully fresh, and a second build is a no-op that makes ZERO further model calls.
-    ///
-    /// It fails in BOTH directions of the pairing. Remove the request stamp and the mock answers with the
-    /// local model, so <c>BuiltWithModel</c> never matches the cloud active model and StaleCount stays 3.
-    /// Revert the gate to the untiered active model and the cloud stamp never matches the local active model,
-    /// with the same visible result. Only the pair passing produces a fresh, idempotent baseline.
+    /// The request stamp and the tier-aware freshness gate must change together: either alone leaves every
+    /// thinking-tier profile permanently stale, one extra LLM call per chapter per analysis. After a rebuild
+    /// on the thinking tier the profiles carry the cloud model, the status reads fresh, and a second build
+    /// makes no model calls. Remove the stamp and the mock answers with the local model, so
+    /// <c>BuiltWithModel</c> never matches the cloud active model; revert the gate and the cloud stamp never
+    /// matches the local one. Either way StaleCount stays 3.
     /// </summary>
     [Fact]
     public async Task ARebuildOnTheThinkingTier_RestampsTheProvenance_AndIsNotPermanentlyStale()
@@ -289,12 +260,12 @@ public class AiTierStalenessTests
         Assert.True(build.Ready);
         Assert.Equal(3, build.BuiltChapters);
 
-        // Every rebuild request carried the book's tier (the p3-2 stamp this todo added to the baseline path).
+        // Every rebuild request carried the book's tier.
         Assert.Equal(3, AiTierTestHarness.LlmCalls(captured));
         Assert.All(captured, r => Assert.Equal(AiTier.Thinking, r.Tier));
         Assert.All(captured, r => Assert.Equal(AiTaskType.LinguisticAnalysis, r.TaskType));
 
-        // ... and the provenance stamped on both entities is the TIER-RESOLVED model, not the local default.
+        // The provenance stamped on both entities is the tier-resolved model, not the local default.
         var profiles = await db.ChapterStyleProfiles.AsNoTracking()
             .Where(p => p.BookId == bookId).ToListAsync();
         Assert.Equal(3, profiles.Count);
@@ -303,24 +274,23 @@ public class AiTierStalenessTests
         var baseline = await db.BookStyleBaselines.AsNoTracking().SingleAsync(b => b.BookId == bookId);
         Assert.Equal(AiTierTestHarness.CloudLinguisticModel, baseline.BuiltWithModel);
 
-        // THE PERMANENT-STALENESS CHECK: the gate agrees with what was just built.
+        // Not permanently stale: the gate agrees with what was just built.
         var status = await svc.GetStatusAsync(bookId, AiTierTestHarness.Lang);
         Assert.Equal(0, status.StaleCount);
         Assert.False(status.BuiltWithDifferentModel);
         Assert.True(status.IsReady);
 
-        // ... and therefore a second build is an idempotent no-op rather than a per-chapter LLM storm.
+        // So a second build is a no-op rather than a per-chapter LLM storm.
         var second = await svc.BuildBookStyleBaselineAsync(bookId, AiTierTestHarness.Lang);
         Assert.True(second.NoOp);
         Assert.Equal(3, AiTierTestHarness.LlmCalls(captured));
     }
 
     /// <summary>
-    /// The INLINE read path (<c>AnalysisContextService.LoadOrBuildChapterStyleProfileAsync</c>), which is the
-    /// other of the two activeModel sites and the one an ordinary scene analysis hits. A profile built on the
-    /// fast tier is rebuilt exactly once after the flip, restamped with the cloud model, and then served from
-    /// cache without further model calls. Without the tier-aware gate the first assertion fails (no rebuild);
-    /// without the request stamp the last one fails (it rebuilds forever).
+    /// The inline read path (<c>AnalysisContextService.LoadOrBuildChapterStyleProfileAsync</c>), the one an
+    /// ordinary scene analysis hits. A fast-tier profile is rebuilt once after the flip, restamped with the
+    /// cloud model, then served from cache. Without the tier-aware gate there is no rebuild; without the
+    /// request stamp it rebuilds forever.
     /// </summary>
     [Fact]
     public async Task TheInlineProfilePath_RebuildsOnceAfterATierFlip_ThenServesFromCache()
@@ -349,16 +319,15 @@ public class AiTierStalenessTests
         Assert.Equal(AiTierTestHarness.CloudLinguisticModel, onThinking!.BuiltWithModel);
         Assert.Equal(2, AiTierTestHarness.LlmCalls(captured));
 
-        // The rebuild SETTLED. A third read on the thinking tier is a cache hit, not another rebuild.
+        // The rebuild settled: a third read on the thinking tier is a cache hit.
         await context.LoadOrBuildChapterStyleProfileAsync(bookId, chapterId, AiTierTestHarness.Lang);
         Assert.Equal(2, AiTierTestHarness.LlmCalls(captured));
     }
 
     /// <summary>
-    /// The read-only book-average aggregator (<c>BuildBookStyleAverageProfileAsync</c>), the THIRD consumer of
-    /// the active model inside <c>AnalysisContextService</c>. It never rebuilds - it EXCLUDES cross-model rows
-    /// - so if its active model were left untiered it would silently drop every profile a thinking-tier book
-    /// just built and return null, removing [CHAPTER_STYLE_BASELINE] from the prompt with no error anywhere.
+    /// The read-only book-average aggregator (<c>BuildBookStyleAverageProfileAsync</c>) never rebuilds; it
+    /// excludes cross-model rows. With an untiered active model it would drop every profile a thinking-tier
+    /// book just built and return null, removing [CHAPTER_STYLE_BASELINE] from the prompt with no error.
     /// </summary>
     [Fact]
     public async Task TheBookAverage_AggregatesProfilesBuiltOnTheBooksOwnTier()
@@ -376,31 +345,18 @@ public class AiTierStalenessTests
         Assert.NotNull(average);
         Assert.False(string.IsNullOrWhiteSpace(average!.MetricsJson));
 
-        // Flipping back to fast makes those same cloud-built rows cross-model, so the average degrades to
-        // null rather than serving an apples-to-oranges reference. Same gate, opposite direction.
+        // Flipping back to fast makes those cloud-built rows cross-model, so the average degrades to null
+        // rather than serving an apples-to-oranges reference.
         await AiTierTestHarness.SetTierAsync(db, bookId, AiTierPolicy.FastStoredValue);
         Assert.Null(await context.BuildBookStyleAverageProfileAsync(bookId, AiTierTestHarness.Lang));
     }
 
     /// <summary>
-    /// be-c02 (pre-PR review P1-2): THE MID-BUILD TIER FLIP, which is the failure the "resolve the tier ONCE
-    /// per build" comment in <c>StyleBaselineService.BuildBookStyleBaselineAsync</c> claimed to prevent while
-    /// two of the sites it named still re-read <c>Book.AiTier</c> for themselves.
-    ///
-    /// A baseline build takes minutes (the feature's own consent screen quotes ~3 for 5 chapters), so a user
-    /// flipping the tier while it runs is ordinary, not exotic. Unthreaded, the first chapter is built and
-    /// stamped under the OLD tier's model and the second under the NEW one; the average - which never
-    /// rebuilds, only EXCLUDES cross-model rows - is then computed at the new tier, drops the first chapter,
-    /// falls below the two-profile minimum and returns null. That null short-circuits the persist, so the
-    /// build produces NOTHING while the post-status (correctly computed at the old tier) blames the chapters
-    /// it just built and reports one failed. No exception, no log, no user-visible signal.
-    ///
-    /// The flip is driven by a ONE-SHOT SIDE EFFECT inside the router rather than by a thread, so it lands at
-    /// a known point in the build (the same idiom as the tracker suite's side-effecting clock), and the
-    /// chapter cap is set to 1 so "between chapter 1 and chapter 2" is enforced rather than hoped for.
-    ///
-    /// It fails at THREE independent assertions against the unthreaded code, in escalating order of how
-    /// visible the damage is: two models on the profiles, no baseline row persisted, and FailedChapters == 1.
+    /// A baseline build takes minutes, so a tier flip while it runs is ordinary. If each chapter re-read the
+    /// tier, chapter 1 would be stamped under the old model and chapter 2 under the new; the average, which
+    /// excludes cross-model rows, would drop chapter 1 and return null, so the build persists nothing and
+    /// reports a chapter failed, silently. The flip is a one-shot side effect inside the router and the
+    /// chapter cap is 1, so it lands between chapter 1 and chapter 2.
     /// </summary>
     [Fact]
     public async Task ATierFlipMidBuild_StampsEveryChapterUnderOneModel_AndStillPersistsTheBaseline()
@@ -413,9 +369,9 @@ public class AiTierStalenessTests
             out _,
             onRequest: (_, sp) =>
             {
-                // ONE-SHOT: only the FIRST chapter's model call flips the stored tier, so the flip is
-                // strictly between chapter 1 and chapter 2. Its own DI scope -> its own DbContext, which is
-                // how the production flip (an HTTP PUT on another connection) reaches this build too.
+                // One-shot: only the first chapter's model call flips the stored tier, so the flip lands
+                // between chapter 1 and chapter 2. Its own DI scope and DbContext, as the production flip (an
+                // HTTP PUT on another connection) would be.
                 if (Interlocked.Exchange(ref flipped, 1) != 0)
                     return;
 
@@ -435,16 +391,16 @@ public class AiTierStalenessTests
 
         var result = await svc.BuildBookStyleBaselineAsync(bookId, AiTierTestHarness.Lang);
 
-        // GUARD THE GUARD: the flip really happened, really landed mid-build, and really stuck. Without
-        // this the three assertions below could pass because nothing ever changed.
+        // The flip happened, landed mid-build and stuck; otherwise the assertions below could pass because
+        // nothing changed.
         Assert.Equal(1, flipped);
         Assert.Equal(2, AiTierTestHarness.LlmCalls(captured));
         Assert.Equal(
             AiTierPolicy.ThinkingStoredValue,
             (await db.Books.AsNoTracking().SingleAsync(b => b.Id == bookId)).AiTier);
 
-        // 1. ONE MODEL. Every chapter of one build is routed to, and stamped with, the tier the build
-        // started under - the flip applies to the NEXT build, not to the middle of this one.
+        // 1. Every chapter of one build is routed to, and stamped with, the tier the build started under;
+        // the flip applies to the next build.
         var profiles = await db.ChapterStyleProfiles.AsNoTracking()
             .Where(p => p.BookId == bookId).ToListAsync();
         Assert.Equal(2, profiles.Count);
@@ -454,11 +410,11 @@ public class AiTierStalenessTests
             "A tier flip mid-build stamped this build's chapters under MORE THAN ONE model: " +
             string.Join(", ", distinctModels) +
             ". The tier must be resolved once per build and threaded to every chapter's profile build.");
-        // ... and the cause, one layer down: every request was ROUTED at the build's tier.
+        // The cause, one layer down: every request was routed at the build's tier.
         Assert.All(captured, r => Assert.Equal(AiTier.Fast, r.Tier));
 
-        // 2. THE SILENT NULL. The average is computed at the tier the profiles were built under, so it
-        // still sees both of them and the baseline is actually persisted.
+        // 2. The average is computed at the tier the profiles were built under, so it sees both and the
+        // baseline is persisted.
         var baseline = await db.BookStyleBaselines.AsNoTracking()
             .SingleOrDefaultAsync(b => b.BookId == bookId && b.Language == AiTierTestHarness.Lang);
         Assert.True(
@@ -467,15 +423,15 @@ public class AiTierStalenessTests
             "persisted. The build spent its full cost and stored nothing, with no error and no log.");
         Assert.True(result.Ready, "The build reported not-ready after successfully building every chapter.");
 
-        // 3. ... and it does not blame the chapters for the flip.
+        // 3. It does not blame the chapters for the flip.
         Assert.Equal(0, result.FailedChapters);
         Assert.Equal(2, result.BuiltChapters);
     }
 
     /// <summary>
-    /// The build's COST ESTIMATE moves with the tier too. It is derived from the resolved PROVIDER, so a
-    /// thinking-tier book must quote a paid figure on the consent screen. Quoting the local (free, null)
-    /// estimate for a run that will actually bill OpenRouter is a user-facing lie, not a rounding error.
+    /// The build's cost estimate is derived from the resolved provider, so a thinking-tier book quotes a
+    /// paid figure on the consent screen. Quoting the local (free, null) estimate for a run that bills
+    /// OpenRouter would be a user-facing lie.
     /// </summary>
     [Fact]
     public async Task TheBuildEstimate_IsPricedForTheTierTheBuildWouldActuallyRunOn()
@@ -497,9 +453,9 @@ public class AiTierStalenessTests
     }
 
     /// <summary>
-    /// FAIL-SAFE DIRECTION on the staleness surface, mirroring the stamping-side guarantee p3-2 pinned. An
-    /// unrecognised stored token resolves to Fast, so a hand-edited or newer-build value can never silently
-    /// invalidate a book's whole baseline (and can never quote a paid estimate for a local run).
+    /// An unrecognised stored token resolves to Fast on the staleness surface too, so a hand-edited or
+    /// newer-build value cannot silently invalidate a book's whole baseline or quote a paid estimate for a
+    /// local run.
     /// </summary>
     [Theory]
     [InlineData(null)]
@@ -526,10 +482,9 @@ public class AiTierStalenessTests
     }
 
     /// <summary>
-    /// The three services that resolve a book's tier must all get the SAME answer, or the freshness gate
-    /// compares a stamp made under one tier against an active model resolved under another and the profiles
-    /// read stale forever. p3-3 made that structural by routing all three through
-    /// <see cref="BookAiTierResolver"/>; this asserts the shared lookup's contract directly, including the
+    /// The services that resolve a book's tier must get the same answer, or the freshness gate compares a
+    /// stamp made under one tier against an active model resolved under another and the profiles read stale
+    /// forever. They share <see cref="BookAiTierResolver"/>; this asserts its contract directly, including the
     /// fail-safe cases that must never reach the cloud.
     /// </summary>
     [Theory]
@@ -545,8 +500,7 @@ public class AiTierStalenessTests
         var db = provider.GetRequiredService<AppDbContext>();
         var (bookId, _) = await AiTierTestHarness.SeedBookAsync(db, "Lookup Book", stored, chapterCount: 0);
 
-        // tier-ux-rework c1: the lookup is per (book, TASK) and the task is required. LinguisticAnalysis is
-        // the task the two freshness consumers ask about, so it is the one whose answer this file is about.
+        // The lookup is per (book, task). LinguisticAnalysis is the task the two freshness consumers ask about.
         Assert.Equal(expected, await BookAiTierResolver.ResolveAsync(
             db, bookId, AiTaskType.LinguisticAnalysis,
             Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, CancellationToken.None));
@@ -560,8 +514,8 @@ public class AiTierStalenessTests
         var db = provider.GetRequiredService<AppDbContext>();
         var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
-        // Asserted for EVERY task, not just LinguisticAnalysis: per-task storage multiplied the number of
-        // ways this lookup can be asked, and the fail-safe direction has to hold on all of them.
+        // For every task, not just LinguisticAnalysis: the lookup is per task, and the fail-safe direction
+        // has to hold on all of them.
         foreach (var task in Enum.GetValues<AiTaskType>())
         {
             Assert.Equal(AiTier.Fast, await BookAiTierResolver.ResolveAsync(db, null, task, log, CancellationToken.None));
@@ -572,25 +526,19 @@ public class AiTierStalenessTests
 }
 
 /// <summary>
-/// NEGATIVE / NON-TRIGGERING (model-tier-fast-thinking plan, p3-3). The tier's blast radius must stop exactly
-/// where p2-4's allowlist stops, and the NON-triggering is itself the deliverable - "it cannot happen" is a
-/// claim, and an unasserted claim is how it stops being true.
+/// The tier's blast radius stops where the allowlist stops. These protect the <c>ChunkSummary</c>
+/// dual-surface trap: one row carries a flat <c>SummaryText</c> and a structured <c>StructuredJson</c> that
+/// share one <c>Language</c> column but keep separate freshness stamps (<c>CreatedAt</c> vs
+/// <c>StructuredBuiltAt</c>). An invalidation that clears one surface can orphan the other's locale or
+/// freshness, and clearing the flat text without resetting <c>SummaryUserEdited</c>/<c>At</c> makes the
+/// automatic re-summary skip the row forever.
 ///
-/// WHAT THESE PROTECT: the <c>ChunkSummary</c> DUAL-SURFACE TRAP (memory
-/// <c>pagedraft-chunksummary-dual-surface</c>). ONE row carries a flat <c>SummaryText</c> AND a structured
-/// <c>StructuredJson</c>, sharing a single <c>Language</c> column but keeping SEPARATE freshness stamps
-/// (<c>CreatedAt</c> vs <c>StructuredBuiltAt</c>), written by TWO services. Any invalidation that clears one
-/// surface can orphan the other's locale or freshness, and clearing the flat text without also resetting its
-/// companion guard (<c>SummaryUserEdited</c>/<c>At</c>) makes the automatic re-summary SKIP the row forever
-/// to "preserve" an edit that is now an empty string.
-///
-/// WHY IT CANNOT FIRE TODAY: that row is keyed on the SUMMARIZATION model, and <c>Summarization</c> is not in
-/// <see cref="AiTierPolicy.TieredTasks"/>, so a tier flip does not move the active model the structured gate
-/// compares against, so nothing is ever declared stale, so neither writer runs.
+/// It cannot fire while <c>Summarization</c> is outside <see cref="AiTierPolicy.TieredTasks"/>: a tier flip
+/// does not move the model the structured gate compares against, so nothing is declared stale.
 /// </summary>
 public class AiTierNonTriggeringTests
 {
-    /// <summary>Every column of the row, captured so a comparison is byte-for-byte rather than field-by-eye.</summary>
+    /// <summary>The row's content columns, captured so a comparison is exact rather than field-by-eye.</summary>
     private sealed record ChunkSummarySnapshot(
         string SummaryText,
         string? StructuredJson,
@@ -610,10 +558,9 @@ public class AiTierNonTriggeringTests
     }
 
     /// <summary>
-    /// Seeds a book on the THINKING tier whose single chapter already has a fully-populated ChunkSummary:
-    /// a USER-EDITED flat summary with its guard set, plus a fresh structured brief stamped with the active
-    /// Summarization model. Both surfaces are therefore live and mutually entangled, which is the state the
-    /// dual-surface trap is dangerous in.
+    /// Seeds a thinking-tier book whose first chapter has a fully populated ChunkSummary: a user-edited flat
+    /// summary with its guard set, plus a fresh structured brief stamped with the active Summarization model.
+    /// Both surfaces are live, the state the dual-surface trap is dangerous in.
     /// </summary>
     private static async Task<(Guid BookId, Guid ChapterId)> SeedDualSurfaceAsync(AppDbContext db)
     {
@@ -642,26 +589,14 @@ public class AiTierNonTriggeringTests
     }
 
     /// <summary>
-    /// THE DUAL-SURFACE NON-TRIGGERING PIN. All EIGHT content columns are byte-identical across a full round
-    /// of allowlisted work on a thinking-tier book - the heavy style-baseline build AND a direct structured
-    /// chapter-brief read, which is the exact call that would rebuild the row (and could hit the language-flip
-    /// clear branch) if Summarization were ever tiered.
-    ///
-    /// REVERSAL CONDITION - READ THIS BEFORE ADDING Summarization TO <see cref="AiTierPolicy.TieredTasks"/>.
-    /// The moment Summarization becomes tiered, this test SHOULD start failing, and the failure is real work,
-    /// not a test to relax:
-    ///   1. <c>ChapterBriefService.ActiveSummarizationModel</c> must become book-tier-aware in the same change
-    ///      that stamps <c>AiRequest.Tier</c> on <c>ComputeChapterBriefAsync</c>'s request - the same ATOMIC
-    ///      PAIRING p3-3 performed for LinguisticAnalysis. Half of it alone leaves every thinking-tier book's
-    ///      briefs permanently stale, at one Summarization call per chapter per access.
-    ///   2. The dual-surface reconciliation in <c>ChapterBriefService.LoadOrBuildChapterBriefAsync</c>
-    ///      (the language-flip branch that clears the flat <c>SummaryText</c>) and the mirrored clear in
-    ///      <c>BooksController</c>'s PUT-summary path become reachable on a tier flip. EVERY site that clears
-    ///      the flat text must ALSO reset <c>SummaryUserEdited</c> and <c>SummaryUserEditedAt</c> together, or
-    ///      the automatic re-summary skips the row forever to preserve an edit that is now an empty string and
-    ///      the re-derive endpoint answers 409.
-    ///   3. <c>BookSummaryBaseline.BuiltWithModel</c> (the L2 rollup) is keyed on the SAME Summarization model,
-    ///      so it becomes a fourth tier-invalidated entity and needs its own positive staleness test.
+    /// All eight content columns stay byte-identical across the baseline build and a chapter-brief read on a
+    /// thinking-tier book. REVERSAL CONDITION: adding Summarization to <see cref="AiTierPolicy.TieredTasks"/>
+    /// fails this test, and the failure is work, not a test to relax: (1) make
+    /// <c>ChapterBriefService.ActiveSummarizationModel</c> tier-aware in the change that stamps
+    /// <c>AiRequest.Tier</c> on <c>ComputeChapterBriefAsync</c>, or the briefs read permanently stale;
+    /// (2) the language-flip clears of <c>SummaryText</c> in <c>ChapterBriefService</c> become reachable, and
+    /// each must reset <c>SummaryUserEdited</c>/<c>At</c> with the text, or the re-summary skips the row
+    /// forever; (3) <c>BookSummaryBaseline.BuiltWithModel</c> (L2) needs its own positive staleness test.
     /// </summary>
     [Fact]
     public async Task ATierFlip_LeavesEveryChunkSummaryColumnByteIdentical()
@@ -672,11 +607,11 @@ public class AiTierNonTriggeringTests
 
         var before = await SnapshotAsync(db, chapterId);
 
-        // A full round of ALLOWLISTED work on this thinking-tier book.
+        // A full round of allowlisted work on this thinking-tier book.
         Assert.True((await provider.GetRequiredService<StyleBaselineService>()
             .BuildBookStyleBaselineAsync(bookId, AiTierTestHarness.Lang)).Ready);
 
-        // ... plus the read that would rebuild the row if the Summarization gate had moved.
+        // Plus the read that would rebuild the row if the Summarization gate had moved.
         var brief = await provider.GetRequiredService<ChapterBriefService>()
             .LoadOrBuildChapterBriefAsync(bookId, chapterId, AiTierTestHarness.Lang);
         Assert.NotNull(brief);
@@ -684,15 +619,15 @@ public class AiTierNonTriggeringTests
 
         Assert.Equal(before, await SnapshotAsync(db, chapterId));
 
-        // And no Summarization request was made at all - the row was not merely rewritten with equal values.
+        // No Summarization request at all: the row was not merely rewritten with equal values.
         Assert.DoesNotContain(captured, r => r.TaskType == AiTaskType.Summarization);
     }
 
     /// <summary>
-    /// THE USER-EDIT CLOBBER GUARD, asserted on its own because it is the half of the dual-surface trap with
-    /// the worst failure mode: the user's own prose is the authoritative flat summary, and a tier-driven clear
-    /// that reset the text without resetting the guard (or reset the guard without the text) leaves the row in
-    /// a state no later path can repair. A tier flip must not touch any of the three.
+    /// The user-edit guard, asserted on its own because it is the dual-surface half with the worst failure:
+    /// the user's prose is the authoritative flat summary, and a clear that reset the text without the guard
+    /// (or the guard without the text) leaves a row no later path can repair. A tier flip touches none of the
+    /// three.
     /// </summary>
     [Fact]
     public async Task ATierFlip_CannotClobberAUserEditedSummary_NorItsCompanionGuard()
@@ -706,7 +641,7 @@ public class AiTierNonTriggeringTests
         Assert.NotNull(before.SummaryUserEditedAt);
         Assert.False(string.IsNullOrWhiteSpace(before.SummaryText));
 
-        // Flip the tier BACK, so the book crosses the boundary in both directions during its lifetime.
+        // Flip the tier back and forth, so the book crosses the boundary in both directions.
         await AiTierTestHarness.SetTierAsync(db, bookId, AiTierPolicy.FastStoredValue);
         Assert.True((await provider.GetRequiredService<StyleBaselineService>()
             .BuildBookStyleBaselineAsync(bookId, AiTierTestHarness.Lang)).Ready);
@@ -726,9 +661,8 @@ public class AiTierNonTriggeringTests
     }
 
     /// <summary>
-    /// <c>BookSummaryBaseline</c> (keyed on Summarization) and <c>BookFinding</c> (keyed on BookReview) are the
-    /// two provenance entities p3-1 put explicitly OUT of the GO'd scope. Assert they are untouched rather
-    /// than modifying them - a tier flip that quietly restamped either would mean the allowlist leaked.
+    /// <c>BookSummaryBaseline</c> (keyed on Summarization) and <c>BookFinding</c> (keyed on BookReview) are
+    /// outside the tier's scope; a tier flip that restamped either would mean the allowlist leaked.
     /// </summary>
     [Fact]
     public async Task ATierFlip_LeavesBookSummaryBaselineAndBookFindingUntouched()
@@ -773,11 +707,10 @@ public class AiTierNonTriggeringTests
     }
 
     /// <summary>
-    /// THE REASON the tests above pass, stated as a property of the SHIPPED config rather than of the test
-    /// harness. The Summarization and BookReview active models - the comparison targets behind
-    /// <c>ChunkSummary</c>, <c>BookSummaryBaseline</c> and <c>BookFinding</c> - are identical on both tiers,
-    /// because neither task is allowlisted. If this ever goes red, the byte-identity tests above are no longer
-    /// guaranteed by construction and their reversal condition has come due.
+    /// Why the tests above pass, as a property of the shipped config rather than the harness: the
+    /// Summarization and BookReview active models, behind <c>ChunkSummary</c>, <c>BookSummaryBaseline</c>
+    /// and <c>BookFinding</c>, are identical on both tiers because neither task is allowlisted. If this goes
+    /// red, the reversal condition on the byte-identity test above has come due.
     /// </summary>
     [Fact]
     public void TheProvenanceKeysOutsideTheAllowlist_AreTierInvariant_InTheShippedConfig()
@@ -797,13 +730,11 @@ public class AiTierNonTriggeringTests
     }
 
     /// <summary>
-    /// The whole-book CONTEXT BUDGET is a second, non-staleness blast radius p3-1 flagged (§6 correction 1):
-    /// <c>BookContextAssembler</c> builds the <c>{Provider}_{TaskType}</c> tuning key from the RESOLVED
-    /// PROVIDER, so a tier that moves the provider can move num_ctx and the output reservation with it.
-    /// <c>AssembleAsync</c> still sizes at <see cref="AiTier.Fast"/>, which is currently INERT because the
-    /// shipped Ollama and OpenRouter LinguisticAnalysis entries declare the SAME window and the SAME output
-    /// cap. That is a fact about the config, not a guarantee, so it is pinned: if it goes red, the book-scope
-    /// assembly path must start threading the book's tier before the tier can ship for that scope.
+    /// <c>BookContextAssembler</c> builds the <c>{Provider}_{TaskType}</c> tuning key from the resolved
+    /// provider, so a tier that moves the provider can move num_ctx and the output reservation. The
+    /// whole-book assembly sizes at <see cref="AiTier.Fast"/>, which is inert only because the shipped Ollama
+    /// and OpenRouter LinguisticAnalysis entries declare the same window and output cap. If this goes red,
+    /// the book-scope assembly must thread the book's tier before the tier can ship for that scope.
     /// </summary>
     [Fact]
     public void TheWholeBookBudget_IsUnmovedByTheTier_AtTheShippedValues()
@@ -818,7 +749,7 @@ public class AiTierNonTriggeringTests
             BookContextAssembler.ResolveOutputReserveForTask(opt, task, language: null, AiTier.Fast),
             BookContextAssembler.ResolveOutputReserveForTask(opt, task, language: null, AiTier.Thinking));
 
-        // Not vacuous: the tier really does move the ROUTE for this task in the shipped config.
+        // Not vacuous: the tier does move the route for this task in the shipped config.
         Assert.NotEqual(
             LinguisticModelResolver.ResolveForTask(opt, task, language: null, AiTier.Fast),
             LinguisticModelResolver.ResolveForTask(opt, task, language: null, AiTier.Thinking));
@@ -826,26 +757,13 @@ public class AiTierNonTriggeringTests
 }
 
 /// <summary>
-/// PROOFREAD'S ZERO STALENESS IMPACT (model-tier-fast-thinking plan, p3-3 item 4).
+/// Proofread has no provenance cache, so a tier flip invalidates nothing of it. Its only model stamp, the
+/// model-name column on <c>AnalysisResult</c> and <c>AnalysisRunLog</c>, is written for diagnostics and
+/// compared by nothing: no Proofread freshness gate, rebuild or staleness DTO. A freshness gate keyed on that
+/// column turns this test red, because it is a per-run string (the constant <c>"chunked"</c> on both chunked
+/// paths, <c>"stream"</c> on the streaming one) and cannot be a cross-model provenance key.
 ///
-/// Half the GO'd scope is invalidation-free, and that is a load-bearing part of why per-book scope was safe
-/// to choose (p3-1 §1e): Proofread has NO provenance cache. Its only model stamp is
-/// <c>AnalysisResult.ModelName</c> / <c>AnalysisRunLog.ModelName</c>, which is written for display and
-/// compared by NOTHING - there is no Proofread freshness gate, no Proofread rebuild, and no Proofread
-/// staleness DTO.
-///
-/// This test exists so that stops being an observation somebody made once. Adding a freshness gate keyed on
-/// <c>ModelName</c> - the natural thing to reach for the next time someone wants Proofread results
-/// invalidated - turns it RED, which forces the author to notice that <c>ModelName</c> is a per-RUN string
-/// (it is literally the constant <c>"chunked"</c> on both chunked paths, and <c>"stream"</c> on the streaming
-/// one) and is therefore unusable as a cross-model provenance key without first giving Proofread a real one.
-///
-/// TIER-UX-REWORK UPDATE (widened scope): <c>ModelName</c> now has NO reader at all. It used to have exactly
-/// one - a DTO projection in <c>AnalysisController</c> - which put the raw provider:model string on the wire,
-/// where the run tab rendered it beside the result heading as e.g. "ספרותי (Ollama:gemma4:12b)". That
-/// projection is gone: model identity is internal IP and stops at the wire. The column is still WRITTEN, for
-/// diagnostics, so the guard below still has real writers to watch. See
-/// <c>AiTierResultSurfaceDeidentificationTests</c> for the contract test that keeps it off the payload.
+/// Model identity is internal: <c>AiTierResultSurfaceDeidentificationTests</c> keeps it off the payload.
 /// </summary>
 public class AiTierProofreadProvenanceTests
 {
@@ -859,9 +777,7 @@ public class AiTierProofreadProvenanceTests
         ["Data/AppDbContext.cs"] = "the EF column configuration",
         ["Services/Ai/AiAnalysisService.cs"] = "a writer",
         ["Services/Analysis/UnifiedAnalysisService.cs"] = "the writers"
-        // Controllers/AnalysisController.cs is deliberately ABSENT: the DTO projection that used to read
-        // ModelName was removed when the result surface was de-identified. Re-adding the file here means
-        // re-adding a reader, which is exactly the change this list exists to make somebody justify.
+        // No controller is listed: adding one adds a reader that puts model identity on the wire.
     };
 
     /// <summary>Comparison shapes that would turn a display string into a freshness key.</summary>
@@ -889,9 +805,8 @@ public class AiTierProofreadProvenanceTests
                     "need Proofread invalidation, give Proofread a real BuiltWithModel-style stamp first, " +
                     "then add the file here.");
 
-            // Strip the comment tail before shape-matching: the writers carry explanatory comments that
-            // legitimately spell "ModelName" next to an unrelated `==` (e.g. the jobId note beside the
-            // chunked write), and flagging prose would make this guard noise rather than signal.
+            // Strip the comment tail before shape-matching: the writers' comments name the column next to an
+            // unrelated `==`, and flagging prose would make this guard noise.
             var code = StripCommentTail(line);
             if (!code.Contains("ModelName", StringComparison.Ordinal))
                 continue;
@@ -911,20 +826,18 @@ public class AiTierProofreadProvenanceTests
 
         Assert.True(offenders.Count == 0, string.Join(Environment.NewLine, offenders));
 
-        // Guard the guard: if the scan found nothing it would pass vacuously. Anchored on the declaration and
-        // on a WRITER - the former single reader (AnalysisController's DTO projection) is gone, so asserting
-        // on it would now be asserting the leak back into existence.
+        // A scan that found nothing would pass vacuously, so it is anchored on the declaration and a writer.
         Assert.Contains("Models/AnalysisResult.cs", seenFiles);
         Assert.Contains("Services/Ai/AiAnalysisService.cs", seenFiles);
 
-        // The reader really is gone, not merely renamed: no controller may mention ModelName at all.
+        // No controller may mention the column: model identity stops at the wire.
         Assert.DoesNotContain(seenFiles, f => f.StartsWith("Controllers/", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
-    /// Every non-generated C# line of the API project, as (repo-relative path with forward slashes, 1-based
-    /// line number, text). Migrations are excluded: they are EF-generated snapshots of every entity, so they
-    /// mention every column and say nothing about who consumes it.
+    /// Every non-generated C# line of the API project, as (project-relative path with forward slashes,
+    /// 1-based line number, text). Migrations are excluded: they are EF-generated snapshots of every entity,
+    /// so they mention every column and say nothing about who consumes it.
     /// </summary>
     private static IEnumerable<(string RelativePath, int LineNumber, string Line)> ApiSourceLines()
     {

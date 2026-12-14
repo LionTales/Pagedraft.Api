@@ -23,18 +23,13 @@ using static Pagedraft.Api.Tests.BookReviewTestHelpers;
 namespace Pagedraft.Api.Tests;
 
 /// <summary>
-/// Controller-surface tests for the whole-book review REST endpoints on <see cref="BooksController"/>
-/// (wb2-c03): POST review (build dispatch / BriefsMissing guidance / no-op), GET review/status, GET
-/// review/findings, and PATCH review/findings/{id}/status (open→acknowledged→dismissed→done, idempotent,
-/// invalid → BadRequest). Mirrors <see cref="BookReviewServiceTests"/> conventions: a real in-memory DB and
-/// a MOCKED <see cref="IAiRouter"/> (no live model), with the full assembler chain wired so seeded structured
-/// briefs flow into the review build.
+/// Controller-surface tests for the whole-book review REST endpoints on <see cref="BooksController"/>: a real
+/// in-memory DB and a MOCKED <see cref="IAiRouter"/> (no live model), with the full assembler chain wired so
+/// seeded structured briefs flow into the review build.
 /// </summary>
 public class BooksReviewControllerTests
 {
 
-
-    // ─── POST review: dispatch returns a pollable jobId ───────────────────────────────────────────
 
     [Fact]
     public async Task BuildBookReview_FreshBook_ReturnsPollableJobId()
@@ -62,8 +57,6 @@ public class BooksReviewControllerTests
         Assert.Equal(nameof(AnalysisType.BookReview), progress.AnalysisType);
         Assert.Equal(nameof(AnalysisScope.Book), progress.Scope);
     }
-
-    // ─── POST review: briefs-missing surfaces guidance, spends no model calls ──────────────────────
 
     [Fact]
     public async Task BuildBookReview_NoBriefs_SurfacesBriefsMissingGuidance_NoLlmCalls()
@@ -93,8 +86,6 @@ public class BooksReviewControllerTests
         routerMock.Verify(r => r.CompleteAsync(It.IsAny<AiRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // ─── POST review: a fresh existing review is a no-op ──────────────────────────────────────────
-
     [Fact]
     public async Task BuildBookReview_AlreadyFresh_ReturnsNoOpReady()
     {
@@ -118,8 +109,6 @@ public class BooksReviewControllerTests
         Assert.False(response.BriefsMissing);
         Assert.Equal(6, response.FindingCount); // one finding per dimension
     }
-
-    // ─── GET review/status: shape after a build ───────────────────────────────────────────────────
 
     [Fact]
     public async Task GetBookReviewStatus_AfterBuild_ReportsCoverageShape()
@@ -147,10 +136,9 @@ public class BooksReviewControllerTests
         Assert.True(status.Ready);
         Assert.NotNull(status.LastUpdatedAt);
 
-        // data-c01 coverage provenance on the status DTO: the probe reports the PERSISTED BookReviewCoverage
-        // row (not the live chapter count). This legacy per-dimension build reviews the whole book, so it
-        // persists honest FULL coverage (reviewed == total == 2 chapters seeded); the build-time-only shape
-        // stays at 0/false (those precise counts ride on BookReviewBuildResult, not the cached status probe).
+        // The probe reports the PERSISTED BookReviewCoverage row, not the live chapter count. A per-dimension
+        // build reviews the whole book, so it persists full coverage (reviewed == total == 2 chapters seeded);
+        // the build-time-only fields stay 0/false (they ride on BookReviewBuildResult, not the status probe).
         Assert.Equal(2, status.ChaptersTotal);
         Assert.Equal(2, status.ChaptersReviewed);
         Assert.Equal(0, status.WindowCount);
@@ -159,7 +147,6 @@ public class BooksReviewControllerTests
         Assert.Equal(0, status.FailedWindows);
     }
 
-    // ─── GET review/status: the new coverage fields serialize as the camelCase names wb4-f01 mirrors ─────
     [Fact]
     public async Task GetBookReviewStatus_SerializesCoverageFields_CamelCase()
     {
@@ -175,9 +162,8 @@ public class BooksReviewControllerTests
         var ok = Assert.IsType<OkObjectResult>(action.Result);
         var status = Assert.IsType<BookReviewStatusDto>(ok.Value);
 
-        // Serialize with the SAME default policy the API uses (System.Text.Json camelCase) and assert the exact
-        // camelCase property names the FE (wb4-f01) reads. This is the FE-contract guard: a rename here breaks
-        // the mirror silently otherwise.
+        // Serialize with the API's default policy (System.Text.Json camelCase) and assert the exact property
+        // names the FE reads: a rename here breaks the FE contract silently.
         var json = System.Text.Json.JsonSerializer.Serialize(status,
             new System.Text.Json.JsonSerializerOptions
             {
@@ -193,9 +179,6 @@ public class BooksReviewControllerTests
         Assert.Equal(0, root.GetProperty("failedWindows").GetInt32());
     }
 
-    // ─── GET review/status: a PERSISTED PARTIAL coverage row surfaces as reviewed < total on the DTO (data-c01
-    //         reload-honest path at the controller boundary — the probe reads the persisted row, not the live
-    //         chapter count, so a partial build stays honest across a reload). ─────────────────────────────────
     [Fact]
     public async Task GetBookReviewStatus_PersistedPartialCoverage_ReportsReviewedBelowTotal()
     {
@@ -206,9 +189,9 @@ public class BooksReviewControllerTests
         var svc = provider.GetRequiredService<BookReviewService>();
         await svc.BuildBookReviewAsync(bookId, "he");
 
-        // Simulate a build that persisted PARTIAL coverage (e.g. one window failed): overwrite the coverage row
-        // with reviewed < total, mirroring what a partial windowed build would persist. The status probe must
-        // report THIS persisted value, not the live chapter count (which would dishonestly claim 4/4).
+        // Simulate a build that persisted PARTIAL coverage (e.g. one window failed) by overwriting the coverage
+        // row with reviewed < total. The status probe must report THIS persisted value across a reload, not the
+        // live chapter count (which would claim 4/4).
         var coverage = await db.BookReviewCoverages.SingleAsync(c => c.BookId == bookId && c.Language == "he");
         coverage.ChaptersReviewed = 3;
         coverage.ChaptersTotal = 4;
@@ -235,8 +218,6 @@ public class BooksReviewControllerTests
         var action = await controller.GetBookReviewStatus(Guid.NewGuid(), "he", CancellationToken.None);
         Assert.IsType<NotFoundResult>(action.Result);
     }
-
-    // ─── GET review/findings: list + dimension scores ─────────────────────────────────────────────
 
     [Fact]
     public async Task GetBookReviewFindings_AfterBuild_ReturnsFindingsAndScores()
@@ -273,8 +254,6 @@ public class BooksReviewControllerTests
         var plotFinding = dto.Findings.First(f => f.Dimension == "plot");
         Assert.NotEmpty(plotFinding.ChapterAnchors);
     }
-
-    // ─── PATCH status: persists open→acknowledged→dismissed→done AND is idempotent ─────────────────
 
     [Fact]
     public async Task UpdateFindingStatus_PersistsTransitions_AndIsIdempotent()
@@ -357,8 +336,6 @@ public class BooksReviewControllerTests
         Assert.IsType<NotFoundResult>(action.Result);
     }
 
-    // ─── Helpers ──────────────────────────────────────────────────────────────────────────────────
-
     private static void AssertFindingStatus(ActionResult<BookFindingDto> action, string expected)
     {
         var ok = Assert.IsType<OkObjectResult>(action.Result);
@@ -431,10 +408,9 @@ public class BooksReviewControllerTests
                 return new AiResponse { Content = content, Model = ActiveModel, Provider = "test-provider" };
             });
         services.AddSingleton(routerMock.Object);
-        // These controller-surface tests drive the per-dimension mock (keyed on the per-dimension prompt's
-        // `"dimension": "{dim}"` token), so pin the per-dimension fan-out. The single-combined default is
-        // covered directly in BookReviewServiceTests; here the strategy is irrelevant to what is asserted
-        // (dispatch / no-op / status / findings / PATCH), so keep the six-call mock these tests were built on.
+        // The mock keys on the per-dimension prompt's `"dimension": "{dim}"` token, so pin the per-dimension
+        // fan-out (the FindingCount assertions depend on it); BookReviewServiceTests covers the single-combined
+        // default.
         services.Configure<AiOptions>(o => o.BookReviewSingleCombined = false);
 
         services.AddScoped<ChapterBriefService>();

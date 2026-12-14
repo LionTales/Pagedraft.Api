@@ -5,24 +5,19 @@ using System.Linq;
 namespace Pagedraft.Api.Tests.LanguageEngine;
 
 /// <summary>
-/// Which of the THREE proofread prompt surfaces a standing case is measured on. The proofread corpus
-/// spans all three, their numbers are not comparable to each other, and every aggregate reported
-/// against the corpus has to say which surface it measured.
+/// Which of the THREE proofread prompt surfaces a standing case is measured on: the one surface
+/// vocabulary for the whole corpus. Their numbers are not comparable to each other, so every aggregate
+/// reported against the corpus has to say which surface it measured.
 ///
-/// PUBLIC, unlike the rest of this file, for exactly one reason: <c>ChunkedAgreementFixture</c> is a
-/// public record at the assembly root that carries this enum as a property, and C# forbids a public
-/// member typed by an internal enum. c1 tagged its fixtures with a SEPARATE
-/// <c>ChunkedAgreementSurface</c> enum precisely because this one had only two buckets and
-/// <see cref="GoldPromptSurfaces.Split"/> would have dropped a third-surface record out of both
-/// per-surface aggregates; c3 widened this enum to three and RETIRED that duplicate, so there is one
-/// surface vocabulary for the whole corpus rather than two that can drift apart.
+/// PUBLIC, unlike the rest of this file, because <c>ChunkedAgreementFixture</c> is a public record that
+/// carries this enum as a property, and C# forbids a public member typed by an internal enum.
 /// </summary>
 public enum GoldPromptSurface
 {
     /// <summary>
     /// The caller leaves <c>AiRequest.Instruction</c> null and the router sends the SHORT legacy
-    /// pipeline instruction (<c>PromptFactory.GetPrompt(Proofread, lang)</c>) ALONE. This is the
-    /// historical harness surface every pre-2026-08-02 gold number was measured on.
+    /// pipeline instruction (<c>PromptFactory.GetPrompt(Proofread, lang)</c>) ALONE: the legacy harness
+    /// surface.
     /// </summary>
     ShortPipelineOnly,
 
@@ -34,29 +29,20 @@ public enum GoldPromptSurface
     ProductionLongPlusShort,
 
     /// <summary>
-    /// The PER-CHUNK production surface (added by c3 when it promoted c1's chunked corpus): ONE model
-    /// call per chunk, each instruction built by
-    /// <c>PromptFactory.BuildProofreadChunkPrompt(language, characters, overlapPrefix)</c> - so it also
-    /// carries a <c>[CONTEXT_BEFORE]</c> overlap for every chunk after the first - and each input
-    /// wrapped in <c>[TEXT_TO_CORRECT]...[/TEXT_TO_CORRECT]</c>. Reached only when the input's word
-    /// count EXCEEDS the language-keyed chunk target, so a case rides it as a consequence of its
-    /// LENGTH rather than of anything the case declares.
-    ///
-    /// NOT comparable to <see cref="ProductionLongPlusShort"/> even though the instruction bodies
-    /// coincide for a first chunk: the model sees a wrapped fragment of a document plus an overlap it
-    /// is told not to correct, not a whole short passage. That is the entire regime difference the
-    /// chunked corpus exists to measure.
+    /// The PER-CHUNK production surface: ONE call per chunk, each instruction built by
+    /// <c>PromptFactory.BuildProofreadChunkPrompt(language, characters, overlapPrefix)</c> (a
+    /// <c>[CONTEXT_BEFORE]</c> overlap on every chunk after the first), each input wrapped in
+    /// <c>[TEXT_TO_CORRECT]...[/TEXT_TO_CORRECT]</c>. Reached only when the input's word count EXCEEDS
+    /// the language-keyed chunk target, so a case rides it by its LENGTH. Not comparable to
+    /// <see cref="ProductionLongPlusShort"/>: the model sees a wrapped fragment plus an overlap it is
+    /// told not to correct, not a whole passage.
     /// </summary>
     ChunkedPerChunk
 }
 
-/// <summary>
-/// One gold case's scoring outcome, tagged with the prompt surface it rode. The scorer emits one of
-/// these per case so a single model pass can be aggregated MULTIPLE ways (short-only / production /
-/// all) without re-running the model, which would double the cost of every GPU sweep.
-/// </summary>
+/// <summary>One gold case's scoring outcome, tagged with its prompt surface so one model pass can be
+/// aggregated per surface and in total without re-running the model.</summary>
 /// <param name="Id">Gold case id (diagnostics only; not read by the aggregation).</param>
-/// <param name="Surface">Which prompt surface this case was sent on.</param>
 /// <param name="Expected">Expected corrections declared by the case (recall denominator).</param>
 /// <param name="Produced">Corrections the production diff extracted from the model output.</param>
 /// <param name="Matched">Produced corrections that matched an expected one.</param>
@@ -66,7 +52,6 @@ public enum GoldPromptSurface
 /// <param name="InputTokens">Provider-reported input tokens (cloud providers only).</param>
 /// <param name="OutputTokens">Provider-reported output tokens (cloud providers only).</param>
 /// <param name="OverreachEdits">Produced corrections that hit one of the case's forbidden edits.</param>
-/// <param name="DeclaresForbidden">The case declares at least one forbidden edit.</param>
 /// <param name="OverreachHit">The case tripped at least one forbidden edit.</param>
 internal readonly record struct GoldCaseScore(
     string Id,
@@ -85,9 +70,8 @@ internal readonly record struct GoldCaseScore(
 
 /// <summary>
 /// The four aggregates one scoring pass yields: each of the THREE surfaces on its own, plus the MIXED
-/// total over everything. <see cref="All"/> is deliberately kept, because it is what the harness
-/// historically printed, but it blends non-comparable prompt surfaces and is therefore not a figure
-/// any model comparison may be read off. Callers must label it as such.
+/// total over everything. <see cref="All"/> blends non-comparable prompt surfaces, so no model
+/// comparison may be read off it; callers must label it as such.
 /// </summary>
 internal readonly record struct SurfaceSplitScores(
     ProofreadQualityTests.ModelScore ShortOnly, int ShortOnlyCases,
@@ -101,14 +85,10 @@ internal readonly record struct SurfaceSplitScores(
 
     /// <summary>
     /// True when the scored set rides ONE surface only (an id-subsetted bake-off, or the English gold,
-    /// where no case carries a character register). In that case <see cref="All"/> is identical to the
-    /// populated subset and printing it as a separate "mixed" block would be noise, not information.
-    ///
-    /// An EMPTY record set also reports true (no surface is populated), which is vacuously right but
-    /// is NOT a shape the two consumers can reach: both return early when the gold loads or subsets to
-    /// zero cases, and the scorer emits exactly one record per case including the error path, so an
-    /// empty record set implies an empty case set. A caller that does not have that guarantee must
-    /// check the case count itself rather than read this flag as "one surface is populated".
+    /// where no case carries a character register); <see cref="All"/> then equals the populated subset.
+    /// An EMPTY record set also reports true. Both consumers return early on zero cases and the scorer
+    /// emits one record per case, error path included, so a caller without that guarantee must check
+    /// the case count itself rather than read this as "one surface is populated".
     /// </summary>
     public bool IsSingleSurface => PopulatedSurfaces <= 1;
 
@@ -123,21 +103,17 @@ internal readonly record struct SurfaceSplitScores(
 }
 
 /// <summary>
-/// The ONE place the proofread gold is partitioned by prompt surface, and the ONE place a scored pass
-/// is aggregated per surface.
+/// Partitions the proofread gold by prompt surface and aggregates a scored pass per surface.
+/// <c>proofread-gold.json</c> holds cases on two prompt surfaces (see <see cref="GoldPromptSurface"/>),
+/// and one blended aggregate over both makes the headline number unreproducible and silently changes
+/// the corpus a model-ship decision is read off, so both consumers (the single-model Fact and the
+/// bake-off table) report per surface.
 ///
-/// WHY THIS EXISTS: <c>proofread-gold.json</c> holds cases on two different prompt surfaces (see
-/// <see cref="GoldPromptSurface"/>). Reporting a single blended aggregate over both makes the headline
-/// number unreproducible and silently changes the corpus a model-ship decision is read off. Both
-/// consumers (the single-model Fact and the bake-off table) therefore report per surface.
-///
-/// DERIVED, NOT ENCODED: <see cref="SurfaceOf"/> reads the SAME condition
-/// <c>ProofreadQualityTests.BuildGoldRequest</c> branches on (<c>CharacterRegister is { Length: &gt; 0 }</c>),
-/// so a future register-carrying case lands on the right side no matter what its id looks like. Never
-/// replace this with an id-prefix allowlist, a substring match on "agree-", or a positional split:
-/// those encode today's population instead of deriving the surface, and would silently drift from the
-/// request builder. <c>ProofreadAgreementGoldTests</c> pins the agreement by calling BOTH functions
-/// for every gold case.
+/// <see cref="SurfaceOf"/> reads the SAME condition <c>ProofreadQualityTests.BuildGoldRequest</c>
+/// branches on (<c>CharacterRegister is { Length: &gt; 0 }</c>). Never replace it with an id-prefix
+/// allowlist, a substring match on "agree-" or a positional split: those encode today's population
+/// and drift from the request builder. <c>ProofreadAgreementGoldTests</c> pins the agreement by calling
+/// BOTH functions for every gold case.
 /// </summary>
 internal static class GoldPromptSurfaces
 {
@@ -151,18 +127,12 @@ internal static class GoldPromptSurfaces
             : GoldPromptSurface.ShortPipelineOnly;
 
     /// <summary>
-    /// The prompt surface a CHUNKED-AGREEMENT fixture is sent on, DERIVED from the routing rule rather
-    /// than read off the fixture's own <c>Surface</c> tag.
-    ///
-    /// <c>UnifiedAnalysisService.RunAsync</c> branches on
-    /// <c>WordCount(context.TargetText) &gt; ProofreadChunkTargetWordsFor(opts, language)</c>
-    /// (UnifiedAnalysisService.cs:401): above the language-keyed target the input is chunked and every
-    /// chunk rides <see cref="GoldPromptSurface.ChunkedPerChunk"/>; at or below it the whole input goes
-    /// out in ONE call on <see cref="GoldPromptSurface.ProductionLongPlusShort"/>. Nothing the fixture
-    /// DECLARES enters into it - which is exactly why the declared tag has to be checked against this,
-    /// the same way <c>ProofreadAgreementGoldTests</c> checks the gold partition against the real
-    /// <c>BuildGoldRequest</c>. A fixture that grows or shrinks past the threshold changes surface
-    /// silently otherwise, and its floor stops meaning what it says.
+    /// The surface a CHUNKED-AGREEMENT fixture is sent on, DERIVED from the routing rule, not read off its
+    /// <c>Surface</c> tag: <c>UnifiedAnalysisService.RunAsync</c> chunks a proofread whose word count
+    /// EXCEEDS <c>ProofreadChunkTargetWordsFor</c> (<see cref="GoldPromptSurface.ChunkedPerChunk"/>) and
+    /// sends one at or below it in ONE call (<see cref="GoldPromptSurface.ProductionLongPlusShort"/>).
+    /// The declared tag is checked against this because a fixture that grows or shrinks past the
+    /// threshold changes surface silently, and its floor stops meaning what it says.
     /// </summary>
     internal static GoldPromptSurface DerivedSurfaceOf(ChunkedAgreementFixture fixture) =>
         ChunkedAgreementHarness.WordCount(ChunkedAgreementHarness.ProductionTargetText(fixture)) >
@@ -176,9 +146,7 @@ internal static class GoldPromptSurfaces
         cases.Where(c => SurfaceOf(c) == surface).ToArray();
 
     /// <summary>
-    /// Sum per-case records into the aggregate the harness reports. Every field is a plain sum or
-    /// count of the per-case records, which is exactly what the scorer's running totals used to be,
-    /// so the resulting <c>ModelScore</c> over the FULL record set is identical to the pre-split one.
+    /// Sum per-case records into the aggregate the harness reports; every field is a plain sum or count.
     /// An EMPTY record set aggregates to all-zero, and every derived rate on <c>ModelScore</c> guards
     /// its denominator, so an empty subset yields 0.0 rates and "n/a" precision rather than NaN.
     /// </summary>
@@ -200,32 +168,21 @@ internal static class GoldPromptSurfaces
     }
 
     /// <summary>
-    /// Every surface, in report order. Derived from the enum itself, so a fourth surface added later
-    /// reaches every caller that loops over this instead of hand-listing the buckets.
+    /// Every surface, in report order, derived from the enum so a new surface reaches every caller that
+    /// loops over this.
     ///
-    /// IMMUTABLE, AND THAT IS LOAD-BEARING. This briefly carried a setter so one test could widen the
-    /// list to simulate a "declared but unbucketed" surface. xUnit runs test CLASSES in parallel (this
-    /// assembly disables it for exactly one named collection and nowhere else), and
-    /// <c>ProofreadStandingFloorTests</c> and <c>ChunkedAgreementFixtureTests</c> both READ this while
-    /// that window was open - MEASURED: widening the window made
-    /// <c>TheStandingCorpus_SpansAllThreeSurfaces_*</c> throw from <see cref="Describe"/> and
-    /// <c>EveryMetricFloor_StatesItsSurfaceAndSubset_*</c> fail on "NO standing metric bar sits on 999".
-    /// A <c>finally</c> does not close that; the scenario is exercised through
-    /// <see cref="OrphanLabels"/> instead, which takes its bucket set as a parameter and needs no
-    /// mutable global at all.
+    /// IMMUTABLE on purpose: xUnit runs test classes in parallel and several of them read this, so a test
+    /// that widened it, even restored in a <c>finally</c>, breaks them mid-run. Exercise an unbucketed
+    /// surface through <see cref="OrphanLabels"/> instead.
     /// </summary>
     internal static IReadOnlyList<GoldPromptSurface> AllSurfaces { get; } =
         Enum.GetValues<GoldPromptSurface>();
 
     /// <summary>
-    /// The surfaces <see cref="Split"/> actually buckets - kept as an EXPLICIT set rather than derived
-    /// from <see cref="AllSurfaces"/>, on purpose. <c>AllSurfaces</c> is every DECLARED enum member;
-    /// this is every member with a bucket below. The two are meant to drift apart for exactly one
-    /// version: the day a fourth surface is added to <c>GoldPromptSurface</c> without a matching
-    /// bucket here. If this set were <c>AllSurfaces</c> instead, the orphan-detection below would
-    /// never name that new member - it IS declared, so it would pass a <c>!AllSurfaces.Contains(...)</c>
-    /// filter, and the throw that fires from the count mismatch would report an empty offender list.
-    /// Do not "simplify" this back to <c>AllSurfaces</c>; that is the bug this set exists to fix.
+    /// The surfaces <see cref="Split"/> buckets, kept EXPLICIT rather than derived from
+    /// <see cref="AllSurfaces"/>. When a surface is added to <c>GoldPromptSurface</c> without a bucket,
+    /// the orphan check must name it; filtering on <c>AllSurfaces</c> would let that declared member
+    /// through and the throw would report an empty offender list.
     /// </summary>
     private static readonly HashSet<GoldPromptSurface> BucketedSurfaces = new()
     {
@@ -237,14 +194,9 @@ internal static class GoldPromptSurfaces
     /// <summary>
     /// The offenders <see cref="Split"/> names when its bucket count and its record count disagree:
     /// every record whose surface is in NONE of <paramref name="bucketed"/>, labelled
-    /// <c>{id} [{numeric surface}]</c> and de-duplicated.
-    ///
-    /// TAKES THE BUCKET SET AS A PARAMETER so the derivation can be exercised against a set that
-    /// deliberately omits a REAL declared surface - the "a fourth member was added to the enum but not
-    /// to Split" scenario, which is the one the old <c>!AllSurfaces.Contains(...)</c> filter got wrong
-    /// (a declared member passes that filter, so the throw fired with an EMPTY offender list). Testing
-    /// it by mutating <see cref="AllSurfaces"/> would need a shared mutable global and races with the
-    /// other classes that read it; see that property's remarks.
+    /// <c>{id} [{numeric surface}]</c> and de-duplicated. The bucket set is a parameter so a test can
+    /// omit a REAL declared surface (a member added to the enum but not to Split) without mutating
+    /// <see cref="AllSurfaces"/>.
     /// </summary>
     internal static string[] OrphanLabels(
         IEnumerable<GoldCaseScore> records, IReadOnlySet<GoldPromptSurface> bucketed) =>
@@ -255,15 +207,12 @@ internal static class GoldPromptSurfaces
             .ToArray();
 
     /// <summary>
-    /// Partition ONE scored pass into its per-surface aggregates plus the mixed total. No second model
-    /// pass: the records were produced by a single run and are only grouped here.
+    /// Partition ONE scored pass into its per-surface aggregates plus the mixed total; the records are
+    /// only grouped, never re-scored.
     ///
-    /// THROWS rather than silently dropping a record whose surface matches no bucket. That is the whole
-    /// hazard this split exists to prevent, and c1 named it explicitly when it declined to fold the
-    /// chunked corpus into a TWO-bucket split: a record that falls out of every per-surface aggregate
-    /// still lands in <see cref="SurfaceSplitScores.All"/>, so the mixed block silently grows while no
-    /// per-surface block moves - a corpus change that looks like a model change. Making it an exception
-    /// (not just a test) means no caller can reach that state at all.
+    /// THROWS on a record whose surface matches no bucket: such a record still lands in
+    /// <see cref="SurfaceSplitScores.All"/>, so the mixed block would grow while no per-surface block
+    /// moves, a corpus change that looks like a model change.
     /// </summary>
     internal static SurfaceSplitScores Split(IEnumerable<GoldCaseScore> records)
     {
