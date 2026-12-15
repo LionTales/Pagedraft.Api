@@ -1224,8 +1224,9 @@ gap they addressed); the rest remain open.
   `dotnet test --filter "FullyQualifiedName~DynamicTermRepair"` intended to run the DETERMINISTIC
   `DynamicTermRepairServiceTests` ALSO matches the live diagnostic. Scope the deterministic filter to
   `~DynamicTermRepairServiceTests|~ForeignRunClassifier|~LatinInHebrew` (mirrors the existing BookReview
-  test-filter GPU trap). The diagnostics self-skip when Ollama is unreachable and report BLOCKED (never fake)
-  when the cloud tier is unreachable, so they are safe in CI - but the filter naming is the trap.
+  test-filter GPU trap). The diagnostics skip unless `PAGEDRAFT_RUN_LIVE_DIAGNOSTICS=1` is set, skip when Ollama is
+  unreachable and report BLOCKED (never fake) when the cloud tier is unreachable, so they are safe in CI -
+  but with the opt-in set, the filter naming is the trap.
 - **Precision-gate-with-multi-run-variance discipline.** When an LLM-backed decision straddles the
   acceptance bar, a single run is not evidence - report raw counts over N back-to-back runs and certify on the
   DISTRIBUTION, not one draw. d6 caught a 94%-looking "PASS" draw that was really a median-89% FAIL.

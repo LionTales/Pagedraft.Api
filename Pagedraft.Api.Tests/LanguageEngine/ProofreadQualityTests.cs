@@ -346,7 +346,7 @@ public class ProofreadQualityTests
 
         Assert.True(failures.Count == 0,
             $"THE STANDING FLOOR DID NOT HOLD on the gold surfaces ({failures.Count} finding(s)). Each one " +
-            "is a bar g1 measured on " + ProofreadStandingFloor.MeasuredOnProvider + " / " +
+            "is a bar measured on " + ProofreadStandingFloor.MeasuredOnProvider + " / " +
             ProofreadStandingFloor.MeasuredOnModel + " that this run no longer meets:\n\n  " +
             string.Join("\n\n  ", failures));
 
