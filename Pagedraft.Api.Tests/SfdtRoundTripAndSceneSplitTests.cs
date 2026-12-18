@@ -190,6 +190,50 @@ public class SfdtRoundTripAndSceneSplitTests
     }
 
     [Fact]
+    public void Import_FootnoteHoldingAHyperlink_StillConvertsWithItsText()
+    {
+        // The per-chapter package carries a note's content but not the relationship targets its links
+        // and images point at, exactly as for the chapter body. A note with a link must still import.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("משפט עם הערה")),
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.FootnoteReference { Id = 1 }))));
+            var notesPart = main.AddNewPart<DocumentFormat.OpenXml.Packaging.FootnotesPart>();
+            var link = notesPart.AddHyperlinkRelationship(new System.Uri("https://example.org/source"), true);
+            notesPart.Footnotes = new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("ראו ")
+                            { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }),
+                        new DocumentFormat.OpenXml.Wordprocessing.Hyperlink(
+                            new DocumentFormat.OpenXml.Wordprocessing.Run(
+                                new DocumentFormat.OpenXml.Wordprocessing.Text("מקור מקוון")))
+                        { Id = link.Id }))
+                { Id = 1 });
+        }
+        source.Position = 0;
+
+        var segment = Assert.Single(new DocxParserService().SplitIntoChapters(source));
+        var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+        Assert.Contains("משפט עם הערה", SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText));
+
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        var noteText = string.Concat(exportDoc.MainDocumentPart!.FootnotesPart!.Footnotes!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+        Assert.Contains("מקור מקוון", noteText);
+    }
+
+    [Fact]
     public void Import_ChapterWithFootnoteReference_ConvertsAndKeepsTheFootnoteThroughExport()
     {
         // A body w:footnoteReference resolves against word/footnotes.xml, so the per-chapter package

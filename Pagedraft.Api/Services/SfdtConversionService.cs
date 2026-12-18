@@ -160,8 +160,8 @@ public class SfdtConversionService
             mainPart.Document.Save();
 
             // A footnote/endnote reference resolves its id against these parts; the whole source part is
-            // copied (Syncfusion keeps only the notes this chapter references). The source notes parts
-            // carry no relationships of their own on the manuscripts seen so far, so nothing else dangles.
+            // copied (Syncfusion keeps only the notes this chapter references). Like the body, a note
+            // carries its content only: the targets of its links and images are not in this package.
             if (footnotes != null)
             {
                 var notes = (Footnotes)footnotes.CloneNode(true);
