@@ -121,7 +121,7 @@ public class SfdtConversionService
         docxStream.Position = 0;
 
         using var docIoDocument = new Syncfusion.DocIO.DLS.WordDocument(docxStream, Syncfusion.DocIO.FormatType.Docx);
-        var plainText = docIoDocument.GetText();
+        var plainText = GetBodyTextWithoutNotes(docIoDocument);
         var wordCount = CountWords(plainText);
         docIoDocument.Dispose();
         docxStream.Position = 0;
@@ -133,7 +133,8 @@ public class SfdtConversionService
         return new SfdtConversionResult { SfdtJson = sfdtJson, PlainText = plainText.Trim(), WordCount = wordCount };
     }
 
-    private static MemoryStream BuildMinimalDocx(
+    /// <summary>The minimal DOCX package one chapter is converted from (internal so tests can read the package).</summary>
+    internal static MemoryStream BuildMinimalDocx(
         List<OpenXmlElement> bodyElements,
         Footnotes? footnotes,
         Endnotes? endnotes)
@@ -151,7 +152,7 @@ public class SfdtConversionService
                 .Select(e => (OpenXmlElement)e.CloneNode(true))
                 .ToArray();
             // Word's charset-variant names ("Calibri (Hebrew)") in the manuscript's run fonts would be stored in
-            // the chapter SFDT verbatim, the same name the paste pre-pass and the export cleanup remove (be-c09).
+            // the chapter SFDT verbatim, the same name the paste pre-pass and the export cleanup remove.
             // The clones are renamed, never the caller's elements.
             foreach (var element in safeElements) PseudoBidiFontNames.StripFromRunFonts(element);
             mainPart.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
@@ -159,23 +160,101 @@ public class SfdtConversionService
             );
             mainPart.Document.Save();
 
-            // A footnote/endnote reference resolves its id against these parts; the whole source part is
-            // copied (Syncfusion keeps only the notes this chapter references). Like the body, a note
-            // carries its content only: the targets of its links and images are not in this package.
+            // A footnote/endnote reference resolves its id against these parts. Each part holds the
+            // separator notes plus only the notes this chapter's body references, so the work per chapter
+            // follows its own notes, not the whole book's. Like the body, a note carries its content only:
+            // the targets of its links and images are not in this package.
             if (footnotes != null)
             {
-                var notes = (Footnotes)footnotes.CloneNode(true);
+                var referenced = ReferencedNoteIds(safeElements, "footnoteReference");
+                var notes = CloneSeparatorAndReferencedNotes(footnotes, referenced);
                 PseudoBidiFontNames.StripFromRunFonts(notes);
                 mainPart.AddNewPart<FootnotesPart>().Footnotes = notes;
             }
             if (endnotes != null)
             {
-                var notes = (Endnotes)endnotes.CloneNode(true);
+                var referenced = ReferencedNoteIds(safeElements, "endnoteReference");
+                var notes = CloneSeparatorAndReferencedNotes(endnotes, referenced);
                 PseudoBidiFontNames.StripFromRunFonts(notes);
                 mainPart.AddNewPart<EndnotesPart>().Endnotes = notes;
             }
         }
         return stream;
+    }
+
+    private const string WordprocessingMlNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// <summary>
+    /// The note ids the body's references point at. A reference is matched by its local name and namespace
+    /// and its <c>w:id</c> read from the raw attributes, because the SDK loads some valid containers
+    /// (<c>w:smartTag</c> and the runs inside it) as unknown elements, which a typed scan does not see.
+    /// </summary>
+    private static HashSet<long> ReferencedNoteIds(IEnumerable<OpenXmlElement> bodyElements, string referenceLocalName)
+    {
+        var ids = new HashSet<long>();
+        foreach (var reference in bodyElements.SelectMany(e => e.Descendants()))
+        {
+            if (reference.LocalName != referenceLocalName || reference.NamespaceUri != WordprocessingMlNamespace)
+                continue;
+            var id = reference.GetAttributes()
+                .FirstOrDefault(a => a.LocalName == "id" && a.NamespaceUri == WordprocessingMlNamespace).Value;
+            if (long.TryParse(id, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var value))
+                ids.Add(value);
+        }
+        return ids;
+    }
+
+    /// <summary>
+    /// A copy of a footnotes or endnotes part holding its separator notes (a separator type, or an id at or
+    /// below 0) and the notes whose ids are in <paramref name="referencedIds"/>; every other child is kept as is.
+    /// The part's own attributes and namespace declarations are kept, so the copy is a valid notes part.
+    /// </summary>
+    private static T CloneSeparatorAndReferencedNotes<T>(T notesPart, HashSet<long> referencedIds)
+        where T : OpenXmlCompositeElement
+    {
+        var copy = (T)notesPart.CloneNode(false);
+        foreach (var child in notesPart.ChildElements)
+        {
+            if (child is FootnoteEndnoteType note && !IsSeparatorNote(note)
+                && !(note.Id?.HasValue == true && referencedIds.Contains(note.Id.Value)))
+                continue;
+            copy.AppendChild(child.CloneNode(true));
+        }
+        return copy;
+    }
+
+    private static bool IsSeparatorNote(FootnoteEndnoteType note)
+        => (note.Type?.HasValue == true && note.Type.Value != FootnoteEndnoteValues.Normal)
+           || (note.Id?.HasValue == true && note.Id.Value <= 0);
+
+    /// <summary>
+    /// The document's body text without any footnote or endnote text, and so the text the client reads from
+    /// the same SFDT (<c>sfdt-text.ts</c> takes only <c>text</c>/<c>tlp</c>, and a note inline has neither).
+    /// <c>GetText()</c> writes a note's text right after its reference, fused to the word before it and
+    /// followed by a paragraph break, so every note (both kinds are <see cref="WFootnote"/>, wherever it sits)
+    /// is removed from <paramref name="document"/> first. The document is mutated: pass a throwaway instance.
+    /// </summary>
+    private static string GetBodyTextWithoutNotes(Syncfusion.DocIO.DLS.WordDocument document)
+    {
+        var notes = document.FindAllItemsByProperty(EntityType.Footnote, null, null);
+        if (notes != null)
+        {
+            foreach (var note in notes)
+            {
+                switch (note.Owner)
+                {
+                    case WParagraph paragraph:
+                        paragraph.ChildEntities.Remove(note);
+                        break;
+                    case InlineContentControl inline:
+                        inline.ParagraphItems.Remove((ParagraphItem)note);
+                        break;
+                }
+            }
+        }
+
+        return document.GetText();
     }
 
     private static int CountWords(string text)
@@ -196,7 +275,7 @@ public class SfdtConversionService
         try
         {
             using var docIoDocument = Syncfusion.EJ2.DocumentEditor.WordDocument.Save(sfdtJson);
-            var text = docIoDocument.GetText().Trim();
+            var text = GetBodyTextWithoutNotes(docIoDocument).Trim();
             text = TextNormalization.NormalizeTextForStorage(text);
             return (text, CountWords(text));
         }
