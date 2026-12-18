@@ -206,8 +206,9 @@ public class SfdtConversionService
     }
 
     /// <summary>
-    /// A copy of a footnotes or endnotes part holding its separator notes (a separator type, or an id at or
-    /// below 0) and the notes whose ids are in <paramref name="referencedIds"/>; every other child is kept as is.
+    /// A copy of a footnotes or endnotes part holding its separator notes (any <c>w:type</c> other than
+    /// normal; the id never decides, since a normal note may have any id, 0 included) and the notes whose ids
+    /// are in <paramref name="referencedIds"/>; every other child is kept as is.
     /// The part's own attributes and namespace declarations are kept, so the copy is a valid notes part.
     /// </summary>
     private static T CloneSeparatorAndReferencedNotes<T>(T notesPart, HashSet<long> referencedIds)
@@ -225,8 +226,7 @@ public class SfdtConversionService
     }
 
     private static bool IsSeparatorNote(FootnoteEndnoteType note)
-        => (note.Type?.HasValue == true && note.Type.Value != FootnoteEndnoteValues.Normal)
-           || (note.Id?.HasValue == true && note.Id.Value <= 0);
+        => note.Type?.HasValue == true && note.Type.Value != FootnoteEndnoteValues.Normal;
 
     /// <summary>
     /// The document's body text without any footnote or endnote text, and so the text the client reads from

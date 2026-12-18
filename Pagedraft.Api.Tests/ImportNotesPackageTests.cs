@@ -104,6 +104,35 @@ public class ImportNotesPackageTests
             doc.MainDocumentPart.EndnotesPart!.Endnotes!.Elements<W.Endnote>().Select(n => n.Id!.Value));
     }
 
+    [Theory]
+    [InlineData(1L, new[] { 7L, 8L, 1L })]
+    [InlineData(0L, new[] { 7L, 8L, 0L })]
+    public void BuildMinimalDocx_SeparatorsAreKnownByTypeNotById(long referencedId, long[] expectedIds)
+    {
+        // Separators with positive ids stay in every package because of their type; a normal note with id 0
+        // stays only in the chapter that references it.
+        var body = new List<OpenXmlElement>
+        {
+            new W.Paragraph(new W.Run(new W.Text("משפט")), new W.Run(new W.FootnoteReference { Id = referencedId })),
+        };
+        var separator = new W.Footnote(new W.Paragraph(new W.Run(new W.SeparatorMark())))
+            { Type = W.FootnoteEndnoteValues.Separator, Id = 7 };
+        var continuation = new W.Footnote(new W.Paragraph(new W.Run(new W.ContinuationSeparatorMark())))
+            { Type = W.FootnoteEndnoteValues.ContinuationSeparator, Id = 8 };
+        var footnotes = new W.Footnotes(
+            separator,
+            continuation,
+            new W.Footnote(Paragraph(FootnoteText(0))) { Id = 0 },
+            new W.Footnote(Paragraph(FootnoteText(1))) { Id = 1 });
+
+        using var package = SfdtConversionService.BuildMinimalDocx(body, footnotes, null);
+        package.Position = 0;
+        using var doc = WordprocessingDocument.Open(package, false);
+
+        Assert.Equal(expectedIds,
+            doc.MainDocumentPart!.FootnotesPart!.Footnotes!.Elements<W.Footnote>().Select(n => n.Id!.Value));
+    }
+
     [Fact]
     public void Import_ReferenceInsideASmartTag_KeepsItsNoteAndImports()
     {
