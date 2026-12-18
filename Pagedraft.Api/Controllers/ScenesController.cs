@@ -81,13 +81,22 @@ public class ScenesController : ControllerBase
         return Ok(list.Select(s => new SceneSummaryDto(s.Id, s.ChapterId, s.Title, s.Order, s.UpdatedAt)).ToList());
     }
 
+    /// <summary>
+    /// Splits the chapter into scenes. <c>409</c> <see cref="SplitScenesBlockedDto"/> (<see cref="SplitScenesBlockedDto.ChapterHasNotes"/>) when the
+    /// chapter holds footnotes or endnotes the scenes would not carry; repeat with <c>acceptNotesLoss=true</c> to split anyway.
+    /// </summary>
     [HttpPost("split-scenes")]
-    public async Task<ActionResult<List<SceneSummaryDto>>> SplitScenes(Guid bookId, Guid chapterId, CancellationToken ct)
+    public async Task<ActionResult<List<SceneSummaryDto>>> SplitScenes(
+        Guid bookId, Guid chapterId, [FromQuery] bool acceptNotesLoss, CancellationToken ct)
     {
         try
         {
-            var list = await _sceneService.SplitScenesFromChapterAsync(bookId, chapterId, ct);
+            var list = await _sceneService.SplitScenesFromChapterAsync(bookId, chapterId, acceptNotesLoss, ct);
             return Ok(list.Select(s => new SceneSummaryDto(s.Id, s.ChapterId, s.Title, s.Order, s.UpdatedAt)).ToList());
+        }
+        catch (SceneSplitWouldDropNotesException ex)
+        {
+            return Conflict(new SplitScenesBlockedDto(SplitScenesBlockedDto.ChapterHasNotes, ex.NoteCount));
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("not found"))
         {

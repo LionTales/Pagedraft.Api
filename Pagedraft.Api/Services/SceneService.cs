@@ -12,11 +12,13 @@ public class SceneService
 {
     private readonly AppDbContext _db;
     private readonly IHubContext<BookSyncHub> _hubContext;
+    private readonly ILogger<SceneService>? _logger;
 
-    public SceneService(AppDbContext db, IHubContext<BookSyncHub> hubContext)
+    public SceneService(AppDbContext db, IHubContext<BookSyncHub> hubContext, ILogger<SceneService>? logger = null)
     {
         _db = db;
         _hubContext = hubContext;
+        _logger = logger;
     }
 
     public async Task<List<Scene>> GetAllByChapterAsync(Guid bookId, Guid chapterId, CancellationToken ct = default)
@@ -133,9 +135,21 @@ public class SceneService
     }
 
     /// <summary>
-    /// Auto-split chapter content into scenes using SceneAutoSplitRules, replace existing scenes.
+    /// <see cref="SplitScenesFromChapterAsync(Guid, Guid, bool, CancellationToken)"/> with the notes loss not accepted,
+    /// so a chapter holding footnotes or endnotes throws <see cref="SceneSplitWouldDropNotesException"/>.
     /// </summary>
-    public async Task<List<Scene>> SplitScenesFromChapterAsync(Guid bookId, Guid chapterId, CancellationToken ct = default)
+    public Task<List<Scene>> SplitScenesFromChapterAsync(Guid bookId, Guid chapterId, CancellationToken ct = default)
+        => SplitScenesFromChapterAsync(bookId, chapterId, acceptNotesLoss: false, ct);
+
+    /// <summary>
+    /// Auto-split chapter content into scenes using SceneAutoSplitRules, replace existing scenes.
+    /// Scenes are rebuilt from the chapter's plain text, which holds no footnotes or endnotes, so a chapter
+    /// with notes loses them in its scenes. Unless <paramref name="acceptNotesLoss"/> is set, such a chapter
+    /// is not split and <see cref="SceneSplitWouldDropNotesException"/> reports how many notes it holds, so
+    /// the author can be asked first. Nothing is changed when it is thrown.
+    /// </summary>
+    public async Task<List<Scene>> SplitScenesFromChapterAsync(
+        Guid bookId, Guid chapterId, bool acceptNotesLoss, CancellationToken ct = default)
     {
         var chapter = await _db.Chapters
             .Include(c => c.Scenes)
@@ -146,6 +160,13 @@ public class SceneService
         var text = chapter.ContentText ?? "";
         if (string.IsNullOrWhiteSpace(text))
             return await GetAllByChapterAsync(bookId, chapterId, ct);
+
+        if (!acceptNotesLoss)
+        {
+            var noteCount = SfdtConversionService.CountNotes(chapter.ContentSfdt, _logger);
+            if (noteCount > 0)
+                throw new SceneSplitWouldDropNotesException(noteCount);
+        }
 
         var scenes = SceneAutoSplitRules.Split(text, chapter.Title);
 
@@ -202,4 +223,17 @@ public class SceneService
         if (!exists)
             throw new InvalidOperationException("Chapter not found for this book.");
     }
+}
+
+/// <summary>
+/// A scene split refused because the chapter holds footnotes or endnotes the scenes would not carry.
+/// The caller asks the author and repeats the split with the loss accepted.
+/// </summary>
+public sealed class SceneSplitWouldDropNotesException : Exception
+{
+    public SceneSplitWouldDropNotesException(int noteCount)
+        : base($"The chapter holds {noteCount} footnote(s) or endnote(s) that its scenes would not carry.")
+        => NoteCount = noteCount;
+
+    public int NoteCount { get; }
 }
