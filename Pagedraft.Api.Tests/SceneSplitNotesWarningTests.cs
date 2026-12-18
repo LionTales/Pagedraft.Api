@@ -22,11 +22,6 @@ using W = DocumentFormat.OpenXml.Wordprocessing;
 
 namespace Pagedraft.Api.Tests;
 
-/// <summary>
-/// Scenes are rebuilt from a chapter's plain text, which holds no footnotes or endnotes, so splitting a
-/// chapter with notes loses them. The split asks first: without the author's acceptance it changes nothing
-/// and answers 409 with the note count; with it, the split runs as before.
-/// </summary>
 public class SceneSplitNotesWarningTests
 {
     private readonly SfdtConversionService _sfdt = new();
@@ -110,7 +105,10 @@ public class SceneSplitNotesWarningTests
         var created = await service.SplitScenesFromChapterAsync(bookId, chapterId, acceptNotesLoss: false);
 
         Assert.Equal(2, created.Count);
-        Assert.Contains("CountNotes failed to parse SFDT", Assert.Single(logger.At(LogLevel.Warning)));
+        var warning = Assert.Single(logger.At(LogLevel.Warning));
+        Assert.Contains("CountNotes failed to parse SFDT", warning);
+        Assert.Contains("JSON object", warning);
+        Assert.DoesNotContain(ManuscriptSentence, warning);
     }
 
     /// <summary>
@@ -135,7 +133,10 @@ public class SceneSplitNotesWarningTests
     }
 
     /// <summary>A stored SFDT that DocIO's <c>WordDocument.Save</c> throws on (the warning assertions prove it throws).</summary>
-    private const string UnreadableSfdt = "not sfdt";
+    /// <summary>Cut off mid-string, so DocIO cannot parse it; the sentence stands in for manuscript text.</summary>
+    private const string UnreadableSfdt = "{\"sec\":[{\"b\":[{\"i\":[{\"tlp\":\"" + ManuscriptSentence;
+
+    private const string ManuscriptSentence = "A manuscript sentence that never reaches a log";
 
     [Fact]
     public async Task Controller_ChapterWithNotes_Answers409WithTheCodeAndCount_ThenSplitsWhenAccepted()

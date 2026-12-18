@@ -277,12 +277,24 @@ public class SfdtConversionService
         {
             logger?.LogWarning(
                 ex,
-                "CountNotes failed to parse SFDT ({Length} chars); counting 0 notes, so the scene split runs without asking. Structural SFDT excerpt (first {N} chars, for diagnosis): {Prefix}",
+                "CountNotes failed to parse SFDT ({Length} chars, {Shape}); counting 0 notes, so the scene split runs without asking.",
                 sfdtJson.Length,
-                Math.Min(120, sfdtJson.Length),
-                sfdtJson.Length > 120 ? sfdtJson[..120] : sfdtJson);
+                DescribeSfdtShape(sfdtJson));
             return 0;
         }
+    }
+
+    /// <summary>
+    /// Which SFDT form a stored string looks like, for a log line. It names the form only: any slice of the
+    /// string itself can hold manuscript text, which never goes into a log.
+    /// </summary>
+    private static string DescribeSfdtShape(string sfdtJson)
+    {
+        var head = sfdtJson.TrimStart();
+        if (head.StartsWith("{\"sfdt\"", StringComparison.Ordinal)) return "compressed SFDT";
+        if (head.Contains("\"optimizeSfdt\"", StringComparison.Ordinal)) return "optimized SFDT";
+        if (head.StartsWith("{", StringComparison.Ordinal)) return "JSON object";
+        return "not JSON";
     }
 
     private static int CountWords(string text)
@@ -315,10 +327,9 @@ public class SfdtConversionService
             // is diagnosable instead of hidden. Return contract is unchanged.
             _logger?.LogWarning(
                 ex,
-                "GetTextFromSfdt failed to parse SFDT ({Length} chars); returning empty text (analyzer will see this scene as empty). Structural SFDT excerpt (first {N} chars, for diagnosis): {Prefix}",
+                "GetTextFromSfdt failed to parse SFDT ({Length} chars, {Shape}); returning empty text (analyzer will see this scene as empty).",
                 sfdtJson.Length,
-                Math.Min(120, sfdtJson.Length),
-                sfdtJson.Length > 120 ? sfdtJson[..120] : sfdtJson);
+                DescribeSfdtShape(sfdtJson));
             return ("", 0);
         }
     }
