@@ -132,8 +132,10 @@ public class SceneSplitNotesWarningTests
         Assert.Empty(logger.At(LogLevel.Warning));
     }
 
-    /// <summary>A stored SFDT that DocIO's <c>WordDocument.Save</c> throws on (the warning assertions prove it throws).</summary>
-    /// <summary>Cut off mid-string, so DocIO cannot parse it; the sentence stands in for manuscript text.</summary>
+    /// <summary>
+    /// A stored SFDT cut off mid-string, which DocIO's <c>WordDocument.Save</c> throws on (the warning assertions
+    /// prove it throws); its sentence stands in for manuscript text, which must never reach a log.
+    /// </summary>
     private const string UnreadableSfdt = "{\"sec\":[{\"b\":[{\"i\":[{\"tlp\":\"" + ManuscriptSentence;
 
     private const string ManuscriptSentence = "A manuscript sentence that never reaches a log";
