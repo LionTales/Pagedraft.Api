@@ -20,6 +20,9 @@ public class DocxParserService
         if (body == null)
             return new List<RawChapterSegment>();
 
+        var footnotes = doc.MainDocumentPart?.FootnotesPart?.Footnotes?.CloneNode(true) as Footnotes;
+        var endnotes = doc.MainDocumentPart?.EndnotesPart?.Endnotes?.CloneNode(true) as Endnotes;
+
         string? currentPartName = null;
         var segments = new List<RawChapterSegment>();
         var currentElements = new List<OpenXmlElement>();
@@ -105,7 +108,9 @@ public class DocxParserService
                 Title = title,
                 PartName = currentPartName,
                 Order = segments.Count,
-                BodyElements = currentElements
+                BodyElements = currentElements,
+                Footnotes = footnotes,
+                Endnotes = endnotes
             });
             currentTitle = null;
             currentElements = new List<OpenXmlElement>();
@@ -122,7 +127,9 @@ public class DocxParserService
                 BodyElements = body.ChildElements
                     .Where(e => e is not SectionProperties)
                     .Select(e => e.CloneNode(true))
-                    .ToList()
+                    .ToList(),
+                Footnotes = footnotes,
+                Endnotes = endnotes
             });
         }
 

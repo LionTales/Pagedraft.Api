@@ -10,6 +10,7 @@ using Pagedraft.Api.Hubs;
 using Pagedraft.Api.Models;
 using Pagedraft.Api.Services;
 using Xunit;
+using W = DocumentFormat.OpenXml.Wordprocessing;
 
 namespace Pagedraft.Api.Tests;
 
@@ -188,6 +189,375 @@ public class SfdtRoundTripAndSceneSplitTests
         Assert.Contains("אחרית דבר", analyzerText);
         Assert.Contains("פסקת סיום", analyzerText);
     }
+
+    [Fact]
+    public void Import_FootnoteHoldingAHyperlink_StillConvertsWithItsText()
+    {
+        // The per-chapter package carries a note's content but not the relationship targets its links
+        // and images point at, exactly as for the chapter body. A note with a link must still import.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("משפט עם הערה")),
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.FootnoteReference { Id = 1 }))));
+            var notesPart = main.AddNewPart<DocumentFormat.OpenXml.Packaging.FootnotesPart>();
+            var link = notesPart.AddHyperlinkRelationship(new System.Uri("https://example.org/source"), true);
+            notesPart.Footnotes = new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("ראו ")
+                            { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }),
+                        new DocumentFormat.OpenXml.Wordprocessing.Hyperlink(
+                            new DocumentFormat.OpenXml.Wordprocessing.Run(
+                                new DocumentFormat.OpenXml.Wordprocessing.Text("מקור מקוון")))
+                        { Id = link.Id }))
+                { Id = 1 });
+        }
+        source.Position = 0;
+
+        var segment = Assert.Single(new DocxParserService().SplitIntoChapters(source));
+        var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+        Assert.Contains("משפט עם הערה", SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText));
+
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        var noteText = string.Concat(exportDoc.MainDocumentPart!.FootnotesPart!.Footnotes!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+        Assert.Contains("מקור מקוון", noteText);
+    }
+
+    [Fact]
+    public void Import_ChapterWithFootnoteReference_ConvertsAndKeepsTheFootnoteThroughExport()
+    {
+        // A body w:footnoteReference resolves against word/footnotes.xml, so the per-chapter package
+        // must carry the source's notes part: without it Syncfusion throws on the reference and the
+        // chapter cannot be imported. The footnote must also survive into the export.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    HebrewParagraph("פרק 1"),
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("משפט בגוף הפרק")),
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.FootnoteReference { Id = 1 }))));
+            main.AddNewPart<DocumentFormat.OpenXml.Packaging.FootnotesPart>().Footnotes =
+                new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                    new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                        HebrewParagraph("הערת שוליים של המחברת"))
+                    { Id = 1 });
+        }
+        source.Position = 0;
+
+        var segment = Assert.Single(new DocxParserService().SplitIntoChapters(source));
+        Assert.NotNull(segment.Footnotes);
+
+        var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+        Assert.Contains("משפט בגוף הפרק", SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText));
+
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        Assert.Single(exportDoc.MainDocumentPart!.Document.Body!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.FootnoteReference>());
+        var noteText = string.Concat(exportDoc.MainDocumentPart.FootnotesPart!.Footnotes!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+        Assert.Contains("הערת שוליים של המחברת", noteText);
+
+        static DocumentFormat.OpenXml.Wordprocessing.Paragraph HebrewParagraph(string text) =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Run(
+                new DocumentFormat.OpenXml.Wordprocessing.Text(text)
+                { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }));
+    }
+
+    [Fact]
+    public void Import_ChapterWithEndnoteReference_ConvertsAndKeepsTheEndnoteThroughExport()
+    {
+        // The endnotes part is carried like the footnotes part: a body w:endnoteReference must resolve
+        // against it on import, and the endnote's text must survive into the chapter export.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    HebrewParagraph("פרק 1"),
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("משפט בגוף הפרק")),
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.EndnoteReference { Id = 1 }))));
+            main.AddNewPart<DocumentFormat.OpenXml.Packaging.EndnotesPart>().Endnotes =
+                new DocumentFormat.OpenXml.Wordprocessing.Endnotes(
+                    new DocumentFormat.OpenXml.Wordprocessing.Endnote(
+                        new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                            new DocumentFormat.OpenXml.Wordprocessing.Run(
+                                new DocumentFormat.OpenXml.Wordprocessing.SeparatorMark())))
+                    { Type = DocumentFormat.OpenXml.Wordprocessing.FootnoteEndnoteValues.Separator, Id = -1 },
+                    new DocumentFormat.OpenXml.Wordprocessing.Endnote(
+                        new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                            new DocumentFormat.OpenXml.Wordprocessing.Run(
+                                new DocumentFormat.OpenXml.Wordprocessing.ContinuationSeparatorMark())))
+                    { Type = DocumentFormat.OpenXml.Wordprocessing.FootnoteEndnoteValues.ContinuationSeparator, Id = 0 },
+                    new DocumentFormat.OpenXml.Wordprocessing.Endnote(
+                        HebrewParagraph("הערת סיום של המחברת"))
+                    { Id = 1 });
+        }
+        source.Position = 0;
+
+        var segment = Assert.Single(new DocxParserService().SplitIntoChapters(source));
+        Assert.NotNull(segment.Endnotes);
+
+        var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+        Assert.Contains("משפט בגוף הפרק", SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText));
+
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        Assert.Single(exportDoc.MainDocumentPart!.Document.Body!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.EndnoteReference>());
+        var noteText = string.Concat(exportDoc.MainDocumentPart.EndnotesPart!.Endnotes!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+        Assert.Contains("הערת סיום של המחברת", noteText);
+
+        static DocumentFormat.OpenXml.Wordprocessing.Paragraph HebrewParagraph(string text) =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Run(
+                new DocumentFormat.OpenXml.Wordprocessing.Text(text)
+                { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }));
+    }
+
+    [Fact]
+    public void Import_TwoChaptersWithTheirOwnFootnotes_EachChapterExportsOnlyItsOwnNote()
+    {
+        // Both chapters are handed the source's whole footnotes part, and each chapter's export must hold its
+        // own note and no other.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    HebrewParagraph("פרק 1"),
+                    ReferencingParagraph("משפט בפרק הראשון", 1),
+                    HebrewParagraph("פרק 2"),
+                    ReferencingParagraph("משפט בפרק השני", 2)));
+            main.AddNewPart<DocumentFormat.OpenXml.Packaging.FootnotesPart>().Footnotes =
+                new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                    new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                        HebrewParagraph("הערה ראשונה של פרק אחד"))
+                    { Id = 1 },
+                    new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                        HebrewParagraph("הערה שנייה של פרק שניים"))
+                    { Id = 2 });
+        }
+        source.Position = 0;
+
+        var segments = new DocxParserService().SplitIntoChapters(source);
+        Assert.Equal(2, segments.Count);
+
+        var expected = new[] { ("הערה ראשונה של פרק אחד", "הערה שנייה של פרק שניים"),
+                               ("הערה שנייה של פרק שניים", "הערה ראשונה של פרק אחד") };
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var segment = segments[i];
+            var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+            using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+            using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+            var noteText = string.Concat(exportDoc.MainDocumentPart!.FootnotesPart!.Footnotes!
+                .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+            Assert.Contains(expected[i].Item1, noteText);
+            Assert.DoesNotContain(expected[i].Item2, noteText);
+        }
+
+        static DocumentFormat.OpenXml.Wordprocessing.Paragraph HebrewParagraph(string text) =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Run(
+                new DocumentFormat.OpenXml.Wordprocessing.Text(text)
+                { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }));
+
+        static DocumentFormat.OpenXml.Wordprocessing.Paragraph ReferencingParagraph(string text, int noteId) =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Run(
+                    new DocumentFormat.OpenXml.Wordprocessing.Text(text)),
+                new DocumentFormat.OpenXml.Wordprocessing.Run(
+                    new DocumentFormat.OpenXml.Wordprocessing.FootnoteReference { Id = noteId }));
+    }
+
+    // A chapter's server text must equal the client's walk of the same SFDT, which reads no note text.
+    private const string TextBeforeNote = "המילה שלפני";
+    private const string TextAfterNote = " ממשיכה את אותו משפט עד סופו.";
+    private const string FootnoteText = "פירושמיוחד להערת השוליים";
+    private const string EndnoteText = "פירושנוסף להערת הסיום";
+
+    [Fact]
+    public void Import_FootnoteInMidSentence_PreviewAndStoredTextHoldOnlyTheBodySentence()
+    {
+        var body = SentenceWithReference(new W.FootnoteReference { Id = 1 });
+
+        var result = _sfdt.ConvertToSfdt(body, FootnotesWith(FootnoteText), null);
+
+        AssertTextIsTheBodySentenceOnly(result, FootnoteText);
+        AssertExportStillHolds<W.FootnoteReference>(result.SfdtJson);
+    }
+
+    [Fact]
+    public void Import_EndnoteInMidSentence_PreviewAndStoredTextHoldOnlyTheBodySentence()
+    {
+        var body = SentenceWithReference(new W.EndnoteReference { Id = 1 });
+
+        var result = _sfdt.ConvertToSfdt(body, null, EndnotesWith(EndnoteText));
+
+        AssertTextIsTheBodySentenceOnly(result, EndnoteText);
+        AssertExportStillHolds<W.EndnoteReference>(result.SfdtJson);
+    }
+
+    [Fact]
+    public void Import_FootnoteInsideATableCell_PreviewAndStoredTextHoldOnlyTheBodySentence()
+    {
+        var sentence = SentenceWithReference(new W.FootnoteReference { Id = 1 }).Single();
+        var body = new System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement>
+        {
+            new W.Table(new W.TableRow(new W.TableCell(sentence)))
+        };
+
+        var result = _sfdt.ConvertToSfdt(body, FootnotesWith(FootnoteText), null);
+
+        AssertTextIsTheBodySentenceOnly(result, FootnoteText);
+    }
+
+    [Fact]
+    public void Import_FootnoteInsideAnInlineContentControl_PreviewAndStoredTextHoldOnlyTheBodySentence()
+    {
+        var body = new System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement>
+        {
+            new W.Paragraph(
+                new W.Run(new W.Text(TextBeforeNote)),
+                new W.SdtRun(new W.SdtProperties(new W.SdtId { Val = 1 }),
+                    new W.SdtContentRun(new W.Run(new W.FootnoteReference { Id = 1 }))),
+                new W.Run(new W.Text(TextAfterNote) { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }))
+        };
+
+        var result = _sfdt.ConvertToSfdt(body, FootnotesWith(FootnoteText), null);
+
+        AssertTextIsTheBodySentenceOnly(result, FootnoteText);
+    }
+
+    [Fact]
+    public void Import_ChapterWithAFootnoteAndAnEndnote_WordCountExcludesTheNoteWords()
+    {
+        var withNotes = new System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement>
+        {
+            new W.Paragraph(
+                new W.Run(new W.Text(TextBeforeNote)),
+                new W.Run(new W.FootnoteReference { Id = 1 }),
+                new W.Run(new W.Text(TextAfterNote) { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }),
+                new W.Run(new W.EndnoteReference { Id = 1 }))
+        };
+        var withoutNotes = SentenceWithReference(reference: null);
+
+        var noted = _sfdt.ConvertToSfdt(withNotes, FootnotesWith(FootnoteText), EndnotesWith(EndnoteText));
+        var plain = _sfdt.ConvertToSfdt(withoutNotes);
+
+        // The trial banner's words are in both counts, so the same body must give the same count.
+        Assert.Equal(plain.WordCount, noted.WordCount);
+        Assert.Equal(_sfdt.GetTextFromSfdt(plain.SfdtJson).WordCount, _sfdt.GetTextFromSfdt(noted.SfdtJson).WordCount);
+    }
+
+    [Fact]
+    public void Import_ChapterWithoutNotes_TextIsExactlyWhatGetTextGives()
+    {
+        var body = new System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement>
+        {
+            new W.Paragraph(new W.Run(new W.Text("פרק בלי הערות בכלל."))),
+            new W.Paragraph(),
+            new W.Paragraph(
+                new W.Run(new W.Text("שורה שנייה, ")
+                { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }),
+                new W.Run(new W.Text("in two runs."))),
+            new W.Table(new W.TableRow(
+                new W.TableCell(new W.Paragraph(new W.Run(new W.Text("תא ראשון")))),
+                new W.TableCell(new W.Paragraph(new W.Run(new W.Text("תא שני")))))),
+        };
+
+        var result = _sfdt.ConvertToSfdt(body);
+
+        string previewBefore;
+        using (var docx = new System.IO.MemoryStream())
+        {
+            using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                       docx, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+            {
+                doc.AddMainDocumentPart().Document = new W.Document(
+                    new W.Body(body.Select(e => e.CloneNode(true))));
+            }
+            docx.Position = 0;
+            using var docIo = new Syncfusion.DocIO.DLS.WordDocument(docx, Syncfusion.DocIO.FormatType.Docx);
+            previewBefore = docIo.GetText().Trim();
+        }
+        Assert.Equal(previewBefore, result.PlainText);
+
+        string storedBefore;
+        using (var docIo = Syncfusion.EJ2.DocumentEditor.WordDocument.Save(result.SfdtJson))
+        {
+            storedBefore = TextNormalization.NormalizeTextForStorage(docIo.GetText().Trim());
+        }
+        var stored = _sfdt.GetTextFromSfdt(result.SfdtJson);
+        Assert.Equal(storedBefore, stored.PlainText);
+        Assert.Equal(storedBefore.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length, stored.WordCount);
+    }
+
+    private void AssertTextIsTheBodySentenceOnly(SfdtConversionResult result, string noteText)
+    {
+        var preview = SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText);
+        var stored = AnalyzerReadText(result.SfdtJson);
+
+        // The stripper keeps one '\n' per line break, so equality also rules out a break inside the sentence.
+        Assert.Equal(TextBeforeNote + TextAfterNote, preview);
+        Assert.Equal(preview, stored);
+        Assert.DoesNotContain(noteText.Split(' ')[0], result.PlainText, StringComparison.Ordinal);
+    }
+
+    private void AssertExportStillHolds<TReference>(string sfdtJson)
+        where TReference : DocumentFormat.OpenXml.OpenXmlElement
+    {
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(sfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        Assert.Single(exportDoc.MainDocumentPart!.Document.Body!.Descendants<TReference>());
+    }
+
+    /// <summary>One paragraph: <see cref="TextBeforeNote"/>, the reference (if any), <see cref="TextAfterNote"/>.</summary>
+    private static System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement> SentenceWithReference(
+        DocumentFormat.OpenXml.OpenXmlElement? reference)
+    {
+        var paragraph = new W.Paragraph(new W.Run(new W.Text(TextBeforeNote)));
+        if (reference != null) paragraph.Append(new W.Run(reference));
+        paragraph.Append(new W.Run(new W.Text(TextAfterNote) { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }));
+        return new System.Collections.Generic.List<DocumentFormat.OpenXml.OpenXmlElement> { paragraph };
+    }
+
+    private static W.Footnotes FootnotesWith(string text) => new(
+        new W.Footnote(new W.Paragraph(new W.Run(new W.SeparatorMark())))
+        { Type = W.FootnoteEndnoteValues.Separator, Id = -1 },
+        new W.Footnote(new W.Paragraph(new W.Run(new W.ContinuationSeparatorMark())))
+        { Type = W.FootnoteEndnoteValues.ContinuationSeparator, Id = 0 },
+        new W.Footnote(new W.Paragraph(new W.Run(new W.Text(text)))) { Id = 1 });
+
+    private static W.Endnotes EndnotesWith(string text) => new(
+        new W.Endnote(new W.Paragraph(new W.Run(new W.SeparatorMark())))
+        { Type = W.FootnoteEndnoteValues.Separator, Id = -1 },
+        new W.Endnote(new W.Paragraph(new W.Run(new W.ContinuationSeparatorMark())))
+        { Type = W.FootnoteEndnoteValues.ContinuationSeparator, Id = 0 },
+        new W.Endnote(new W.Paragraph(new W.Run(new W.Text(text)))) { Id = 1 });
 
     [Fact]
     public void CreateMinimalSfdtFromText_ControlCharInInput_DoesNotThrow_AndReturnsNonEmptySfdt()
