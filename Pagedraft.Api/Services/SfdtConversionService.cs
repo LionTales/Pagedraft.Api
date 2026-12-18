@@ -24,8 +24,16 @@ public class SfdtConversionService
 
     /// <summary>
     /// Converts a chapter's body elements to SFDT JSON and plain text.
+    /// <para>
+    /// Pass the source document's <paramref name="footnotes"/> and <paramref name="endnotes"/> whenever the
+    /// body can hold a <c>w:footnoteReference</c> / <c>w:endnoteReference</c>: without the matching part in the
+    /// minimal package Syncfusion's DocIO parser NREs on the reference and the whole import fails.
+    /// </para>
     /// </summary>
-    public SfdtConversionResult ConvertToSfdt(List<OpenXmlElement> bodyElements)
+    public SfdtConversionResult ConvertToSfdt(
+        List<OpenXmlElement> bodyElements,
+        Footnotes? footnotes = null,
+        Endnotes? endnotes = null)
     {
         if (bodyElements == null || bodyElements.Count == 0)
         {
@@ -35,7 +43,7 @@ public class SfdtConversionService
 
         try
         {
-            return BuildSfdtFromBodyElements(bodyElements);
+            return BuildSfdtFromBodyElements(bodyElements, footnotes, endnotes);
         }
         catch (NullReferenceException ex)
         {
@@ -104,9 +112,12 @@ public class SfdtConversionService
     /// Syncfusion library so the resulting SFDT is one that WordDocument.Save can parse
     /// back (i.e. GetTextFromSfdt yields the original text).
     /// </summary>
-    private static SfdtConversionResult BuildSfdtFromBodyElements(List<OpenXmlElement> bodyElements)
+    private static SfdtConversionResult BuildSfdtFromBodyElements(
+        List<OpenXmlElement> bodyElements,
+        Footnotes? footnotes = null,
+        Endnotes? endnotes = null)
     {
-        using var docxStream = BuildMinimalDocx(bodyElements);
+        using var docxStream = BuildMinimalDocx(bodyElements, footnotes, endnotes);
         docxStream.Position = 0;
 
         using var docIoDocument = new Syncfusion.DocIO.DLS.WordDocument(docxStream, Syncfusion.DocIO.FormatType.Docx);
@@ -122,7 +133,10 @@ public class SfdtConversionService
         return new SfdtConversionResult { SfdtJson = sfdtJson, PlainText = plainText.Trim(), WordCount = wordCount };
     }
 
-    private static MemoryStream BuildMinimalDocx(List<OpenXmlElement> bodyElements)
+    private static MemoryStream BuildMinimalDocx(
+        List<OpenXmlElement> bodyElements,
+        Footnotes? footnotes,
+        Endnotes? endnotes)
     {
         var stream = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(stream, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
@@ -144,6 +158,22 @@ public class SfdtConversionService
                 new Body(safeElements)
             );
             mainPart.Document.Save();
+
+            // A footnote/endnote reference resolves its id against these parts; the whole source part is
+            // copied (Syncfusion keeps only the notes this chapter references). The source notes parts
+            // carry no relationships of their own on the manuscripts seen so far, so nothing else dangles.
+            if (footnotes != null)
+            {
+                var notes = (Footnotes)footnotes.CloneNode(true);
+                PseudoBidiFontNames.StripFromRunFonts(notes);
+                mainPart.AddNewPart<FootnotesPart>().Footnotes = notes;
+            }
+            if (endnotes != null)
+            {
+                var notes = (Endnotes)endnotes.CloneNode(true);
+                PseudoBidiFontNames.StripFromRunFonts(notes);
+                mainPart.AddNewPart<EndnotesPart>().Endnotes = notes;
+            }
         }
         return stream;
     }

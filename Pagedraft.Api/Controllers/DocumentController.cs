@@ -56,7 +56,7 @@ public class DocumentController : ControllerBase
         {
             foreach (var seg in segments.OrderBy(s => s.Order))
             {
-                var result = _sfdtConversion.ConvertToSfdt(seg.BodyElements);
+                var result = _sfdtConversion.ConvertToSfdt(seg.BodyElements, seg.Footnotes, seg.Endnotes);
                 var snippet = result.PlainText.Length <= 240
                     ? result.PlainText
                     : result.PlainText.Substring(0, 240) + "…";

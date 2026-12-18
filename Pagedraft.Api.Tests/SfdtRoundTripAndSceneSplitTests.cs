@@ -190,6 +190,53 @@ public class SfdtRoundTripAndSceneSplitTests
     }
 
     [Fact]
+    public void Import_ChapterWithFootnoteReference_ConvertsAndKeepsTheFootnoteThroughExport()
+    {
+        // A body w:footnoteReference resolves against word/footnotes.xml, so the per-chapter package
+        // must carry the source's notes part: without it Syncfusion throws on the reference and the
+        // chapter cannot be imported. The footnote must also survive into the export.
+        using var source = new System.IO.MemoryStream();
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(
+                   source, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(
+                new DocumentFormat.OpenXml.Wordprocessing.Body(
+                    HebrewParagraph("פרק 1"),
+                    new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.Text("משפט בגוף הפרק")),
+                        new DocumentFormat.OpenXml.Wordprocessing.Run(
+                            new DocumentFormat.OpenXml.Wordprocessing.FootnoteReference { Id = 1 }))));
+            main.AddNewPart<DocumentFormat.OpenXml.Packaging.FootnotesPart>().Footnotes =
+                new DocumentFormat.OpenXml.Wordprocessing.Footnotes(
+                    new DocumentFormat.OpenXml.Wordprocessing.Footnote(
+                        HebrewParagraph("הערת שוליים של המחברת"))
+                    { Id = 1 });
+        }
+        source.Position = 0;
+
+        var segment = Assert.Single(new DocxParserService().SplitIntoChapters(source));
+        Assert.NotNull(segment.Footnotes);
+
+        var result = _sfdt.ConvertToSfdt(segment.BodyElements, segment.Footnotes, segment.Endnotes);
+        Assert.Contains("משפט בגוף הפרק", SyncfusionWatermarkStripper.StripSyncfusionWatermark(result.PlainText));
+
+        using var exported = new System.IO.MemoryStream(_sfdt.ConvertSfdtToDocx(result.SfdtJson, "he"));
+        using var exportDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(exported, false);
+        Assert.Single(exportDoc.MainDocumentPart!.Document.Body!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.FootnoteReference>());
+        var noteText = string.Concat(exportDoc.MainDocumentPart.FootnotesPart!.Footnotes!
+            .Descendants<DocumentFormat.OpenXml.Wordprocessing.Text>().Select(t => t.Text));
+        Assert.Contains("הערת שוליים של המחברת", noteText);
+
+        static DocumentFormat.OpenXml.Wordprocessing.Paragraph HebrewParagraph(string text) =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Run(
+                new DocumentFormat.OpenXml.Wordprocessing.Text(text)
+                { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve }));
+    }
+
+    [Fact]
     public void CreateMinimalSfdtFromText_ControlCharInInput_DoesNotThrow_AndReturnsNonEmptySfdt()
     {
         // A raw STX (0x02) control character is invalid in XML 1.0 and will cause OpenXml /
