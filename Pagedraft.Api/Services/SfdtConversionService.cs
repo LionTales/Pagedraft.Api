@@ -237,24 +237,52 @@ public class SfdtConversionService
     /// </summary>
     private static string GetBodyTextWithoutNotes(Syncfusion.DocIO.DLS.WordDocument document)
     {
-        var notes = document.FindAllItemsByProperty(EntityType.Footnote, null, null);
-        if (notes != null)
+        foreach (var note in FindNotes(document))
         {
-            foreach (var note in notes)
+            switch (note.Owner)
             {
-                switch (note.Owner)
-                {
-                    case WParagraph paragraph:
-                        paragraph.ChildEntities.Remove(note);
-                        break;
-                    case InlineContentControl inline:
-                        inline.ParagraphItems.Remove((ParagraphItem)note);
-                        break;
-                }
+                case WParagraph paragraph:
+                    paragraph.ChildEntities.Remove(note);
+                    break;
+                case InlineContentControl inline:
+                    inline.ParagraphItems.Remove((ParagraphItem)note);
+                    break;
             }
         }
 
         return document.GetText();
+    }
+
+    /// <summary>Every footnote and endnote in the document (DocIO models both kinds as <see cref="WFootnote"/>); empty when there is none.</summary>
+    private static List<Entity> FindNotes(Syncfusion.DocIO.DLS.WordDocument document)
+        => document.FindAllItemsByProperty(EntityType.Footnote, null, null) ?? new List<Entity>();
+
+    /// <summary>
+    /// How many footnotes and endnotes a stored SFDT holds; 0 for an empty SFDT. An SFDT DocIO cannot parse also
+    /// counts 0 and is logged to <paramref name="logger"/>: every chapter write stores <see cref="GetTextFromSfdt"/>
+    /// of the same SFDT as <c>ContentText</c>, which the same parse failure leaves empty, and the split stops at an
+    /// empty <c>ContentText</c> before it counts. A failure here means the row's text was extracted by another DocIO
+    /// build or written outside <see cref="ChapterService"/>, and the split then runs without asking.
+    /// </summary>
+    public static int CountNotes(string? sfdtJson, ILogger? logger = null)
+    {
+        if (string.IsNullOrWhiteSpace(sfdtJson) || sfdtJson == "{}")
+            return 0;
+        try
+        {
+            using var document = Syncfusion.EJ2.DocumentEditor.WordDocument.Save(sfdtJson);
+            return FindNotes(document).Count;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "CountNotes failed to parse SFDT ({Length} chars); counting 0 notes, so the scene split runs without asking. Structural SFDT excerpt (first {N} chars, for diagnosis): {Prefix}",
+                sfdtJson.Length,
+                Math.Min(120, sfdtJson.Length),
+                sfdtJson.Length > 120 ? sfdtJson[..120] : sfdtJson);
+            return 0;
+        }
     }
 
     private static int CountWords(string text)

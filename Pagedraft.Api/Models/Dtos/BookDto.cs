@@ -257,6 +257,13 @@ public record SceneDto(Guid Id, Guid ChapterId, string Title, int Order, string?
 /// <summary>Scene list item (tree node, no content).</summary>
 public record SceneSummaryDto(Guid Id, Guid ChapterId, string Title, int Order, DateTimeOffset UpdatedAt);
 
+/// <summary>409 body of POST split-scenes when the chapter holds notes its scenes would not carry. <c>Code</c> is <see cref="ChapterHasNotes"/>.</summary>
+public record SplitScenesBlockedDto(string Code, int NoteCount)
+{
+    /// <summary>The chapter holds footnotes or endnotes; the split runs only when the author accepts losing them.</summary>
+    public const string ChapterHasNotes = "chapterHasNotes";
+}
+
 /// <summary>POST create scene.</summary>
 public record CreateSceneDto(string Title, int? Order, string? ContentSfdt);
 
